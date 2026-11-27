@@ -250,11 +250,11 @@ These ids are the CLI's `job_set_type` values. "up to N" is the total number of 
 
 | id | Name | In | Duration | Aspect ratios | Resolution | Audio | Credits | Notes |
 |---|---|---|---|---|---|---|---|---|
-| `seedance_2_5` | Seedance 2.5 | text, image (up to 9) | 4-30 s | auto, 16:9, 9:16, 4:3, 3:4, 1:1, 21:9 | 480p, 720p, 1080p | yes | 28 (4 s) | **Default.** General-purpose video. Mode switch, see below |
+| `seedance_2_5` | Seedance 2.5 | text, image (up to 9) | 4-30 s | auto, 16:9, 9:16, 4:3, 3:4, 1:1, 21:9 | 480p, 720p, 1080p | yes | 28 (4 s) | General-purpose video, the priciest per clip. Mode switch, see below |
 | `kling3_0` | Kling v3.0 | text, image (up to 1) | 3-15 s | 16:9, 9:16, 1:1 | — | yes | 6 (3 s) | Cinematic motion, native sound |
 | `kling3_0_turbo` | Kling 3.0 Turbo | text, image (up to 1) | 3-15 s | 16:9, 9:16, 1:1 | 720p, 1080p | — | 4.5 (3 s) | Faster Kling |
 | `veo3_1` | Google Veo 3.1 | text, image (up to 1) | 4 s, 6 s, 8 s | 16:9, 9:16 | — | — | 16 (4 s) | Google's flagship video model; no audio switch on the CLI |
-| `veo3_1_lite` | Google Veo 3.1 Lite | text, image (up to 1) | 4 s, 6 s, 8 s | auto, 16:9, 9:16 | — | yes, off by default | 6 (4 s) | Cheapest Veo tier |
+| `veo3_1_lite` | Google Veo 3.1 Lite | text, image (up to 1) | 4 s, 6 s, 8 s | auto, 16:9, 9:16 | — | yes, off by default | 6 (4 s) | **Default.** Cheapest Veo tier |
 | `minimax_hailuo` | Minimax Hailuo | text, image (up to 1) | 6 s, 10 s | — | — (CLI default 768) | — | 6 (6 s) | Expressive character motion. No resolution control, see below |
 | `seedance_2_0` | Seedance 2.0 | text, image (up to 9) | 4-15 s | auto, 16:9, 9:16, 4:3, 3:4, 1:1, 21:9 | 480p, 720p, 1080p, 4k | yes | 18 (4 s) | Multi-reference video with sound |
 | `wan2_7` | Wan 2.7 | text, image (up to 1) | 2-15 s | 16:9, 9:16, 1:1, 4:3, 3:4 | 720p, 1080p | — | 3 (2 s) | Start frame only |
@@ -288,6 +288,8 @@ These are model **paths**, not interchangeable with the CLI ids. The published `
 | `kling-video/v2.5-turbo/pro/text-to-video` | Kling 2.5 Turbo Pro (t2v) | text | 5 s, 10 s | Negative prompt. Estimate has no USD figure, so a cap refuses it |
 | `kling-video/v2.5-turbo/pro/image-to-video` | Kling 2.5 Turbo Pro (i2v) | image only (1) | 5 s, 10 s | Source required; negative prompt |
 | `kling-video/v2.5-turbo/standard/image-to-video` | Kling 2.5 Turbo Standard (i2v) | image only (1) | 5 s, 10 s | Source required; negative prompt |
+
+Veo is CLI-only: Higgsfield's API docs list no Veo model, and the estimate endpoint answered `model_not_found` for `google/veo-3.1/text-to-video` and similar paths on 2026-11-27.
 
 No API video model offers audio, aspect ratio or a resolution parameter.
 
@@ -361,7 +363,7 @@ Every generation is billed: to the API wallet in API mode, to your plan credits 
 | `minimax/hailuo-2.3/standard/text-to-video`, `minimax/hailuo-2.3/standard/image-to-video` | 6 s | $0.28 (4.48 credits) |
 | `kling-video/v2.5-turbo/pro/text-to-video` | any | no USD: `$0.0525 per video second at 1080p` |
 
-**CLI route, live estimates (2026-11-27).** `higgsfield generate cost` priced the plugin's own CLI calls in plan credits, free of charge: see the Credits column in [Models, CLI route](#models-cli-route). The cheapest image is `text2image_soul_v2` at 0.12 credits (`gpt_image_2_5`, the default, 0.25), the cheapest video `wan2_7` at 3 credits for 2 s. The default video, `seedance_2_5`, is the most expensive at 28 credits for 4 s; the CLI route has no cost cap, so pick a cheaper `video_model` if that matters.
+**CLI route, live estimates (2026-11-27).** `higgsfield generate cost` priced the plugin's own CLI calls in plan credits, free of charge: see the Credits column in [Models, CLI route](#models-cli-route). The cheapest image is `text2image_soul_v2` at 0.12 credits (`gpt_image_2_5`, the default, 0.25), the cheapest video `wan2_7` at 3 credits for 2 s. The default video, `veo3_1_lite`, costs 6 credits for 4 s; `seedance_2_5` is the most expensive at 28. The CLI route has no cost cap, so check `generate cost` before switching `video_model` to a pricier model.
 
 Higgsfield's blog post of 2026-09-16 lists per-unit rates for Soul 2 ($0.0032 per image), Seedance 2.5 ($0.0738 per second), Kling 3.0 ($0.112 per second) and others; those are not re-checked by the plugin. Prices change, `console.higgsfield.ai` is authoritative, and the CLI's own `higgsfield generate cost <job_type>` returns the credit cost the CLI will charge. Do not assume a cheaper tier because a model is smaller.
 

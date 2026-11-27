@@ -451,8 +451,9 @@ def test_video_capabilities_come_from_the_selected_model(getter):
 
     cli_caps = providers.HiggsfieldVideoProvider(getter({"auth_mode": "cli"})).capabilities()
     cli_spec = catalog.catalog("cli", "video")[catalog.CLI_DEFAULT_VIDEO]
-    # Seedance 2.5: 4-30 s, the server bounds `generate cost` reported (2026-11-27).
-    assert (cli_caps["min_duration"], cli_caps["max_duration"]) == (4, 30)
+    # Veo 3.1 Lite (CLI default video since 2026-11-27, Sarp): fixed 4/6/8 s.
+    assert catalog.CLI_DEFAULT_VIDEO == "veo3_1_lite"
+    assert (cli_caps["min_duration"], cli_caps["max_duration"]) == (4, 8)
     assert cli_caps["supports_audio"] == cli_spec.supports_audio is True
     assert cli_caps["max_reference_images"] == cli_spec.max_reference_images - 1
     assert cli_caps["supports_upscale"] is False
