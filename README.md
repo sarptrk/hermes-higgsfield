@@ -354,13 +354,13 @@ Higgsfield's blog post of 2026-09-16 lists per-unit rates for Soul 2 ($0.0032 pe
 
 ### `max_cost_usd`
 
-API route only. With a cap above `0`, before every submit the plugin sends `POST /estimate/<model-path>` with the request it is about to send. It **refuses the generation, with nothing submitted or billed**, when:
+API route only. With a cap above `0`, before every submit the plugin sends `POST /estimate/<model-path>` with the request it is about to send. It **refuses the generation, with nothing uploaded, submitted or billed**, when:
 
 - the estimate is above the cap (`cost_limit`);
 - the estimate answers without a USD figure (`type: description`, as for Kling 2.5 Turbo: the error quotes the per-second pricing text); or
 - the estimate call itself fails. This fails closed: the message says to try again, or to set `max_cost_usd` to `0` to skip the price check.
 
-A `401` or `403` on the estimate (`auth_required`, `insufficient_balance`) stops the job with that error. With the cap at `0` no estimate call is made. Local reference images are uploaded before the estimate, since the estimate needs their URLs; only the generation is not submitted. The CLI route has no cap: it prices in credits and no USD-per-credit ratio is verified. The cap applies to one generation, not a session: five generations each under the cap still add up.
+A `401` or `403` on the estimate (`auth_required`, `insufficient_balance`) stops the job with that error. With the cap at `0` no estimate call is made. The price check runs before any upload: a local or `data:` reference image is priced as the fixed stand-in URL `https://example.com/hermes-higgsfield-estimate.png` (remote URLs are priced as given) and is uploaded only once the job has passed the cap. The estimate needs some URL in `image_url` / `image_urls` but does not fetch it; on 2026-11-27 a placeholder and an unresolvable URL got the same price as a real image. The CLI route has no cap: it prices in credits and no USD-per-credit ratio is verified. The cap applies to one generation, not a session: five generations each under the cap still add up.
 
 The default API video model is `minimax/hailuo-2.3/standard/text-to-video` because the estimate endpoint prices it in USD. Kling 2.5 Turbo Pro text-to-video still works with `max_cost_usd` at `0`.
 
@@ -375,7 +375,7 @@ Every error the plugin raises carries a stable `error_type`; the one-line fix fo
 | `auth_required` with "Secret scope unavailable" or "Nothing configured" | No route is usable: no secret scope, no key, no binary | Read the reason in the message; `hermes higgsfield status` |
 | `auth_required` in CLI mode | CLI not logged in | `higgsfield auth login`, then `higgsfield account status` |
 | `workspace_missing` / `No workspace selected.` | The CLI prints this both when it is **not logged in at all** and when it is logged in without a workspace | `higgsfield auth login` first if you never did; then `higgsfield workspace list` and `higgsfield workspace set <id>`, or `higgsfield workspace unset` for your personal account |
-| `cost_limit` | `max_cost_usd` refused: estimate above the cap, no USD estimate, or the price check failed | Raise the cap, pick a cheaper model, retry, or set `max_cost_usd` to `0`. Nothing was submitted |
+| `cost_limit` | `max_cost_usd` refused: estimate above the cap, no USD estimate, or the price check failed | Raise the cap, pick a cheaper model, retry, or set `max_cost_usd` to `0`. Nothing was uploaded or submitted |
 | `invalid_input` (400, 422, or raised by the plugin) | Bad argument; a source image sent to a text-only model; no source image for an edit / image-to-video model; more images than the model takes; an unreadable or blocked reference path | Read the message: it names a model that can do the job or the limit that was exceeded |
 | `insufficient_balance` (HTTP 403) | API wallet empty | Top up in `console.higgsfield.ai`. Plan credits do not pay API calls |
 | `account_queue_full` (429) | Higgsfield's generation queue for your account is full | Wait for the `Retry-After` the error names. Nothing was created or charged |

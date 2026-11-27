@@ -32,7 +32,13 @@ from agent.video_gen_provider import (
     success_response as video_success_response,
 )
 
-from .api_client import HiggsfieldAPI, extract_media, job_summary
+from .api_client import (
+    HiggsfieldAPI,
+    estimate_stand_in,
+    extract_media,
+    job_summary,
+    prepare_reference,
+)
 from .catalog import IMAGE, VIDEO, ModelSpec, catalog
 from .cli_runner import HiggsfieldCLI
 from .errors import HiggsfieldError
@@ -170,7 +176,7 @@ def _guard_cost(
     * a numeric ``usd`` above the cap → refuse;
     * an answer without a numeric ``usd`` (``type: description``, per-second
       pricing) → refuse too: the cap cannot be checked, and nothing has been
-      submitted yet, so nothing is billed;
+      uploaded or submitted yet, so nothing is billed;
     * the estimate call itself failing (network, 429/5xx) → refuse as well. The
       user set a cap, so an unchecked job is not one they agreed to pay for;
       nothing has been submitted, and a retry usually gets a price.
@@ -184,7 +190,7 @@ def _guard_cost(
         if answer is None:
             raise HiggsfieldError(
                 f"max_cost_usd is ${cap:.2f}, but the price check for {model_path} "
-                "failed, so the cap cannot be applied. Nothing was submitted or billed.",
+                "failed, so the cap cannot be applied. Nothing was submitted, uploaded or billed.",
                 "cost_limit",
                 hint="Try again in a moment, or set max_cost_usd to 0 to skip the price check.",
             )
@@ -193,7 +199,7 @@ def _guard_cost(
             f"max_cost_usd is ${cap:.2f}, but Higgsfield gave no USD estimate for "
             f"{model_path}"
             + (f"; its pricing is: {pricing}" if pricing else ".")
-            + " Nothing was submitted or billed.",
+            + " Nothing was submitted, uploaded or billed.",
             "cost_limit",
             hint=(
                 "Set max_cost_usd to 0 to turn the cap off for this model, or pick a "
@@ -202,7 +208,8 @@ def _guard_cost(
         )
     if estimate > cap:
         raise HiggsfieldError(
-            f"Estimated {kind} cost ${estimate:.2f} is above max_cost_usd ${cap:.2f}.",
+            f"Estimated {kind} cost ${estimate:.2f} is above max_cost_usd ${cap:.2f}. "
+            "Nothing was submitted, uploaded or billed.",
             "cost_limit",
             hint="Raise max_cost_usd in settings, or pick a cheaper model.",
         )
@@ -239,6 +246,29 @@ def _attach_references(payload: dict[str, Any], spec: ModelSpec, urls: list[str]
         payload[spec.reference_key] = list(urls)
     else:
         payload[spec.reference_key] = urls[0]
+
+
+def _price_then_attach(
+    settings: Settings,
+    client: HiggsfieldAPI,
+    spec: ModelSpec,
+    payload: dict[str, Any],
+    sources: list[str],
+    kind: str,
+) -> None:
+    """Check the references offline, price the job, and only then upload.
+
+    The estimate sees remote URLs as given and every local / ``data:`` reference
+    as :data:`ESTIMATE_PLACEHOLDER_URL` (see there for the live evidence that the
+    price does not depend on it). A refusal therefore leaves nothing uploaded,
+    submitted or billed.
+    """
+    prepared = [prepare_reference(value) for value in sources]
+    if settings.max_cost_usd:
+        priced = dict(payload)
+        _attach_references(priced, spec, [estimate_stand_in(ref) for ref in prepared])
+        _guard_cost(settings, client, spec.id, priced, kind)
+    _attach_references(payload, spec, [client.resolve_reference(ref) for ref in prepared])
 
 
 def _status_url(job: dict[str, Any]) -> str:
@@ -350,8 +380,7 @@ class HiggsfieldImageProvider(_HiggsfieldBase, ImageGenProvider):
             if resolution:
                 payload["resolution"] = resolution
             payload.update(settings.extra_params(spec))
-            _attach_references(payload, spec, [client.reference_url(value) for value in wanted])
-            _guard_cost(settings, client, spec.id, payload, IMAGE)
+            _price_then_attach(settings, client, spec, payload, wanted, IMAGE)
             job = client.submit(spec.id, payload)
             final = client.poll(_status_url(job), timeout_s=settings.image_timeout_s, kind=IMAGE)
             return {**final, "job_id": job_summary(job).get("job_id", "")}
@@ -491,8 +520,7 @@ class HiggsfieldVideoProvider(_HiggsfieldBase, VideoGenProvider):
             if request.get("seed") is not None and spec.supports_seed:
                 payload["seed"] = request["seed"]
             payload.update(settings.extra_params(spec))
-            _attach_references(payload, spec, [client.reference_url(value) for value in wanted])
-            _guard_cost(settings, client, spec.id, payload, VIDEO)
+            _price_then_attach(settings, client, spec, payload, wanted, VIDEO)
             job = client.submit(spec.id, payload)
             return client.poll(_status_url(job), timeout_s=settings.video_timeout_s, kind=VIDEO)
         finally:

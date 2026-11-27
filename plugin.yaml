@@ -33,7 +33,7 @@ config_schema:
     type: float
     default: 0.0
     label: "Max cost per generation (USD, API route only)"
-    description: "API route only; a per-generation cap, not a session budget. Before submitting, the plugin asks POST /estimate/<model>. It refuses (nothing submitted or billed) when the estimate is above this, has no USD figure (e.g. Kling 2.5 Turbo), or the estimate call fails. 0 disables the check and makes no estimate call. The CLI route has no cap."
+    description: "API route only; a per-generation cap, not a session budget. Before uploading or submitting anything, the plugin asks POST /estimate/<model> (local reference images are priced as a placeholder URL). It refuses (nothing uploaded, submitted or billed) when the estimate is above this, has no USD figure (e.g. Kling 2.5 Turbo), or the estimate call fails. 0 disables the check and makes no estimate call. The CLI route has no cap."
   image_timeout_s:
     type: float
     default: 300.0

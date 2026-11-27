@@ -20,7 +20,8 @@ SDK agrees):
   documented answer is to wait and resubmit with the same ``Idempotency-Key``.
 
 Every request has an explicit timeout, retries are bounded, and data/local
-references are uploaded first because the API only fetches public URLs.
+references are uploaded (after any price check) because the API only fetches
+public URLs.
 """
 
 from __future__ import annotations
@@ -31,6 +32,7 @@ import random
 import time
 import uuid
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -277,21 +279,7 @@ class HiggsfieldAPI:
         ``upload_url`` with every header in ``upload_headers`` and *without* the
         Higgsfield credentials.
         """
-        if not raw:
-            raise HiggsfieldError(f"{filename} is empty.", "invalid_input")
-        if len(raw) > _MAX_REFERENCE_BYTES:
-            raise HiggsfieldError(
-                f"{filename} is larger than {_MAX_REFERENCE_BYTES // (1024 * 1024)} MB.",
-                "invalid_input",
-            )
-        content_type = (content_type or "").split(";", 1)[0].strip().lower()
-        if content_type not in _UPLOAD_CONTENT_TYPES:
-            raise HiggsfieldError(
-                f"{filename} has content type {content_type or 'unknown'!r}, which Higgsfield "
-                "does not accept for uploads.",
-                "invalid_input",
-                hint="Use a JPEG, PNG, WebP or GIF image.",
-            )
+        content_type = _checked_upload(raw, filename, content_type)
         ticket = self._send(
             "POST", "files/generate-upload-url", body={"content_type": content_type}
         )
@@ -333,48 +321,112 @@ class HiggsfieldAPI:
 
     def reference_url(self, value: str) -> str:
         """Pass a public URL through; upload ``data:`` URIs and local paths."""
-        raw = (value or "").strip()
-        if not raw:
-            raise HiggsfieldError("Empty image reference.", "invalid_input")
-        if raw.lower().startswith(("http://", "https://")):
-            return raw
-        if raw[:5].lower() == "data:":
-            header, _, encoded = raw.partition(",")
-            media = header[5:].split(";", 1)[0] or "image/png"
-            extension = mimetypes.guess_extension(media) or ".png"
-            try:
-                blob = base64.b64decode(encoded, validate=False)
-            except (ValueError, TypeError) as exc:
-                raise HiggsfieldError(
-                    "Could not decode the inline image reference.", "invalid_input"
-                ) from exc
-            return self.upload_file(blob, f"reference{extension}", media)
-        # Check and read the same absolute, symlink-free path.
-        path = Path(raw).expanduser().resolve()
-        from agent.file_safety import raise_if_read_blocked
+        return self.resolve_reference(prepare_reference(value))
 
+    def resolve_reference(self, reference: str | PendingUpload) -> str:
+        """A URL as is; a :class:`PendingUpload` uploaded now (network, after pricing)."""
+        if isinstance(reference, PendingUpload):
+            return self.upload_file(reference.blob, reference.filename, reference.content_type)
+        return reference
+
+
+#: What a local or ``data:`` reference is priced as. ``POST /estimate/<path>`` only
+#: needs a syntactically valid URL in ``image_url`` / ``image_urls``; without one the
+#: image-to-video estimate is ``400 'image_url' is a required property``. Checked
+#: live on 2026-11-27 with free estimate calls: Hailuo 2.3 Standard image-to-video
+#: priced ``https://example.com/placeholder.png`` and
+#: ``https://does-not-exist.invalid/x.png`` the same as a real image (``usd 0.280``),
+#: and ``xai/grok-imagine-image-2.0`` priced ``image_urls: [placeholder]`` at
+#: ``usd 0.070``. So the price check runs on this stand-in, and nothing is uploaded
+#: until the job has passed ``max_cost_usd``.
+ESTIMATE_PLACEHOLDER_URL = "https://example.com/hermes-higgsfield-estimate.png"
+
+
+@dataclass(frozen=True)
+class PendingUpload:
+    """A checked local/inline reference that still has to be uploaded."""
+
+    blob: bytes
+    filename: str
+    content_type: str
+
+
+def estimate_stand_in(reference: str | PendingUpload) -> str:
+    """The URL a reference is priced as: remote URLs as given, uploads as the placeholder."""
+    return ESTIMATE_PLACEHOLDER_URL if isinstance(reference, PendingUpload) else reference
+
+
+def prepare_reference(value: str) -> str | PendingUpload:
+    """Check a reference offline: a public URL as is, else the bytes to upload.
+
+    Everything that can be wrong with a local file or ``data:`` URI (missing,
+    blocked by Hermes' file-safety guard, empty, too large, wrong type) is
+    reported here, before any network call: the price check and the upload come
+    later.
+    """
+    raw = (value or "").strip()
+    if not raw:
+        raise HiggsfieldError("Empty image reference.", "invalid_input")
+    if raw.lower().startswith(("http://", "https://")):
+        return raw
+    if raw[:5].lower() == "data:":
+        header, _, encoded = raw.partition(",")
+        media = header[5:].split(";", 1)[0] or "image/png"
+        extension = mimetypes.guess_extension(media) or ".png"
         try:
-            raise_if_read_blocked(str(path))
-        except ValueError as exc:
+            blob = base64.b64decode(encoded, validate=False)
+        except (ValueError, TypeError) as exc:
             raise HiggsfieldError(
-                f"Cannot use that reference image: {exc}",
-                "invalid_input",
-                hint="Pass a public https URL or an inline data: URI instead.",
+                "Could not decode the inline image reference.", "invalid_input"
             ) from exc
-        if path.is_file():
-            media = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
-            try:
-                blob = path.read_bytes()
-            except OSError as exc:
-                raise HiggsfieldError(
-                    f"Could not read {path}: {exc}", "invalid_input"
-                ) from exc
-            return self.upload_file(blob, path.name, media)
+        name = f"reference{extension}"
+        return PendingUpload(blob, name, _checked_upload(blob, name, media))
+    # Check and read the same absolute, symlink-free path.
+    path = Path(raw).expanduser().resolve()
+    from agent.file_safety import raise_if_read_blocked
+
+    try:
+        raise_if_read_blocked(str(path))
+    except ValueError as exc:
         raise HiggsfieldError(
-            f"Image reference {raw!r} is not a URL, a local file or a data URI.",
+            f"Cannot use that reference image: {exc}",
             "invalid_input",
-            hint="Pass a public https URL, an absolute path, or an image the tool attached.",
+            hint="Pass a public https URL or an inline data: URI instead.",
+        ) from exc
+    if path.is_file():
+        media = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+        try:
+            blob = path.read_bytes()
+        except OSError as exc:
+            raise HiggsfieldError(
+                f"Could not read {path}: {exc}", "invalid_input"
+            ) from exc
+        return PendingUpload(blob, path.name, _checked_upload(blob, path.name, media))
+    raise HiggsfieldError(
+        f"Image reference {raw!r} is not a URL, a local file or a data URI.",
+        "invalid_input",
+        hint="Pass a public https URL, an absolute path, or an image the tool attached.",
+    )
+
+
+def _checked_upload(raw: bytes, filename: str, content_type: str) -> str:
+    """Refuse what Higgsfield's upload would refuse; return the bare content type."""
+    if not raw:
+        raise HiggsfieldError(f"{filename} is empty.", "invalid_input")
+    if len(raw) > _MAX_REFERENCE_BYTES:
+        raise HiggsfieldError(
+            f"{filename} is larger than {_MAX_REFERENCE_BYTES // (1024 * 1024)} MB.",
+            "invalid_input",
         )
+    content_type = (content_type or "").split(";", 1)[0].strip().lower()
+    if content_type not in _UPLOAD_CONTENT_TYPES:
+        raise HiggsfieldError(
+            f"{filename} has content type {content_type or 'unknown'!r}, which Higgsfield "
+            "does not accept for uploads.",
+            "invalid_input",
+            hint="Use a JPEG, PNG, WebP or GIF image.",
+        )
+    return content_type
 
 
 # -- response parsing -------------------------------------------------------

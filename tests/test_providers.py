@@ -138,6 +138,74 @@ def test_cost_cap_lets_an_affordable_job_through(monkeypatch, getter):
     assert len(session.calls) == 3
 
 
+PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
+PLACEHOLDER = "https://example.com/hermes-higgsfield-estimate.png"
+
+
+def test_cost_cap_refuses_a_local_reference_before_any_upload(monkeypatch, getter, tmp_path):
+    """SF1: cap + local file -> one estimate call (placeholder URL), zero uploads."""
+    image = tmp_path / "in.png"
+    image.write_bytes(PNG)
+    session = patch_api(monkeypatch, [FakeResponse(200, {"usd": "0.280"})])
+    provider = providers.HiggsfieldVideoProvider(
+        api_settings(
+            getter,
+            video_model="minimax/hailuo-2.3/standard/image-to-video",
+            max_cost_usd=0.25,
+        )
+    )
+    result = provider.generate("pan", image_url=str(image))
+    assert result["error_type"] == "cost_limit", result
+    assert "Nothing was submitted, uploaded or billed" in result["error"]
+    assert session.puts == []  # no presigned PUT
+    assert [call["url"] for call in session.calls] == [
+        "https://api.higgsfield.ai/estimate/minimax/hailuo-2.3/standard/image-to-video"
+    ]  # no POST /files/generate-upload-url, no submit
+    assert session.calls[0]["json"]["image_url"] == PLACEHOLDER
+
+
+def test_cost_cap_prices_with_placeholders_then_uploads_and_submits(monkeypatch, getter, tmp_path):
+    image = tmp_path / "in.png"
+    image.write_bytes(PNG)
+    session = patch_api(
+        monkeypatch,
+        [
+            FakeResponse(200, {"usd": "0.070"}),
+            FakeResponse(200, {"upload_url": "https://s3/put", "public_url": "https://cdn/up.png"}),
+            FakeResponse(200, {}),  # the presigned PUT
+            FakeResponse(200, {"request_id": "r1", "status_url": "https://api/s/1"}),
+            FakeResponse(200, {"status": "completed", "images": ["https://cdn/o.png"]}),
+        ],
+    )
+    provider = providers.HiggsfieldImageProvider(
+        api_settings(getter, image_model="xai/grok-imagine-image-2.0", max_cost_usd=0.25)
+    )
+    result = provider.generate(
+        "edit", image_url="https://cdn/remote.png", reference_image_urls=[str(image)]
+    )
+    assert result["success"] is True, result
+    estimate, upload, submit = session.calls[:3]
+    assert estimate["url"].endswith("/estimate/xai/grok-imagine-image-2.0")
+    # Remote URLs as given, local files as the fixed placeholder.
+    assert estimate["json"]["image_urls"] == ["https://cdn/remote.png", PLACEHOLDER]
+    assert upload["url"].endswith("/files/generate-upload-url")
+    assert [put["url"] for put in session.puts] == ["https://s3/put"]
+    assert submit["json"]["image_urls"] == ["https://cdn/remote.png", "https://cdn/up.png"]
+
+
+def test_a_bad_local_reference_is_refused_before_the_price_check(monkeypatch, getter, tmp_path):
+    session = patch_api(monkeypatch, [])
+    provider = providers.HiggsfieldVideoProvider(
+        api_settings(
+            getter,
+            video_model="minimax/hailuo-2.3/standard/image-to-video",
+            max_cost_usd=0.25,
+        )
+    )
+    result = provider.generate("pan", image_url=str(tmp_path / "missing.png"))
+    assert result["error_type"] == "invalid_input"
+    assert session.calls == [] and session.puts == []
+
 def test_without_credentials_the_provider_is_unavailable(getter):
     get = getter({"auth_mode": "api"})
     provider = providers.HiggsfieldImageProvider(get)

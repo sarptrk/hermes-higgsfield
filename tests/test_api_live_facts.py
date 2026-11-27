@@ -149,7 +149,7 @@ def test_a_cap_refuses_a_description_estimate_before_submitting(monkeypatch, get
     assert result["success"] is False
     assert result["error_type"] == "cost_limit"
     assert "$0.0525" in result["error"]  # the pricing description, verbatim
-    assert "Nothing was submitted or billed" in result["error"]
+    assert "Nothing was submitted, uploaded or billed" in result["error"]
     assert "max_cost_usd to 0" in result["error"]
     assert len(session.calls) == 1  # the estimate only
     assert "/estimate/" in session.calls[0]["url"]
@@ -190,7 +190,7 @@ def test_a_cap_refuses_when_the_price_check_itself_fails(monkeypatch, getter):
     assert result["success"] is False
     assert result["error_type"] == "cost_limit"
     assert "price check" in result["error"]
-    assert "Nothing was submitted or billed" in result["error"]
+    assert "Nothing was submitted, uploaded or billed" in result["error"]
     assert all("/estimate/" in call["url"] for call in session.calls)  # never submitted
 
 
