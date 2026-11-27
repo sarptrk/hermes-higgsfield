@@ -6,6 +6,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-11-28
+
+### Fixed
+
+- `auto explain video` labelled a text-only video request "text-to-image"; it now says "text-to-video".
+- A cap refusal printed sub-cent amounts as "$0.00" (for example a $0.004 estimate against a $0.001 cap); amounts under one cent now keep three decimals.
+
+### Documented
+
+- Results of the full live end-to-end run, and PixVerse V6 image-to-video failing at 1 s on the service.
+
 ### Added
 
 - Repository: SECURITY.md, CONTRIBUTING.md, issue and PR templates, dependabot.
@@ -167,5 +178,6 @@ Real key, four generations, $0.448 in total, all succeeded:
 - A discovered video model usually has no duration control (no duration enum in the schema, and the schema does not state the server's bounds), and a reference count with no rule in the schema is the plugin's assumption of 1.
 - Discovery is a 24-hour snapshot by default; `models --refresh` forces a new one and `model_cache_ttl_hours: 0` turns it off.
 
+[0.2.1]: https://github.com/sarptrk/hermes-higgsfield/commits/main
 [0.2.0]: https://github.com/sarptrk/hermes-higgsfield/commits/main
 [0.1.0]: https://github.com/sarptrk/hermes-higgsfield/commits/main
