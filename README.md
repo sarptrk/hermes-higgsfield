@@ -10,7 +10,7 @@ MIT license · Python 3.11+ · requires Hermes `>=0.23.4` · status: beta
 
 - **What it is:** an image provider and a video provider named `higgsfield` for Hermes's own `image_generate` and `video_generate` tools. It adds no tools.
 - **Two routes:** the **API** (`HIGGSFIELD_API_KEY`, prepaid USD) and the **CLI** (the official `higgsfield` binary, your plan credits). `auth_mode` picks one; the default `auto` uses the API key only and never the CLI.
-- **Model catalogs:** 14 hand-checked CLI ids and 9 hand-checked API paths, plus — on the CLI route — the ids the CLI itself lists and its own schemas can drive (49 ids when this was written on 2026-11-27; a refresh that evening offered 76 of the 125 listed, so the count is whatever the live list yields), cached for 24 hours. See [Model discovery (CLI route)](#model-discovery-cli-route).
+- **Model catalogs:** 14 hand-checked CLI ids and 35 hand-checked API paths (10 image, 25 video), plus — on the CLI route — the ids the CLI itself lists: 76 of the 125 listed on 2026-11-27, narrowing to the 49 whose own schemas the plugin can drive once every schema has been read. Both numbers follow the live list; the cache lasts 24 hours. See [Model discovery (CLI route)](#model-discovery-cli-route).
 - **Billing:** every generation is billed immediately, with no approval prompt from Hermes. `max_cost_usd` is a per-generation guard on the API route, `max_credits` the same in plan credits on the CLI route; both are off by default.
 - **Switching models:** the agent does not choose models. You do, in `hermes tools` (Hermes' `image_gen.model` / `video_gen.model`, which wins) or with `/higgsfield model image|video <id>` / `hermes higgsfield model ...`. See [precedence](#switching-models-in-chat).
 - **Disclosure:** network, subprocess, file and credential behaviour is listed under [Disclosure](#disclosure).
@@ -114,11 +114,11 @@ If Hermes' secret scope is unavailable (a multiplexed session without a profile 
 | Billing | Prepaid USD wallet on Higgsfield Cloud | Your Higgsfield plan credits, at standard rates |
 | Credential | `key_id:key_secret` from [console.higgsfield.ai](https://console.higgsfield.ai) | None given to the plugin; the CLI owns its own login |
 | Stored as | `HIGGSFIELD_API_KEY`, read per request through Hermes' secret scope | Nothing stored by the plugin |
-| How the plugin talks | HTTPS to `api.higgsfield.ai`, `Authorization: Key ...` | `higgsfield generate create ... --wait --json` as a subprocess |
-| Cost control | `POST /estimate/<model-path>` before submitting; `max_cost_usd` | None from the plugin; the CLI prices in credits |
+| How the plugin talks | HTTPS to `api.higgsfield.ai`, `Authorization: Key <key_id:key_secret>` header | `higgsfield generate create ... --wait --json` as a subprocess |
+| Cost control | `POST /estimate/<model-path>` before submitting; `max_cost_usd` | `higgsfield generate cost` before creating; `max_credits`, off by default |
 | Unlimited / free generations | Not applicable; every call is billed | **No.** Unlimited and free generations are web-only |
 | Needs a browser | No | Yes, once, for `higgsfield auth login` |
-| Models | 35, listed below | Fourteen, the CLI's `job_set_type` ids |
+| Models | 35, listed below | Fourteen ids the plugin accepts: 13 CLI `job_set_type` values and one alias |
 | Best for | Servers, cron, unattended agents, a hard USD budget | People already paying for a Higgsfield plan |
 
 ### API mode, prepaid USD
@@ -235,7 +235,7 @@ The finished file is downloaded into the Hermes media cache and that path is ret
 
 ### Models, CLI route
 
-These ids are the CLI's `job_set_type` values. "up to N" is the total number of source images per call. Parameters and enums follow `higgsfield model get <id> --json` (CLI 1.2.2, 2026-11-27). Credits are the **live estimate 2026-11-27** from `higgsfield generate cost` for the plugin's own call with its default parameters and the shortest duration (no generation was run); prices change, and the CLI's own `generate cost` is authoritative.
+These are the ids the plugin accepts on the CLI route. Thirteen are the CLI's own `job_set_type` values; `nano_banana_2` is the plugin's alias for the CLI's `nano_banana_pro` (so `higgsfield model get nano_banana_pro --json` is its schema). "up to N" is the total number of source images per call. Parameters and enums follow `higgsfield model get <id> --json` (CLI 1.2.2, 2026-11-27). Credits are the **live estimate 2026-11-27** from `higgsfield generate cost` for the plugin's own call with its default parameters and the shortest duration (no generation was run); prices change, and the CLI's own `generate cost` is authoritative.
 
 **Image**
 
@@ -270,7 +270,7 @@ These ids are the CLI's `job_set_type` values. "up to N" is the total number of 
 
 ### Model discovery (CLI route)
 
-The two tables above are the 14 models the plugin ships by hand. On 2026-11-27, `higgsfield model list --json` listed 125 models, and on the CLI route the plugin also offered the ones its own schema could drive: **49 discovered ids, 29 image and 20 video**, added to the curated 14 and never replacing them. That is a dated snapshot, not a fixed number: a later refresh the same day (20:35) offered 76 of the same 125 (44 image, 32 video) without any catalog change here, so the plugin offers whatever the live list yields. A curated id always wins: its hand-verified quirks (mode switches, digit-only enums, size parameters) stay as documented above, and the defaults are unchanged.
+The two tables above are the 14 models the plugin ships by hand. On 2026-11-27 the CLI's `higgsfield model list --json` listed 125 models, and the plugin offers the image and video ones on the CLI route, added to the curated 14 and never replacing them. How many depends on how much of the list has been read: a discovered id's schema is fetched only when it is first selected, so a **fresh refresh advertises 76 ids (44 image, 32 video)** as prompt-only stubs, while **once every schema has been read 49 remain driveable (29 image, 20 video)** and the other 27 are refused at selection with the schema's own reason. Both figures are snapshots of the same 125-model list, taken on 2026-11-27, not a fixed number: the plugin offers whatever the live list yields. The two tables below itemise the 49. A curated id always wins: its hand-verified quirks (mode switches, digit-only enums, size parameters) stay as documented above, and the defaults are unchanged.
 
 Two free CLI calls feed it, both cached at `<hermes home>/cache/higgsfield/cli-models.json`: `model list --json` (plus one `--version`) and, for an id that is picked, `model get <id> --json`. When they run:
 
@@ -297,31 +297,31 @@ The consequence is the conservatism above and one caveat: the schema's CEL rules
 | id | Name | Source images | Aspect ratios | Resolution |
 |---|---|---|---|---|
 | `3d_jutsu_angles` | 3D Jutsu Angles | up to 10 | 1:1, 4:3, 3:4, 16:9, 9:16, 3:2, 2:3, 21:9 | 1k, 1.5k, 2k |
-| `flux_3_image` | FLUX 3 Image | up to 1 | auto, 21:9, 2:1, 16:9, 3:2, 7:5, 4:3, 5:4, 1:1, 4:5, 3:4, 5:7, 2:3, 9:16, 1:2 | 768sq, 1k, 1.5k, 2k, 4k |
+| `flux_3_image` | FLUX 3 Image | up to 1 | 21:9, 2:1, 16:9, 3:2, 7:5, 4:3, 5:4, 1:1, 4:5, 3:4, 5:7, 2:3, 9:16, 1:2 | 768sq, 1k, 1.5k, 2k, 4k |
 | `flux_kontext` | Flux Kontext | up to 4 | 1:1, 4:3, 3:4, 16:9, 9:16 | — |
-| `gpt_image_2` | GPT Image 2 | up to 1 | auto, 1:1, 4:3, 3:4, 16:9, 21:9, 9:16, 3:2, 2:3, 4:5, 5:4 | 1k, 2k, 4k |
-| `gpt_image_2_6` | GPT Image 2.6 | up to 1 | auto, 1:1, 3:2, 2:3, 4:3, 3:4, 16:9, 9:16, 21:9, 27:16, 16:27, 9:8, 8:9, 4:5, 5:4 | 1k, 2k, 4k |
-| `gpt_image_2_6_flare` | GPT Image 2.6 Flare | up to 1 | auto, 1:1, 3:2, 2:3, 4:3, 3:4, 16:9, 9:16, 21:9, 27:16, 16:27, 9:8, 8:9, 4:5, 5:4 | 1k, 2k, 4k |
-| `grok_image` | Grok Image | up to 1 | 1:1, auto, 1:2, 2:1, 3:2, 2:3, 4:3, 3:4, 16:9, 9:16 | 1k, 2k |
-| `grok_image_2_0` | Grok Image 2.0 | up to 1 | 1:1, auto, 1:2, 2:1, 3:2, 2:3, 4:3, 3:4, 16:9, 9:16 | 1k, 2k |
-| `ideogram_4_5` | Ideogram 4.5 | up to 1 | auto, 1:1, 1:2, 2:1, 2:3, 3:2, 4:5, 5:4, 9:16, 16:9, 5:8, 8:5, 3:4, 4:3, 9:22, 22:9, 9:23, 23:9, 3:8, 8:3, 5:12, 12:5, 1:3, 3:1 | 1k, 2k |
-| `ideogram_4_6` | Ideogram 4.6 | up to 1 | auto, 1:1, 1:2, 2:1, 2:3, 3:2, 4:5, 5:4, 9:16, 16:9, 5:8, 8:5, 3:4, 4:3, 9:21, 21:9, 9:22, 22:9, 9:23, 23:9, 3:8, 8:3, 5:12, 12:5, 1:3, 3:1 | 2k, 4k |
+| `gpt_image_2` | GPT Image 2 | up to 1 | 1:1, 4:3, 3:4, 16:9, 21:9, 9:16, 3:2, 2:3, 4:5, 5:4 | 1k, 2k, 4k |
+| `gpt_image_2_6` | GPT Image 2.6 | up to 1 | 1:1, 3:2, 2:3, 4:3, 3:4, 16:9, 9:16, 21:9, 27:16, 16:27, 9:8, 8:9, 4:5, 5:4 | 1k, 2k, 4k |
+| `gpt_image_2_6_flare` | GPT Image 2.6 Flare | up to 1 | 1:1, 3:2, 2:3, 4:3, 3:4, 16:9, 9:16, 21:9, 27:16, 16:27, 9:8, 8:9, 4:5, 5:4 | 1k, 2k, 4k |
+| `grok_image` | Grok Image | up to 1 | 1:1, 1:2, 2:1, 3:2, 2:3, 4:3, 3:4, 16:9, 9:16 | 1k, 2k |
+| `grok_image_2_0` | Grok Image 2.0 | up to 1 | 1:1, 1:2, 2:1, 3:2, 2:3, 4:3, 3:4, 16:9, 9:16 | 1k, 2k |
+| `ideogram_4_5` | Ideogram 4.5 | up to 1 | 1:1, 1:2, 2:1, 2:3, 3:2, 4:5, 5:4, 9:16, 16:9, 5:8, 8:5, 3:4, 4:3, 9:22, 22:9, 9:23, 23:9, 3:8, 8:3, 5:12, 12:5, 1:3, 3:1 | 1k, 2k |
+| `ideogram_4_6` | Ideogram 4.6 | up to 1 | 1:1, 1:2, 2:1, 2:3, 3:2, 4:5, 5:4, 9:16, 16:9, 5:8, 8:5, 3:4, 4:3, 9:21, 21:9, 9:22, 22:9, 9:23, 23:9, 3:8, 8:3, 5:12, 12:5, 1:3, 3:1 | 2k, 4k |
 | `image_auto` | Image Auto | up to 14 | 1:1, 4:3, 3:4, 16:9, 9:16 | — |
-| `kling_image_4_0` | Kling Image 4.0 | up to 1 | auto, 16:9, 9:16, 1:1, 4:3, 3:4, 3:2, 2:3, 21:9 | 2k, 4k, 8k |
-| `kling_omni_image` | Kling O1 Image | up to 10 | 1:1, auto, 16:9, 9:16, 4:3, 3:4, 3:2, 2:3, 21:9 | 1k, 2k |
+| `kling_image_4_0` | Kling Image 4.0 | up to 1 | 16:9, 9:16, 1:1, 4:3, 3:4, 3:2, 2:3, 21:9 | 2k, 4k, 8k |
+| `kling_omni_image` | Kling O1 Image | up to 10 | 1:1, 16:9, 9:16, 4:3, 3:4, 3:2, 2:3, 21:9 | 1k, 2k |
 | `minimax_h3_image` | MiniMax H3 Image | up to 1 | — | 1k, 2k, 4k |
 | `nano_banana` | Nano Banana | up to 8 | 1:1, 3:2, 2:3, 4:3, 3:4, 4:5, 5:4, 9:16, 16:9, 21:9 | — |
-| `nano_banana_2_lite` | Nano Banana 2 Lite | up to 14 | auto, 1:1, 3:2, 2:3, 4:3, 3:4, 4:5, 5:4, 9:16, 16:9, 21:9 | 1k |
-| `nano_banana_2_1` | Nano Banana 2.1 | up to 1 | auto, 1:1, 3:2, 2:3, 4:3, 3:4, 4:5, 5:4, 9:16, 16:9, 21:9, 4:1, 1:4, 8:1, 1:8 | 1k, 2k, 4k |
-| `openai_hazel` | OpenAI Hazel | up to 16 | 1:1, 3:2, 2:3, auto | — |
-| `realtor_studio_render_still` | Property Studio room picture | up to 1 | auto, 1:1, 3:2, 2:3, 4:3, 3:4, 16:9, 9:16, 21:9, 27:16, 16:27, 9:8, 8:9, 4:5, 5:4 | 1k, 2k, 4k |
+| `nano_banana_2_lite` | Nano Banana 2 Lite | up to 14 | 1:1, 3:2, 2:3, 4:3, 3:4, 4:5, 5:4, 9:16, 16:9, 21:9 | 1k |
+| `nano_banana_2_1` | Nano Banana 2.1 | up to 1 | 1:1, 3:2, 2:3, 4:3, 3:4, 4:5, 5:4, 9:16, 16:9, 21:9, 4:1, 1:4, 8:1, 1:8 | 1k, 2k, 4k |
+| `openai_hazel` | OpenAI Hazel | up to 16 | 1:1, 3:2, 2:3 | — |
+| `realtor_studio_render_still` | Property Studio room picture | up to 1 | 1:1, 3:2, 2:3, 4:3, 3:4, 16:9, 9:16, 21:9, 27:16, 16:27, 9:8, 8:9, 4:5, 5:4 | 1k, 2k, 4k |
 | `realtor_studio_still` | Property Studio still | up to 10 | 1:1, 4:3, 3:4, 16:9, 9:16, 3:2, 2:3, 21:9 | 1k, 1.5k, 2k |
-| `realtor_studio_still_5_5` | Property Studio still | up to 10 | auto, 1:1, 4:3, 3:4, 16:9, 9:16, 3:2, 2:3, 21:9 | 1k, 1.5k, 2k, 4k |
+| `realtor_studio_still_5_5` | Property Studio still | up to 10 | 1:1, 4:3, 3:4, 16:9, 9:16, 3:2, 2:3, 21:9 | 1k, 1.5k, 2k, 4k |
 | `recraft_v4_1` | Recraft V4.1 | — | 1:1, 3:4, 4:3, 4:5, 5:4, 3:2, 2:3, 16:9, 9:16 | 1k, 2k |
-| `seedream_5_0_flash` | Seedream 5.0 Flash | up to 10 | auto, 1:1, 4:3, 3:4, 16:9, 9:16, 3:2, 2:3, 21:9 | 1k, 1.5k, 2k |
+| `seedream_5_0_flash` | Seedream 5.0 Flash | up to 10 | 1:1, 4:3, 3:4, 16:9, 9:16, 3:2, 2:3, 21:9 | 1k, 1.5k, 2k |
 | `seedream_v5_lite` | Seedream 5.0 Lite | up to 1 | 1:1, 4:3, 3:4, 16:9, 9:16, 21:9 | — |
 | `seedream_v5_pro` | Seedream 5.0 Pro | up to 10 | 1:1, 4:3, 3:4, 16:9, 9:16, 3:2, 2:3, 21:9 | 1k, 1.5k, 2k |
-| `seedream_5_5` | Seedream 5.5 | up to 10 | auto, 1:1, 4:3, 3:4, 16:9, 9:16, 3:2, 2:3, 21:9 | 1k, 1.5k, 2k, 4k |
+| `seedream_5_5` | Seedream 5.5 | up to 10 | 1:1, 4:3, 3:4, 16:9, 9:16, 3:2, 2:3, 21:9 | 1k, 1.5k, 2k, 4k |
 | `soul_cinematic` | Soul Cinematic | up to 1 | 1:1, 16:9, 9:16, 4:3, 3:4, 3:2, 2:3, 21:9 | — |
 | `soul_location` | Soul Location | — | 1:1, 16:9, 9:16, 4:3, 3:4, 3:2, 2:3, 21:9, 9:21 | — |
 | `z_image` | Z Image | — | 1:1, 4:3, 3:4, 16:9, 9:16 | — |
@@ -330,29 +330,28 @@ The consequence is the conservatism above and one caveat: the schema's CEL rules
 
 | id | Name | Source images | Duration | Aspect ratios | Resolution | Audio |
 |---|---|---|---|---|---|---|
-| `ad_multiplier` | Ad Multiplier | 1 start image | — | auto, 21:9, 16:9, 4:3, 1:1, 3:4, 9:16 | 480p, 720p, 1080p | `generate_audio` → off |
-| `flux_3_video` | FLUX 3 Video | 1 start image | — | auto, 21:9, 2:1, 16:9, 4:3, 1:1, 3:4, 9:16 | 720p, 1080p, 2k, 4k | `generate_audio` → off |
+| `ad_multiplier` | Ad Multiplier | 1 start image | — | 21:9, 16:9, 4:3, 1:1, 3:4, 9:16 | 480p, 720p, 1080p | `generate_audio` → off |
+| `flux_3_video` | FLUX 3 Video | 1 start image | — | 21:9, 2:1, 16:9, 4:3, 1:1, 3:4, 9:16 | 720p, 1080p, 2k, 4k | `generate_audio` → off |
 | `gemini_omni` | Gemini Omni Flash | up to 1 | — | 16:9, 9:16 | 720p | — |
-| `grok_video_v15_lite` | Grok Imagine Video 1.5 Lite | 1 start image | — | auto, 16:9, 9:16, 4:3, 3:4, 1:1, 3:2, 2:3 | 480p, 720p, 1080p | — |
+| `grok_video_v15_lite` | Grok Imagine Video 1.5 Lite | 1 start image | — | 16:9, 9:16, 4:3, 3:4, 1:1, 3:2, 2:3 | 480p, 720p, 1080p | — |
 | `grok_video` | Grok Video | 1 start image | — | 16:9, 9:16, 1:1 | — | — |
 | `grok_video_v15` | Grok Video 1.5 | 1 start image | — | — | 480p, 720p, 1080p | — |
 | `happy_horse_video` | Happy Horse Video | 1 start image | — | 16:9, 9:16, 1:1, 4:3, 3:4 | 720p, 1080p | — |
 | `kling2_6` | Kling 2.6 Video | 1 start image | 5 s, 10 s | 16:9, 9:16, 1:1 | — | `sound` → off |
 | `kling_o3_image_reference` | Kling 3.0 Omni | up to 1 | — | 16:9, 9:16, 1:1 | — | `sound` → off |
 | `kling_o3_flf` | Kling 3.0 Omni (Frames) | 1 start image | — | 16:9, 9:16, 1:1 | — | `sound` → off |
-| `kling4_0` | Kling 4.0 | 1 start image | — | 21:9, 16:9, 9:16, 1:1, auto | 720p, 1080p, 4k | — |
-| `kling_4_0_flash` | Kling 4.0 Flash | 1 start image | — | 21:9, 16:9, 9:16, 1:1, auto | 720p | — |
+| `kling4_0` | Kling 4.0 | 1 start image | — | 21:9, 16:9, 9:16, 1:1 | 720p, 1080p, 4k | — |
+| `kling_4_0_flash` | Kling 4.0 Flash | 1 start image | — | 21:9, 16:9, 9:16, 1:1 | 720p | — |
 | `magi_2` | MAGI-2 | 1 start image | — | 21:9, 16:9, 4:3, 1:1, 3:4, 9:16 | 1080p | `generate_audio` → off |
-| `minimax_h3` | MiniMax H3 | 1 start image | — | auto, 21:9, 16:9, 4:3, 1:1, 3:4, 9:16 | 2K | — |
-| `minimax_h3_max` | MiniMax H3 Max | 1 start image | — | auto, 21:9, 16:9, 4:3, 1:1, 3:4, 9:16 | 480p, 768p | — |
-| `realtor_studio_video` | Property Studio video | 1 start image | — | auto, 21:9, 16:9, 4:3, 1:1, 3:4, 9:16 | 480p, 720p, 1080p, 4k | `generate_audio` → off |
-| `seedance_2_0_mini` | Seedance 2.0 Mini | 1 start image | — | auto, 16:9, 9:16, 4:3, 3:4, 1:1, 21:9 | 480p, 720p | `generate_audio` → off |
+| `minimax_h3` | MiniMax H3 | 1 start image | — | 21:9, 16:9, 4:3, 1:1, 3:4, 9:16 | 2K | — |
+| `minimax_h3_max` | MiniMax H3 Max | 1 start image | — | 21:9, 16:9, 4:3, 1:1, 3:4, 9:16 | 480p, 768p | — |
+| `realtor_studio_video` | Property Studio video | 1 start image | — | 21:9, 16:9, 4:3, 1:1, 3:4, 9:16 | 480p, 720p, 1080p, 4k | `generate_audio` → off |
+| `seedance_2_0_mini` | Seedance 2.0 Mini | 1 start image | — | 16:9, 9:16, 4:3, 3:4, 1:1, 21:9 | 480p, 720p | `generate_audio` → off |
 | `wan2_6` | Wan 2.6 Video | up to 1 | 5 s, 10 s, 15 s | 16:9, 9:16, 1:1 | — | — |
-| `wan3_0` | Wan 3.0 | 1 start image | — | auto, 16:9, 9:16, 1:1, 4:3, 3:4 | 480p, 720p, 1080p | `generate_audio` → off |
-| `wan3_0_prime` | Wan 3.0 Prime | 1 start image | — | auto, 16:9, 9:16, 1:1, 4:3, 3:4 | 480p, 720p, 1080p | `generate_audio` → off |
+| `wan3_0` | Wan 3.0 | 1 start image | — | 16:9, 9:16, 1:1, 4:3, 3:4 | 480p, 720p, 1080p | `generate_audio` → off |
+| `wan3_0_prime` | Wan 3.0 Prime | 1 start image | — | 16:9, 9:16, 1:1, 4:3, 3:4 | 480p, 720p, 1080p | `generate_audio` → off |
 
 `—` means the plugin sends no such parameter. Source images are what the plugin accepts, not the service's limit: `1 start image` is one `--start-image`, `up to N` is `--image-references` (N from the schema's own rule, or 1 when the schema is silent — the plugin's assumption, see [Known limitations](#known-limitations)). Duration is advertised only where the schema has an integer enum, so most discovered video models run at their own default length. Prices for these ids are not in the tables above: `higgsfield generate cost` prices any of them for free, and `max_credits` makes the plugin do that before it spends.
-
 ### Models, API route
 
 These are model **paths**, not interchangeable with the CLI ids. All 35 entries were checked against their page in Higgsfield's per-model docs on 2026-11-27; the published `openapi.json` is not the full list, and the console offers paths this plugin still leaves out. Prices are the live free `POST /estimate` answers from the same day.
@@ -551,7 +550,7 @@ Catalog rule 11 says a plugin never reads another tool's login, such as a vendor
 - The CLI login is **host-wide**, not profile-scoped: it lives in the CLI's own config under the user's home, so every Hermes profile on the machine that sets `auth_mode: cli` bills the same Higgsfield account or workspace. The wizard, `mode cli` and `status` say this when the CLI route is chosen or active.
 - It never opens, copies, parses or stores the CLI's credentials. It runs Higgsfield's own official, open-source CLI as a subprocess, and the CLI uses its own login for its own user, exactly as if you ran it in a shell. The plugin only passes through `HIGGSFIELD_CONFIG_PATH`, `HIGGSFIELD_CREDENTIALS_PATH` and `HIGGSFIELD_WORKSPACE_ID` to the CLI child, and only when you set them, as pointers so the CLI can find its own config; the plugin never reads them or opens the files they point to.
 - No secret is passed to it. The child environment is an allowlist, not a copy of yours (see Disclosure).
-- The plugin never runs `higgsfield auth login`. There is no browser flow from the agent: an unattended run (cron, gateway) fails cleanly with the login hint instead of waiting on a person (catalog rule 12). The only CLI commands the plugin runs are `generate create ... --wait --json` and, for the readiness probe, `model list --json`.
+- The plugin never runs `higgsfield auth login`. There is no browser flow from the agent: an unattended run (cron, gateway) fails cleanly with the login hint instead of waiting on a person (catalog rule 12). Every CLI subprocess the plugin runs is listed under [Disclosure](#disclosure) → Subprocess, and nothing else is spawned.
 - The API route reads `HIGGSFIELD_API_KEY` only through `agent.secret_scope.get_secret`.
 
 Plan-credit generation through the CLI is billed at standard rates (see the warning above).
@@ -568,8 +567,8 @@ What a user should know before installing, in the terms of the plugin catalog ru
 - **Spend.** Every generation is billed immediately, with no approval prompt from Hermes. `max_cost_usd` refuses an over-cap generation before submitting, on the API route; `max_credits` does the same in plan credits on the CLI route with a free `generate cost` call first. Both are off by default.
 - **Credentials.** `HIGGSFIELD_API_KEY` is read through `agent.secret_scope.get_secret()`, which honours the active profile, and is never logged, cached to disk or written into the repository. Setup writes it to the profile's `.env` through Hermes' own helper. The CLI's credential stays with the CLI; the plugin never reads or writes the CLI's config or token file.
 - **Files.** Results land in the Hermes media cache. A local reference path is resolved (`~` and symlinks) and checked against Hermes' file-safety guard, then read and uploaded (API) or handed to the CLI (CLI). That guard blocks Hermes credential stores and `.env` files, not every secret on disk. On the CLI route, `data:` and `http(s)` references become temporary files under `TMPDIR`, removed after the call. On the API route nothing is staged on disk.
-- **Local state.** The discovery cache, `<hermes home>/cache/higgsfield/cli-models.json`: the CLI's model list and parameter schemas, the CLI version and when they were fetched. No prompt, image or credential goes into it, and deleting it costs one free refresh.
-- **Nothing else.** No shell commands beyond the CLI subprocess, no background processes, no local file reads except the reference images you pass and the plugin's own temporary files, no core overrides, and **no self-update**: updates arrive by installing a new pinned commit.
+- **Local state.** Two files under `<hermes home>/cache/higgsfield/`: `cli-models.json` (the CLI's model list and parameter schemas, the CLI version, when they were fetched) and `cli-readiness.json` (the last readiness probe: binary path, state, detail, timestamp, good for 300 s). No prompt, image or credential goes into either, and deleting them costs one free refresh.
+- **Nothing else.** No shell commands beyond the CLI subprocess, no background processes, no file reads beyond the two caches above, Hermes' own config and profile secret (through its helpers) and the reference images you pass, no core overrides, and **no self-update**: updates arrive by installing a new pinned commit.
 
 ## Scripts
 
