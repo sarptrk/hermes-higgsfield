@@ -1,16 +1,23 @@
 """Higgsfield Cloud API client: submit, poll, estimate, upload, download.
 
-Shape of the protocol (docs.higgsfield.ai, openapi at
-``https://docs.higgsfield.ai/docs/openapi.json``):
+Shape of the protocol (docs.higgsfield.ai; openapi at
+``https://docs.higgsfield.ai/docs/openapi.json``; the official ``higgsfield-client``
+SDK agrees):
 
-* ``POST /<model path>`` with the payload → ``{request_id, status_url}``;
+* ``Authorization: Key <key_id>:<key_secret>`` on every call to api.higgsfield.ai;
+* ``POST /<model path>`` with the payload and an ``Idempotency-Key`` →
+  ``{status: queued, request_id, status_url, cancel_url}``;
 * poll ``status_url`` until a terminal state (``completed``, ``failed``,
   ``nsfw``, ``canceled``), backing off 2s → 10s against a wall-clock deadline;
 * images arrive under ``images[].url``, video under ``video.url``;
-* pay per call in prepaid USD, so ``POST /estimate/<path>`` runs first when the
-  user set ``max_cost_usd``;
-* ``429`` carries ``Retry-After``; 20 concurrent jobs per account is the cap
-  and beyond it the body's ``code`` is ``account_queue_full``.
+* pay per call in prepaid USD, so ``POST /estimate/<path>`` (→ ``{"usd": "0.094"}``,
+  a string) runs first when the user set ``max_cost_usd``;
+* errors are ``{"detail": ...}`` where ``detail`` is a string, a list (validation) or
+  an object with ``code``/``message``/``retry_after_seconds``;
+* requests above the account's concurrency limit are accepted and queued; once the
+  queue is full a submit gets ``429`` with ``Retry-After`` and
+  ``detail.code == "account_queue_full"`` (nothing created or charged), and the
+  documented answer is to wait and resubmit with the same ``Idempotency-Key``.
 
 Every request has an explicit timeout, retries are bounded, and data/local
 references are uploaded first because the API only fetches public URLs.
@@ -39,10 +46,13 @@ _CONNECT_TIMEOUT = 10.0
 _READ_TIMEOUT = 90.0
 _SUBMIT_ATTEMPTS = 3
 _POLL_ATTEMPTS = 3
-_RETRY_STATUSES = frozenset({408, 425, 429, 500, 502, 503, 504})
-# Retrying these cannot help: the account is out of money, the queue is capped,
-# or the prompt was refused. Surface the fix immediately instead.
-_NO_RETRY_KINDS = frozenset({"account_queue_full", "insufficient_balance", "content_policy"})
+# 429/500/503 are the documented retryable statuses; 408/502/504 are retried by the
+# official SDK too. 423 (model blocked) is "later", not "now".
+_RETRY_STATUSES = frozenset({408, 429, 500, 502, 503, 504})
+# Retrying these cannot help: the account is out of money or the prompt was
+# refused. ``account_queue_full`` is *not* here: the docs say to wait for
+# Retry-After and resubmit (same Idempotency-Key), and nothing was created.
+_NO_RETRY_KINDS = frozenset({"insufficient_balance", "content_policy"})
 _POLL_INITIAL_S = 2.0
 _POLL_MAX_S = 10.0
 _POLL_GROWTH = 1.4
@@ -59,7 +69,19 @@ _CODE_KINDS = {
     "content_policy": ("content_policy", "Rephrase the prompt: Higgsfield's safety filter refused it."),
     "insufficient_balance": ("insufficient_balance", "Add funds in console.higgsfield.ai."),
     "account_queue_full": ("account_queue_full", "Wait for Retry-After, then submit again."),
+    "admission_control_unavailable": (
+        "api_error",
+        "Higgsfield's queue admission is briefly unavailable; retry with backoff.",
+    ),
 }
+
+# Content types the upload endpoint accepts (docs: File uploads).
+_UPLOAD_CONTENT_TYPES = frozenset(
+    {
+        "image/jpeg", "image/jpg", "image/png", "image/webp", "image/gif",
+        "audio/wav", "audio/x-wav", "video/mp4",
+    }
+)
 
 
 class HiggsfieldAPI:
@@ -233,7 +255,14 @@ class HiggsfieldAPI:
     # -- files --------------------------------------------------------------
 
     def upload_file(self, raw: bytes, filename: str, content_type: str) -> str:
-        """Two-step upload: ask for a signed URL, ``PUT`` the bytes, return ``public_url``."""
+        """Presigned upload: ask for a URL, ``PUT`` the bytes, return ``public_url``.
+
+        Contract (docs: File uploads; ``higgsfield-client``): ``POST
+        /files/generate-upload-url`` with ``{"content_type": ...}`` returns
+        ``{public_url, upload_url, content_type, upload_headers}``; the file goes to
+        ``upload_url`` with every header in ``upload_headers`` and *without* the
+        Higgsfield credentials.
+        """
         if not raw:
             raise HiggsfieldError(f"{filename} is empty.", "invalid_input")
         if len(raw) > _MAX_REFERENCE_BYTES:
@@ -241,26 +270,34 @@ class HiggsfieldAPI:
                 f"{filename} is larger than {_MAX_REFERENCE_BYTES // (1024 * 1024)} MB.",
                 "invalid_input",
             )
+        content_type = (content_type or "").split(";", 1)[0].strip().lower()
+        if content_type not in _UPLOAD_CONTENT_TYPES:
+            raise HiggsfieldError(
+                f"{filename} has content type {content_type or 'unknown'!r}, which Higgsfield "
+                "does not accept for uploads.",
+                "invalid_input",
+                hint="Use a JPEG, PNG, WebP or GIF image.",
+            )
         ticket = self._send(
-            "POST",
-            "files/generate-upload-url",
-            body={
-                "filename": filename,
-                "content_type": content_type,
-                "size": len(raw),
-            },
+            "POST", "files/generate-upload-url", body={"content_type": content_type}
         )
-        upload_url = str(ticket.get("upload_url") or ticket.get("url") or "")
-        public_url = str(ticket.get("public_url") or ticket.get("download_url") or "")
+        upload_url = str(ticket.get("upload_url") or "")
+        public_url = str(ticket.get("public_url") or "")
         if not upload_url:
             raise HiggsfieldError(
                 "Higgsfield did not return an upload URL.", "invalid_response"
             )
+        headers = ticket.get("upload_headers")
+        upload_headers = (
+            {str(k): str(v) for k, v in headers.items()}
+            if isinstance(headers, dict) and headers
+            else {"Content-Type": content_type}
+        )
         try:
             put = self.session.put(
                 upload_url,
                 data=raw,
-                headers={"Content-Type": content_type},
+                headers=upload_headers,
                 timeout=self.timeout,
             )
         except requests.RequestException as exc:
@@ -346,24 +383,68 @@ def _payload(response: requests.Response) -> dict[str, Any]:
     return {"result": body}
 
 
+def _validation_line(item: Any) -> str:
+    """One entry of a validation ``detail`` list (FastAPI: ``{loc, msg, type}``)."""
+    if isinstance(item, dict):
+        message = str(item.get("msg") or item.get("message") or "").strip()
+        loc = item.get("loc")
+        where = ".".join(str(part) for part in loc if part != "body") if isinstance(loc, list) else ""
+        if message and where:
+            return f"{where}: {message}"
+        return message or str(item)
+    return str(item)
+
+
+def _error_fields(body: Any) -> tuple[str, str, float | None]:
+    """``(message, code, retry_after_seconds)`` from an error body.
+
+    The docs show three shapes of ``detail``: a string (``Invalid credentials``), a
+    list of validation errors, and an object for the queue-full / admission errors
+    (``{"code", "message", "retryable", "limit", "retry_after_seconds"}``).
+    """
+    if not isinstance(body, dict):
+        return "", "", None
+    detail, code, retry_after = "", "", None
+    raw = body.get("detail")
+    if isinstance(raw, dict):
+        detail = str(raw.get("message") or "")
+        code = str(raw.get("code") or "")
+        seconds = raw.get("retry_after_seconds")
+        if isinstance(seconds, (int, float)) and not isinstance(seconds, bool) and seconds > 0:
+            retry_after = float(seconds)
+    elif isinstance(raw, list):
+        detail = "; ".join(line for line in map(_validation_line, raw) if line)
+    elif raw:
+        detail = str(raw)
+    if not detail:
+        detail = str(body.get("message") or body.get("error") or "")
+        if not detail and isinstance(body.get("error"), dict):
+            detail = str(body["error"].get("message") or "")
+    code = code or str(body.get("code") or body.get("error_code") or "")
+    return detail, code, retry_after
+
+
 def _error_from_response(response: requests.Response) -> HiggsfieldError:
     """Map a 4xx/5xx to our error vocabulary, keeping ``Retry-After``."""
-    detail, code = "", ""
     try:
         body = response.json()
     except ValueError:
         body = None
-    if isinstance(body, dict):
-        detail = str(
-            body.get("detail") or body.get("message") or body.get("error") or ""
-        )
-        code = str(body.get("code") or body.get("error_code") or "")
-        if not detail and isinstance(body.get("error"), dict):
-            detail = str(body["error"].get("message") or "")
+    detail, code, body_retry = _error_fields(body)
     failure = _error_from_text(response.status_code, detail, code=code)
+    # A 403 with ``Cache-Control: no-store`` is a disabled or expired API key, not a
+    # low balance (docs: Headers → Response headers).
+    cache_control = str(response.headers.get("Cache-Control") or "").lower()
+    if response.status_code == 403 and "no-store" in cache_control:
+        failure = HiggsfieldError(
+            detail.strip() or "Higgsfield rejected the API key (disabled or expired).",
+            "auth_required",
+            status=403,
+            hint="The API key is disabled or expired: create a new one in console.higgsfield.ai.",
+        )
     from agent.retry_utils import parse_retry_after_seconds
 
-    failure.retry_after = parse_retry_after_seconds(response.headers)
+    failure.retry_after = parse_retry_after_seconds(response.headers) or body_retry
     return failure
 
 
@@ -399,12 +480,28 @@ def _job_detail(body: dict[str, Any]) -> str:
     return ""
 
 
+def _usd(value: Any) -> float | None:
+    """A USD amount as a float. The estimate endpoint returns it as a string."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        number = float(value)
+    elif isinstance(value, str):
+        try:
+            number = float(value.strip())
+        except ValueError:
+            return None
+    else:
+        return None
+    return number if number == number and number not in (float("inf"), float("-inf")) else None
+
+
 def cost_of(body: dict[str, Any]) -> float | None:
-    """Find a USD estimate under any of the names the API has used."""
-    for key in ("cost_usd", "total_cost_usd", "cost", "total_cost", "price_usd", "price"):
-        value = body.get(key)
-        if isinstance(value, (int, float)):
-            return float(value)
+    """The USD amount in an estimate (documented: ``{"usd": "0.094"}``) or job body."""
+    for key in ("usd", "cost_usd", "total_cost_usd", "cost", "total_cost", "price_usd", "price"):
+        found = _usd(body.get(key))
+        if found is not None:
+            return found
     for key in ("estimate", "data", "result", "pricing"):
         nested = body.get(key)
         if isinstance(nested, dict):

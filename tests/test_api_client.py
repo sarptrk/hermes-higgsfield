@@ -131,10 +131,21 @@ def test_429_honours_retry_after_then_succeeds():
 
 
 def test_account_queue_full_is_its_own_kind():
-    session = FakeSession([FakeResponse(429, {"code": "account_queue_full", "detail": "full"})])
+    # Documented body (docs: Rate limits): the code lives inside ``detail``.
+    full = {
+        "detail": {
+            "code": "account_queue_full",
+            "message": "Too many queued generations for this account",
+            "retryable": True,
+            "limit": 40,
+            "retry_after_seconds": 30,
+        }
+    }
+    session = FakeSession([FakeResponse(429, full, {"Retry-After": "30"}) for _ in range(3)])
     with pytest.raises(errors_mod.HiggsfieldError) as caught:
         make_api(session).submit("m", {"prompt": "x"})
     assert caught.value.kind == "account_queue_full"
+    assert caught.value.retry_after == 30.0
 
 
 def test_500_is_retried_then_surfaces():
@@ -161,7 +172,7 @@ def test_non_json_success_is_invalid_response():
 
 def test_estimate_returns_usd_and_tolerates_404():
     session = FakeSession(
-        [FakeResponse(200, {"cost_usd": 0.12}), FakeResponse(404, {"detail": "no estimator"})]
+        [FakeResponse(200, {"usd": "0.12"}), FakeResponse(404, {"detail": "no estimator"})]
     )
     api = make_api(session)
     assert api.estimate("kling-video/x", {"prompt": "x"}) == 0.12
@@ -174,7 +185,12 @@ def test_upload_flow_puts_bytes_and_returns_public_url():
         [
             FakeResponse(
                 200,
-                {"upload_url": "https://s3/put", "public_url": "https://cdn/ref.png"},
+                {
+                    "upload_url": "https://s3/put",
+                    "public_url": "https://cdn/ref.png",
+                    "content_type": "image/png",
+                    "upload_headers": {"Content-Type": "image/png"},
+                },
             ),
             FakeResponse(200, {}),
         ]
