@@ -494,9 +494,15 @@ class HiggsfieldAPI:
                 timeout=self.timeout,
             )
         except requests.RequestException as exc:
-            raise HiggsfieldError(
-                f"Uploading {filename} failed: {exc}", "api_error",
-                hint="Retry the generation.",
+            # The presigned URL carries a signature in its query string; use its
+            # origin and the exception class, never str(exc), and redact anyway.
+            raise self._redact(
+                HiggsfieldError(
+                    f"Uploading {filename} to {_origin(upload_url)} failed "
+                    f"({type(exc).__name__}).",
+                    "api_error",
+                    hint="Retry the generation.",
+                )
             ) from exc
         if put.status_code >= 400:
             raise HiggsfieldError(

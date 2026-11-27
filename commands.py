@@ -1042,10 +1042,14 @@ def _store_probed_models(settings: Settings, models: Sequence[Mapping[str, Any]]
     """Keep the ``model list`` the readiness probe already paid for (C15).
 
     The probe runs the same free ``model list --json`` as ``models --refresh``, so
-    its parsed answer is written in the same document shape: the list, the CLI
-    version already known and any cached schemas. ``models`` is empty or ``None``
-    for a failed or unparsable probe, and then nothing is written — a good cache
-    is never replaced by nothing.
+    a parsed answer fills an *empty* cache in the same document shape. A cache
+    that already holds models is left alone: only ``prepare()`` and
+    ``ModelCache.refresh()`` renew its ``fetched_at`` and drop its schemas when
+    the CLI version changes (S3). A probe write here would renew the TTL on every
+    status or doctor run, keeping stale schemas alive indefinitely and making
+    doctor's "fetched N ago" line describe the probe rather than the refresh.
+    ``models`` is empty or ``None`` for a failed or unparsable probe, and then
+    nothing is written — a good cache is never replaced by nothing.
     """
     if not models:
         return
@@ -1053,17 +1057,14 @@ def _store_probed_models(settings: Settings, models: Sequence[Mapping[str, Any]]
     if not cache.enabled:
         return
     previous = cache.read() or {}
-    schemas = {
-        str(key): dict(value)
-        for key, value in (previous.get("schemas") or {}).items()
-        if isinstance(value, Mapping)
-    }
+    if previous.get("models"):
+        return
     cache.save(
         {
             "fetched_at": cache.clock(),
             "cli_version": str(previous.get("cli_version") or ""),
             "models": [dict(entry) for entry in models],
-            "schemas": schemas,
+            "schemas": {},
         }
     )
 
