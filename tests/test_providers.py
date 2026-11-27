@@ -328,6 +328,63 @@ def test_video_api_happy_path(monkeypatch, getter):
     assert "aspect_ratio" not in body
 
 
+def _cli_video_provider(monkeypatch, getter, job, model="veo3_1_lite"):
+    """A CLI-route video provider whose binary returns ``job`` and never spawns."""
+
+    class StubCLI:
+        def __init__(self, binary, timeout_s=1200):
+            pass
+
+        def generate(self, spec, **kwargs):
+            return dict(job)
+
+    monkeypatch.setattr(providers, "HiggsfieldCLI", StubCLI)
+    monkeypatch.setattr(PLUGIN.settings.shutil, "which", lambda name: "/usr/bin/higgsfield")
+    monkeypatch.setattr(
+        providers, "save_url_video", lambda url, prefix="video": "/cache/higgsfield.mp4"
+    )
+    return providers.HiggsfieldVideoProvider(
+        getter({"auth_mode": "cli", "video_model": model})
+    )
+
+
+def test_a_video_with_no_known_duration_omits_the_key(monkeypatch, getter):
+    """C7: a caller-omitted duration is unknown; the job body says nothing, so no key."""
+    provider = _cli_video_provider(
+        monkeypatch, getter, {"status": "completed", "video": {"url": "https://cdn/v.mp4"}}
+    )
+    result = provider.generate("waves")
+    assert result["success"] is True
+    assert "duration" not in result
+
+
+def test_a_video_reports_the_duration_the_job_reports(monkeypatch, getter):
+    """The service's own answer beats the (absent) request: a string is still a number."""
+    provider = _cli_video_provider(
+        monkeypatch,
+        getter,
+        {"status": "completed", "video": {"url": "https://cdn/v.mp4"}, "duration": "8"},
+    )
+    result = provider.generate("waves")
+    assert result["duration"] == 8
+
+
+def test_a_video_reports_the_documented_default_duration(monkeypatch, getter):
+    """An API model whose documented default is sent reports that default, not 0."""
+    patch_api(
+        monkeypatch,
+        [
+            FakeResponse(200, {"request_id": "r1", "status_url": "https://api.higgsfield.ai/requests/r1/status"}),
+            FakeResponse(200, {"status": "completed", "video": {"url": "https://cdn/v.mp4"}}),
+        ],
+    )
+    provider = providers.HiggsfieldVideoProvider(
+        api_settings(getter, video_model="lightricks/ltx-2.5/text-to-video/fast")
+    )
+    result = provider.generate("waves")
+    assert result["duration"] == 6  # the catalog's documented default, sent and reported
+
+
 def test_video_image_to_video_uploads_data_uris(monkeypatch, getter):
     session = patch_api(
         monkeypatch,

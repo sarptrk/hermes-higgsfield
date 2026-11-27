@@ -305,6 +305,26 @@ def _extra(mode: str, spec: ModelSpec, job: dict[str, Any]) -> dict[str, Any]:
     return extra
 
 
+def _reported_duration(job: dict[str, Any], seconds: int | None, spec: ModelSpec) -> int | None:
+    """The seconds to report for a finished video, or ``None`` when unknown.
+
+    The job body's own ``duration`` wins (the service may clamp or default it),
+    then what the call asked for / the documented default, and otherwise the
+    duration is genuinely unknown: reporting ``0`` would be a lie.
+    """
+    value = job.get("duration")
+    if not isinstance(value, bool) and value is not None:
+        try:
+            reported = int(float(value))
+        except (TypeError, ValueError):
+            reported = 0
+        if reported > 0:
+            return reported
+    if seconds:
+        return int(seconds)
+    return spec.default_duration or None
+
+
 #: Hermes' image ``resolution`` creative control is the enum ``["1K", "2K"]``
 #: (tools/image_generation_tool.py, ``_CREATIVE_CONTROL_PARAMS``).
 _HERMES_IMAGE_RESOLUTIONS = ("1k", "2k")
@@ -524,16 +544,21 @@ class HiggsfieldVideoProvider(_HiggsfieldBase, VideoGenProvider):
             url = extract_media(job, VIDEO)
         except HiggsfieldError as exc:
             return _error(VIDEO, str(exc), exc.kind, prompt, aspect_ratio, spec.id)
-        return video_success_response(
+        reported = _reported_duration(job, seconds, spec)
+        response = video_success_response(
             video=_save(VIDEO, url),
             model=spec.id,
             prompt=prompt,
             modality="image" if sources else "text",
             aspect_ratio=aspect_ratio,
-            duration=int(seconds or 0),
+            duration=reported or 0,
             provider=PROVIDER_NAME,
             extra={"url": url, **_extra(mode, spec, job)},
         )
+        if reported is None:
+            # The helper defaults to 0; an unknown duration is omitted instead.
+            response.pop("duration", None)
+        return response
 
     def _api(
         self, settings: Settings, spec: ModelSpec, request: dict[str, Any]
