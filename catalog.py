@@ -131,7 +131,14 @@ class ModelSpec:
         return seconds
 
     def pick_resolution(self, value: str | None) -> str | None:
-        """Map a requested resolution onto the model's enum, case-insensitively."""
+        """Map a requested resolution onto the model's enum, case-insensitively.
+
+        Hermes' image tool sends ``1K`` / ``2K``: an exact (case-insensitive) or
+        same-digits match wins, anything else falls back to the model's default,
+        and a model without resolutions gets ``None`` (nothing sent; the service
+        decides). The image provider advertises the control only for models
+        that list ``1k`` or ``2k`` (see ``providers._takes_hermes_resolution``).
+        """
         raw = (value or "").strip()
         if not self.resolutions:
             return None

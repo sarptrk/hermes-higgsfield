@@ -199,6 +199,7 @@ image_generate(prompt="Product shot, three variants", aspect_ratio="square", ref
 - A text-only model refuses a source image with `invalid_input` naming an image-capable alternative. A source-only model (edit, image-to-video) called **without** a source image also returns `invalid_input`. Both checks run on both routes before any upload, spawn or HTTP call, so nothing is billed.
 - **Reference count:** the catalog's "up to N" is the total number of source images, `image_url` included. Hermes is told `N - 1` for `reference_image_urls`. A call with more than N images returns `invalid_input`; nothing is silently dropped.
 - Resolution, seed and negative prompt are sent only where the model documents them.
+- Hermes' `resolution` control (`1K` / `2K`) is offered only for models that list `1k` or `2k`; the value is matched case-insensitively, and a value the model lacks falls back to the model's default (Soul V2 on the CLI turns `1K` into its default `2k`). `higgsfield-ai/soul/standard` (no resolution field) and `higgsfield-ai/soul/v2/standard` (`720p` / `1080p`) do not offer the control; set their resolution through `model_params` if needed.
 
 ### Editing
 

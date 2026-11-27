@@ -289,6 +289,22 @@ def _extra(mode: str, spec: ModelSpec, job: dict[str, Any]) -> dict[str, Any]:
     return extra
 
 
+#: Hermes' image ``resolution`` creative control is the enum ``["1K", "2K"]``
+#: (tools/image_generation_tool.py, ``_CREATIVE_CONTROL_PARAMS``).
+_HERMES_IMAGE_RESOLUTIONS = ("1k", "2k")
+
+
+def _takes_hermes_resolution(spec: ModelSpec) -> bool:
+    """Advertise ``resolution`` only for a model that has one of Hermes' values.
+
+    ``pick_resolution`` maps a value case-insensitively onto the model's enum, else
+    to the model's default. A model with no resolutions (``soul/standard``) or only
+    ``720p``/``1080p`` (Soul V2 on the API) would silently ignore 1K/2K, so it
+    does not offer the control; ``model_params`` can still set its own values.
+    """
+    return any(value.lower() in _HERMES_IMAGE_RESOLUTIONS for value in spec.resolutions)
+
+
 # -- image ------------------------------------------------------------------
 
 
@@ -303,7 +319,7 @@ class HiggsfieldImageProvider(_HiggsfieldBase, ImageGenProvider):
             "modalities": list(spec.modalities),
             # Hermes counts these on top of image_url; the catalog counts all inputs.
             "max_reference_images": spec.extra_references,
-            "creative_controls": ["resolution"],
+            "creative_controls": ["resolution"] if _takes_hermes_resolution(spec) else [],
         }
 
     def generate(

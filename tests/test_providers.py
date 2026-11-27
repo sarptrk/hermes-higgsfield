@@ -370,6 +370,34 @@ def test_image_capabilities_are_honest(getter):
     assert caps["creative_controls"] == ["resolution"]
 
 
+@pytest.mark.parametrize(
+    ("model", "controls"),
+    [
+        ("higgsfield-ai/soul/standard", []),  # resolutions=(): the API sets the size
+        ("higgsfield-ai/soul/v2/standard", []),  # 720p/1080p: Hermes' 1K/2K do not apply
+        ("xai/grok-imagine-image-2.0", ["resolution"]),  # 1k/2k
+    ],
+)
+def test_resolution_is_advertised_only_when_hermes_values_apply(getter, model, controls):
+    """SF5: Hermes' image `resolution` control is the enum ["1K", "2K"]."""
+    caps = providers.HiggsfieldImageProvider(api_settings(getter, image_model=model)).capabilities()
+    assert caps["creative_controls"] == controls
+
+
+def test_hermes_resolution_values_map_onto_the_model_enum():
+    cli, api = catalog.CLI_IMAGE_MODELS, catalog.API_IMAGE_MODELS
+    # Case-insensitive exact match.
+    assert cli["gpt_image_2_5"].pick_resolution("2K") == "2k"
+    assert api["xai/grok-imagine-image-2.0"].pick_resolution("1K") == "1k"
+    # No exact match: the model's own default (Soul V2 CLI has 1.5k/2k, default 2k).
+    assert cli["text2image_soul_v2"].pick_resolution("2K") == "2k"
+    assert cli["text2image_soul_v2"].pick_resolution("1K") == "2k"
+    # No resolutions at all, or no default: nothing is sent and the service decides.
+    assert api["higgsfield-ai/soul/standard"].pick_resolution("2K") is None
+    assert api["higgsfield-ai/soul/v2/standard"].pick_resolution("2K") is None
+    assert api["higgsfield-ai/soul/v2/standard"].pick_resolution("1080p") == "1080p"
+
+
 def test_video_capabilities_come_from_the_selected_model(getter):
     api_caps = providers.HiggsfieldVideoProvider(
         getter({"auth_mode": "api", "api_key": "k:s"})
