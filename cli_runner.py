@@ -18,6 +18,7 @@ import mimetypes
 import os
 import re
 import shutil
+import signal
 import subprocess
 import tempfile
 from collections.abc import Callable, Mapping, Sequence
@@ -112,6 +113,33 @@ class Readiness(NamedTuple):
     detail: str
 
 
+def _timed_out(args: Sequence[str], timeout: float) -> HiggsfieldError:
+    return HiggsfieldError(
+        f"`higgsfield {' '.join(args[:3])}` did not finish within {int(timeout)}s.",
+        "timeout",
+        hint="Raise cli_timeout_s, or run the job in the Higgsfield web app.",
+    )
+
+
+def _cannot_run(binary: str, exc: BaseException) -> HiggsfieldError:
+    return HiggsfieldError(
+        f"Could not run {binary}: {exc}",
+        "missing_dependency",
+        hint="Install the CLI with `npm install -g @higgsfield/cli`.",
+    )
+
+
+def _kill_process_group(proc: subprocess.Popen) -> None:
+    """SIGKILL the child's whole session, so the shim's grandchild dies too."""
+    if os.name == "posix":
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:  # it exited between the timeout and the kill
+            pass
+    else:  # pragma: no cover - Windows has no process groups
+        proc.kill()
+
+
 class HiggsfieldCLI:
     """Wraps one binary; all calls are bounded and JSON-parsed."""
 
@@ -125,37 +153,57 @@ class HiggsfieldCLI:
     ) -> None:
         self.binary = binary
         self.timeout_s = timeout_s
-        self._run = runner or subprocess.run
+        self._run = runner
         self._temp_dir = temp_dir
 
     # -- basic --------------------------------------------------------------
 
     def _exec(self, args: Sequence[str], timeout: float) -> tuple[int, str, str]:
+        """Run the binary bounded; on timeout kill the whole process group.
+
+        The real ``higgsfield`` on PATH is an npm shim (``bin/run.js``) that
+        spawns the vendor binary as a child, so killing only the shim would
+        leave the job running. The default path therefore starts a new session
+        and kills the group; an injected test ``runner`` keeps its
+        ``subprocess.run``-shaped contract.
+        """
         argv = [self.binary, *args]
+        limit = max(5.0, float(timeout))
+        if self._run is not None:
+            try:
+                completed = self._run(
+                    argv,
+                    capture_output=True,
+                    text=True,
+                    timeout=limit,
+                    env=self._env(),
+                    stdin=subprocess.DEVNULL,
+                    check=False,
+                )
+            except subprocess.TimeoutExpired as exc:
+                raise _timed_out(args, timeout) from exc
+            except (OSError, ValueError) as exc:
+                raise _cannot_run(self.binary, exc) from exc
+            return completed.returncode, completed.stdout or "", completed.stderr or ""
         try:
-            completed = self._run(
+            proc = subprocess.Popen(
                 argv,
-                capture_output=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
                 text=True,
-                timeout=max(5.0, float(timeout)),
                 env=self._env(),
                 stdin=subprocess.DEVNULL,
-                check=False,
+                start_new_session=True,
             )
-        except subprocess.TimeoutExpired as exc:
-            raise HiggsfieldError(
-                f"`higgsfield {' '.join(args[:3])}` did not finish within "
-                f"{int(timeout)}s.",
-                "timeout",
-                hint="Raise cli_timeout_s, or run the job in the Higgsfield web app.",
-            ) from exc
         except (OSError, ValueError) as exc:
-            raise HiggsfieldError(
-                f"Could not run {self.binary}: {exc}",
-                "missing_dependency",
-                hint="Install the CLI with `npm install -g @higgsfield/cli`.",
-            ) from exc
-        return completed.returncode, completed.stdout or "", completed.stderr or ""
+            raise _cannot_run(self.binary, exc) from exc
+        try:
+            out, err = proc.communicate(timeout=limit)
+        except subprocess.TimeoutExpired as exc:
+            _kill_process_group(proc)
+            proc.communicate()  # reap the killed group, do not leak the pipes
+            raise _timed_out(args, timeout) from exc
+        return proc.returncode, out or "", err or ""
 
     @staticmethod
     def _env() -> dict[str, str]:

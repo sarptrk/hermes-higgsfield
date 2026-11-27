@@ -268,16 +268,17 @@ def test_503_model_not_ready_surfaces_as_model_unavailable():
     assert caught.value.kind == "model_unavailable"
 
 
-def test_500_is_retried_with_the_same_idempotency_key():
-    """Docs: after an ambiguous failure or ``5xx`` repeat the request with the same key."""
-    session = FakeSession([FakeResponse(500, {"detail": "boom"}), FakeResponse(200, RECEIPT)])
+def test_a_retried_submit_reuses_the_same_idempotency_key():
+    """D-NET-1: only a refused submit is retried, and with the same key."""
+    session = FakeSession([FakeResponse(429, {"detail": "later"}), FakeResponse(200, RECEIPT)])
     make_api(session, Clock()).submit("m", {"prompt": "x"})
     keys = [call["headers"]["Idempotency-Key"] for call in session.calls]
     assert len(keys) == 2 and keys[0] == keys[1]
 
 
-def test_a_timed_out_submit_is_retried_with_the_same_idempotency_key():
-    session = FakeSession([requests.Timeout("slow"), FakeResponse(200, RECEIPT)])
+def test_a_connect_timeout_is_retried_with_the_same_idempotency_key():
+    # Safe to retry: a connect timeout happens before the request is sent.
+    session = FakeSession([requests.ConnectTimeout("slow"), FakeResponse(200, RECEIPT)])
     make_api(session, Clock()).submit("m", {"prompt": "x"})
     keys = [call["headers"]["Idempotency-Key"] for call in session.calls]
     assert keys[0] == keys[1]

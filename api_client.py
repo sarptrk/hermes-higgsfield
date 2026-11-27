@@ -39,6 +39,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 import requests
+from urllib3.exceptions import NewConnectionError
 
 from . import errors
 from .catalog import API_VIDEO_MODELS, ModelSpec
@@ -53,8 +54,15 @@ _READ_TIMEOUT = 90.0
 _SUBMIT_ATTEMPTS = 3
 _POLL_ATTEMPTS = 3
 # 429/500/503 are the documented retryable statuses; 408/502/504 are retried by the
-# official SDK too. 423 (model blocked) is "later", not "now".
+# official SDK too. 423 (model blocked) is "later", not "now". GET polls keep all
+# of them; a submit POST is narrower (D-NET-1, see _SUBMIT_RETRY_STATUSES).
 _RETRY_STATUSES = frozenset({408, 429, 500, 502, 503, 504})
+#: The only submit failures that prove nothing was created or charged: the queue
+#: refused admission (429, same Idempotency-Key is documented) and the model was
+#: unavailable (503). Retrying anything else risks a second charge.
+_SUBMIT_RETRY_STATUSES = frozenset({429, 503})
+#: Submit answers that may mean the job WAS accepted: never re-POSTed.
+_AMBIGUOUS_SUBMIT_STATUSES = frozenset({408, 500, 502, 504})
 # Retrying these cannot help: the account is out of money or the prompt was
 # refused. ``account_queue_full`` is *not* here: the docs say to wait for
 # Retry-After and resubmit (same Idempotency-Key), and nothing was created.
@@ -88,6 +96,45 @@ _UPLOAD_CONTENT_TYPES = frozenset(
         "audio/wav", "audio/x-wav", "video/mp4",
     }
 )
+
+
+def _scrub(text: str, api_key: str) -> str:
+    """``text`` with the API key (and its colon-separated parts) masked.
+
+    Transport exceptions and error bodies sometimes echo request headers or the
+    key itself; the key must never reach a tool result (F6).
+    """
+    if not text or not api_key:
+        return text
+    for secret in {api_key, *api_key.split(":")}:
+        if len(secret) >= 8:
+            text = text.replace(secret, "***")
+    return text
+
+
+def _never_sent(exc: BaseException) -> bool:
+    """True when a connection failure happened before the request was written.
+
+    ``requests`` wraps urllib3, whose ``NewConnectionError`` (DNS failure,
+    refused TCP connect) only happens before a request is sent, and
+    ``ConnectTimeout`` is a connect-phase timeout. A reset or a read timeout
+    arrives after the request may have reached Higgsfield.
+    """
+    if isinstance(exc, requests.ConnectTimeout):
+        return True
+    pending: list[BaseException] = [exc]
+    seen: set[int] = set()
+    while pending:
+        current = pending.pop()
+        if id(current) in seen:
+            continue
+        seen.add(id(current))
+        if isinstance(current, NewConnectionError):
+            return True
+        for nested in (*getattr(current, "args", ()), getattr(current, "reason", None)):
+            if isinstance(nested, BaseException):
+                pending.append(nested)
+    return False
 
 
 class HiggsfieldAPI:
@@ -201,12 +248,20 @@ class HiggsfieldAPI:
         idempotency_key: str | None = None,
         attempts: int = _SUBMIT_ATTEMPTS,
         deadline: float | None = None,
+        submit: bool = False,
     ) -> dict[str, Any]:
         """One call with bounded retries on 408/429/5xx and transport errors.
 
         With a ``deadline`` (a ``monotonic()`` value) the call is hard-bounded by
         it: each request timeout and each backoff sleep is capped by the time
         left, and no new attempt starts once it has passed.
+
+        ``submit`` is the POST that creates (and may charge for) a job. It is
+        retried only when nothing can have been created: a connection error
+        raised before the request was sent, 429 (queue full, nothing created) or
+        503. A read timeout, 408 or 500/502/504 may mean Higgsfield accepted the
+        job, so the error says to check the dashboard instead of risking a
+        second charge (D-NET-1).
         """
         url = self._url(path)
         last: HiggsfieldError | None = None
@@ -226,23 +281,48 @@ class HiggsfieldAPI:
                     timeout=timeout,
                 )
             except requests.Timeout as exc:
-                last = HiggsfieldError(
-                    f"Higgsfield timed out after {timeout[1]:.0f}s ({exc.__class__.__name__}).",
-                    "timeout",
-                    hint="Retry: the job may still be running.",
+                if submit and not _never_sent(exc):
+                    raise self._uncertain_submit(
+                        f"the request timed out ({exc.__class__.__name__})", "timeout"
+                    ) from exc
+                last = self._redact(
+                    HiggsfieldError(
+                        f"Higgsfield timed out after {timeout[1]:.0f}s ({exc.__class__.__name__}).",
+                        "timeout",
+                        hint="Retry: the job may still be running.",
+                    )
                 )
             except requests.RequestException as exc:
-                last = HiggsfieldError(
-                    f"Could not reach api.higgsfield.ai: {exc}", "api_error",
-                    hint="Check the network, then retry.",
+                if submit and not _never_sent(exc):
+                    raise self._uncertain_submit(
+                        f"the connection failed after the request was sent ({exc})",
+                        "api_error",
+                    ) from exc
+                last = self._redact(
+                    HiggsfieldError(
+                        f"Could not reach api.higgsfield.ai: {exc}", "api_error",
+                        hint="Check the network, then retry.",
+                    )
                 )
             else:
                 if response.status_code < 400:
                     return _payload(response, method)
-                failure = _error_from_response(response, method)
+                failure = self._redact(_error_from_response(response, method))
                 if failure.kind in _NO_RETRY_KINDS:
                     raise failure
-                if response.status_code not in _RETRY_STATUSES or attempt == attempts - 1:
+                if submit:
+                    if response.status_code in _AMBIGUOUS_SUBMIT_STATUSES:
+                        raise self._uncertain_submit(
+                            f"Higgsfield answered HTTP {response.status_code} "
+                            f"({failure.message})",
+                            failure.kind,
+                        )
+                    if (
+                        response.status_code not in _SUBMIT_RETRY_STATUSES
+                        or attempt == attempts - 1
+                    ):
+                        raise failure
+                elif response.status_code not in _RETRY_STATUSES or attempt == attempts - 1:
                     raise failure
                 last = failure
             if attempt < attempts - 1:
@@ -251,6 +331,25 @@ class HiggsfieldAPI:
                     pause = min(pause, max(0.0, deadline - self._mono()))
                 self._sleep(pause)
         raise last or HiggsfieldError("Higgsfield request failed.", "api_error")
+
+    def _redact(self, error: HiggsfieldError) -> HiggsfieldError:
+        """Strip the API key from an error before it can reach a tool result."""
+        error.message = _scrub(error.message, self._api_key)
+        if error.hint:
+            error.hint = _scrub(error.hint, self._api_key)
+        return error
+
+    def _uncertain_submit(self, reason: str, kind: str) -> HiggsfieldError:
+        """A submit whose outcome is unknown: never retried, check the dashboard."""
+        return self._redact(
+            HiggsfieldError(
+                "The submit may have been accepted by Higgsfield, but "
+                f"{reason}. Check the job in the Higgsfield dashboard before "
+                "retrying: a second submit may charge twice.",
+                kind,
+                hint="Do not resubmit until you have checked the Higgsfield dashboard.",
+            )
+        )
 
     # -- generation ---------------------------------------------------------
 
@@ -263,7 +362,7 @@ class HiggsfieldAPI:
     ) -> dict[str, Any]:
         """``POST /<model_path>`` → the job envelope (``request_id``, ``status_url``)."""
         key = idempotency_key or str(uuid.uuid4())
-        job = self._send("POST", model_path, body=payload, idempotency_key=key)
+        job = self._send("POST", model_path, body=payload, idempotency_key=key, submit=True)
         if not isinstance(job, dict):
             raise HiggsfieldError(
                 "Higgsfield returned an unexpected submit response.", "invalid_response"
