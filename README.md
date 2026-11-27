@@ -12,9 +12,9 @@ Higgsfield image and video generation as a native Hermes backend, through the Cl
 ## At a glance
 
 - **What it is:** an image provider and a video provider named `higgsfield` for Hermes's own `image_generate` and `video_generate` tools. It adds no tools.
-- **Two routes:** the **API** (`HIGGSFIELD_API_KEY`, prepaid USD) and the **CLI** (the official `higgsfield` binary, your plan credits). `auth_mode` picks one.
+- **Two routes:** the **API** (`HIGGSFIELD_API_KEY`, prepaid USD) and the **CLI** (the official `higgsfield` binary, your plan credits). `auth_mode` picks one; the default `auto` uses the API key only and never the CLI.
 - **Billing:** every generation is billed immediately, with no approval prompt from Hermes. `max_cost_usd` is a per-generation guard on the API route only.
-- **Switching models:** the agent does not choose models. You do, with `/higgsfield model image|video <id>` or `hermes higgsfield model ...`.
+- **Switching models:** the agent does not choose models. You do, in `hermes tools` (Hermes' `image_gen.model` / `video_gen.model`, which wins) or with `/higgsfield model image|video <id>` / `hermes higgsfield model ...`. See [precedence](#switching-models-in-chat).
 - **Disclosure:** network, subprocess, file and credential behaviour is listed under [Disclosure](#disclosure).
 
 ## What it makes
@@ -96,7 +96,7 @@ hermes config set video_gen.provider higgsfield
 
 `hermes tools` lists the same choice as a **Higgsfield** row under Image Generation and Video Generation, with the API console link beside the key field. A running session keeps the providers it loaded at startup.
 
-Without a key and without the CLI the plugin still loads, shows up in the pickers and reports itself unavailable.
+Without a key (on `auto` or `api`), or without the binary (on `cli`), the plugin still loads, shows up in the pickers and reports itself unavailable. An installed CLI alone does not make it available: the CLI route needs `auth_mode: cli`.
 
 ## Auth modes
 
@@ -373,7 +373,7 @@ Every error the plugin raises carries a stable `error_type`; the one-line fix fo
 |---|---|---|
 | `auth_required` (HTTP 401) | API key missing, malformed or revoked | `hermes higgsfield setup`, paste a fresh `key_id:key_secret` (it contains a colon) |
 | `auth_required` (HTTP 403, key rejected) | A 403 with `Cache-Control: no-store` means the key is disabled or expired, not a low balance | Create a new key in `console.higgsfield.ai` |
-| `auth_required` with "Secret scope unavailable" or "Nothing configured" | No route is usable: no secret scope, no key, no binary | Read the reason in the message; `hermes higgsfield status` |
+| `auth_required` with "Secret scope unavailable" or "Nothing configured" | No route is usable: no secret scope, or no key on `auto` / `api` (`auto` never uses the CLI), or no binary on `cli` | Read the reason in the message; `hermes higgsfield status`; `hermes higgsfield mode cli` if you meant the CLI |
 | `auth_required` in CLI mode | CLI not logged in | `higgsfield auth login`, then `higgsfield account status` |
 | `workspace_missing` / `No workspace selected.` | The CLI prints this both when it is **not logged in at all** and when it is logged in without a workspace | `higgsfield auth login` first if you never did; then `higgsfield workspace list` and `higgsfield workspace set <id>`, or `higgsfield workspace unset` for your personal account |
 | `cost_limit` | `max_cost_usd` refused: estimate above the cap, no USD estimate, or the price check failed | Raise the cap, pick a cheaper model, retry, or set `max_cost_usd` to `0`. Nothing was uploaded or submitted |
@@ -397,13 +397,12 @@ Every error the plugin raises carries a stable `error_type`; the one-line fix fo
 
 `hermes plugins list`, `hermes higgsfield status` and `hermes logs --level WARNING | grep -i higgsfield` cover most of the rest.
 
-## Why the CLI route is allowed
+## Why the CLI route is allowed (catalog rule 11)
 
 Catalog rule 11 says a plugin never reads another tool's login, such as a vendor CLI's token file. This plugin does not do that:
 
 - The CLI route is opt-in. It runs only with `auth_mode: cli`, set by you (`hermes higgsfield mode cli`, `/higgsfield mode cli`, or CLI in the wizard). `auto` uses the API key or nothing, so installing the CLI never makes the plugin spend from it on its own.
 - The CLI login is **host-wide**, not profile-scoped: it lives in the CLI's own config under the user's home, so every Hermes profile on the machine that sets `auth_mode: cli` bills the same Higgsfield account or workspace. The wizard, `mode cli` and `status` say this when the CLI route is chosen or active.
-
 - It never opens, copies, parses or stores the CLI's credentials. It runs Higgsfield's own official, open-source CLI as a subprocess, and the CLI uses its own login for its own user, exactly as if you ran it in a shell. The plugin only passes through `HIGGSFIELD_CONFIG_PATH`, `HIGGSFIELD_CREDENTIALS_PATH` and `HIGGSFIELD_WORKSPACE_ID` to the CLI child, and only when you set them, as pointers so the CLI can find its own config; the plugin never reads them or opens the files they point to.
 - No secret is passed to it. The child environment is an allowlist, not a copy of yours (see Disclosure).
 - The plugin never runs `higgsfield auth login`. There is no browser flow from the agent: an unattended run (cron, gateway) fails cleanly with the login hint instead of waiting on a person (catalog rule 12). The only CLI commands the plugin runs are `generate create ... --wait --json` and, for the readiness probe, `model list --json`.
