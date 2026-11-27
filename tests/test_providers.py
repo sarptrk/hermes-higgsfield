@@ -793,6 +793,29 @@ def _cli_provider(monkeypatch, getter, model="nano_banana_2"):
     return provider, recorder
 
 
+def test_cli_timeout_s_bounds_the_cli_wait_and_the_subprocess(monkeypatch, getter):
+    """The configured cli_timeout_s is what the CLI run is bounded by (README: hard limit)."""
+    import json
+
+    from fakes import FakeCompleted
+    from test_cli_runner import Recorder
+
+    recorder = Recorder(
+        FakeCompleted(0, json.dumps({"status": "completed", "images": [{"url": "https://cdn/o.png"}]}))
+    )
+    real = PLUGIN.cli_runner.HiggsfieldCLI
+    monkeypatch.setattr(
+        providers, "HiggsfieldCLI", lambda binary, timeout_s: real(binary, timeout_s=timeout_s, runner=recorder)
+    )
+    monkeypatch.setattr(PLUGIN.settings.shutil, "which", lambda name: "/usr/bin/higgsfield")
+    monkeypatch.setattr(providers, "save_url_image", lambda url, prefix="image": "/cache/o.png")
+    provider = providers.HiggsfieldImageProvider(getter({"auth_mode": "cli", "cli_timeout_s": 90}))
+    assert provider.generate("a cat", aspect_ratio="square")["success"] is True
+    argv, kwargs = recorder.calls[0]
+    assert argv[argv.index("--wait-timeout") + 1] == "90s"
+    assert kwargs["timeout"] == 120.0
+
+
 def _png(path):
     from test_cli_runner import PNG
 

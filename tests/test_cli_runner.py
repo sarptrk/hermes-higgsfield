@@ -209,7 +209,7 @@ def test_subprocess_timeout_becomes_timeout():
         raise subprocess.TimeoutExpired(argv, kwargs.get("timeout"))
 
     with pytest.raises(errors_mod.HiggsfieldError) as caught:
-        make_cli(boom).generate(image_spec(), prompt="x", aspect_ratio="1:1", timeout_s=5)
+        make_cli(boom, timeout_s=60).generate(image_spec(), prompt="x", aspect_ratio="1:1")
     assert caught.value.kind == "timeout"
 
 

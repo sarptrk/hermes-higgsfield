@@ -203,9 +203,9 @@ def test_generate_argv_is_the_same_list_generate_sends(tmp_path):
     cli = make_cli(Recorder(FakeCompleted(0, "{}")))
     staging = cli_mod._Staging(str(tmp_path))
     try:
-        built = cli.generate_argv(spec, staging=staging, prompt="x", aspect_ratio="1:1", timeout_s=90)
+        built = cli.generate_argv(spec, staging=staging, prompt="x", aspect_ratio="1:1")
     finally:
         staging.cleanup()
     recorder = Recorder(FakeCompleted(0, "{}"))
-    make_cli(recorder).generate(spec, prompt="x", aspect_ratio="1:1", timeout_s=90)
+    make_cli(recorder).generate(spec, prompt="x", aspect_ratio="1:1")
     assert recorder.calls[0][0] == [cli.binary, *built]

@@ -16,14 +16,12 @@ class HiggsfieldError(Exception):
         message: str,
         kind: str = "provider_error",
         *,
-        status: int | None = None,
         retry_after: float | None = None,
         hint: str = "",
     ) -> None:
         super().__init__(message)
         self.message = message
         self.kind = kind
-        self.status = status
         self.retry_after = retry_after
         self.hint = hint
 
@@ -55,9 +53,8 @@ def from_status(status: int, detail: str, *, code: str = "") -> HiggsfieldError:
         return HiggsfieldError(
             "Higgsfield's generation queue is full; nothing was created or charged.",
             "account_queue_full",
-            status=status,
             hint="Wait for Retry-After and submit again.",
         )
     kind, hint = _STATUS_KINDS.get(status, ("api_error", "Retry, or check the Higgsfield status page."))
     message = detail.strip() or f"Higgsfield returned HTTP {status}."
-    return HiggsfieldError(message, kind, status=status, hint=hint)
+    return HiggsfieldError(message, kind, hint=hint)

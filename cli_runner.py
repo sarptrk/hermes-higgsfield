@@ -172,10 +172,13 @@ class HiggsfieldCLI:
         audio: bool | None = None,
         seed: int | None = None,
         params: dict[str, Any] | None = None,
-        timeout_s: float | None = None,
     ) -> dict[str, Any]:
-        """Run one ``generate create ... --wait --json`` and return the parsed job."""
-        timeout = float(timeout_s or self.timeout_s)
+        """Run one ``generate create ... --wait --json`` and return the parsed job.
+
+        Bounded by ``self.timeout_s`` (the ``cli_timeout_s`` setting): it is the
+        CLI's ``--wait-timeout`` and, plus 30 s, the subprocess kill deadline.
+        """
+        timeout = float(self.timeout_s)
         staging = _Staging(self._temp_dir)
         try:
             argv = self.generate_argv(

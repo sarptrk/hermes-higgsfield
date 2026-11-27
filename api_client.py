@@ -594,7 +594,6 @@ def _error_from_response(response: requests.Response, method: str = "") -> Higgs
         failure = HiggsfieldError(
             detail.strip() or "Higgsfield rejected the API key (disabled or expired).",
             "auth_required",
-            status=403,
             hint="The API key is disabled or expired: create a new one in console.higgsfield.ai.",
         )
     from agent.retry_utils import parse_retry_after_seconds
@@ -623,7 +622,6 @@ def _error_from_text(
             f"{method or 'request'} call: the plugin used an endpoint that does not "
             "take this method. This is not a missing model.",
             "api_error",
-            status=status,
             hint="Update the plugin; if it persists, report the model id and route.",
         )
     if status == 404 and method.upper() == "GET":
@@ -631,7 +629,6 @@ def _error_from_text(
             f"Higgsfield does not know this request ({text or 'Not found'}): the "
             "request id or status URL is wrong or no longer kept.",
             "request_not_found",
-            status=status,
             hint="Check the job in the Higgsfield dashboard before submitting again.",
         )
     if status == 404 and text == "model_not_found":
@@ -641,7 +638,6 @@ def _error_from_text(
         return HiggsfieldError(
             detail.strip() or f"Higgsfield returned HTTP {status}.",
             kind,
-            status=status,
             hint=hint,
         )
     return errors.from_status(status, detail, code=code)
