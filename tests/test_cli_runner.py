@@ -223,12 +223,6 @@ def test_missing_binary_is_missing_dependency():
     assert "npm install -g @higgsfield/cli" in caught.value.hint
 
 
-def test_find_returns_none_for_a_bad_path_and_ignores_an_empty_setting(monkeypatch):
-    assert cli_mod.HiggsfieldCLI.find("/definitely/not/here") is None
-    monkeypatch.setattr(cli_mod.shutil, "which", lambda name: "/opt/higgsfield")
-    assert cli_mod.HiggsfieldCLI.find("") == "/opt/higgsfield"
-
-
 def test_data_uri_is_staged_as_a_file_and_cleaned_up(tmp_path):
     import base64
 

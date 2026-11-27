@@ -100,16 +100,6 @@ class HiggsfieldCLI:
 
     # -- basic --------------------------------------------------------------
 
-    @staticmethod
-    def find(binary_path: str = "") -> str | None:
-        """``cli_path`` setting when executable, else ``higgsfield`` on ``PATH``."""
-        if binary_path:
-            candidate = Path(binary_path).expanduser()
-            if candidate.is_file() and os.access(candidate, os.X_OK):
-                return str(candidate)
-            return None
-        return shutil.which("higgsfield")
-
     def _exec(self, args: Sequence[str], timeout: float) -> tuple[int, str, str]:
         argv = [self.binary, *args]
         try:

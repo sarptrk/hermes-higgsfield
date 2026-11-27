@@ -17,7 +17,7 @@ from typing import Any
 
 from .catalog import IMAGE, VIDEO, ModelSpec, catalog
 from .cli_runner import HiggsfieldCLI
-from .settings import API_KEY_ENV, MODES, Getter, Settings
+from .settings import API_KEY_ENV, MODES, Getter, Settings, mask_key
 
 PLUGIN_KEY = "higgsfield"
 DISCLAIMER = (
@@ -258,15 +258,24 @@ def _setup_text(ctx: Any, get: Getter) -> str:
     ctx.set_config("auth_mode", selected)
     out.append(f"✓ auth_mode = {selected}")
 
+    stored = False
     if selected in ("api", "auto"):
-        out.append(_maybe_store_key(settings))
+        line, stored = _maybe_store_key(settings)
+        out.append(line)
     if selected in ("cli", "auto"):
-        out.append(_cli_check())
+        out.append(_cli_check(settings))
 
+    had_key = settings.has_key
     settings = Settings.load(get)
-    # Use the route the user just chose: a freshly stored key may not be visible to
-    # the secret scope yet, so re-deriving it here would offer the wrong catalog.
-    route = (settings.mode or "cli") if selected == "auto" else selected
+    # Use the route the user just chose. A freshly stored key may not be visible
+    # to the secret scope yet, so on `auto` a key stored (or kept) here means the
+    # API route even when re-deriving from settings would say "cli".
+    if selected != "auto":
+        route = selected
+    elif stored or had_key or settings.has_key:
+        route = "api"
+    else:
+        route = settings.mode or "cli"
     for kind in (IMAGE, VIDEO):
         out.append(_pick_model(ctx, settings, kind, route))
     out.append(_offer_provider_switch())
@@ -274,28 +283,34 @@ def _setup_text(ctx: Any, get: Getter) -> str:
     return "\n".join(out)
 
 
-def _maybe_store_key(settings: Settings) -> str:
+def _maybe_store_key(settings: Settings) -> tuple[str, bool]:
+    """``(report line, whether a new key was stored)``."""
     from hermes_cli.gateway_setup_wizard import save_env_values
     from hermes_cli.setup import prompt, prompt_yes_no
 
     if settings.has_key and not prompt_yes_no("An API key is already stored. Replace it?", default=False):
-        return "• kept the stored API key"
+        return "• kept the stored API key", False
     if not prompt_yes_no(f"Store an API key now? (create one at {_CONSOLE_URL})", default=True):
-        return "• skipped the API key; `/higgsfield mode cli` uses plan credits instead"
+        return "• skipped the API key; `/higgsfield mode cli` uses plan credits instead", False
     value = prompt("Higgsfield API key (key_id:key_secret)", password=True).strip()
     if not value:
-        return "• no key entered"
+        return "• no key entered", False
     if ":" not in value:
-        return "✗ that does not look like key_id:key_secret; nothing was saved"
+        return "✗ that does not look like key_id:key_secret; nothing was saved", False
     save_env_values(**{API_KEY_ENV: value})
-    return f"✓ stored {API_KEY_ENV} (masked as {_mask(value)})"
+    return f"✓ stored {API_KEY_ENV} (masked as {mask_key(value)})", True
 
 
-def _cli_check() -> str:
-    binary = HiggsfieldCLI.find("")
+def _cli_check(settings: Settings) -> str:
+    binary = settings.binary  # honours the cli_path setting, else PATH
     if not binary:
+        where = (
+            f"cli_path ({settings.cli_path}) is not an executable file"
+            if settings.cli_path
+            else "the `higgsfield` binary is not on PATH"
+        )
         return (
-            "✗ the `higgsfield` binary is not on PATH. Install it:\n"
+            f"✗ {where}. Install it:\n"
             "  npm install -g @higgsfield/cli\n"
             "  higgsfield auth login"
         )
@@ -410,11 +425,6 @@ def _configured_providers() -> dict[str, str]:
         "image": str((image or {}).get("provider") or ""),
         "video": str((video or {}).get("provider") or ""),
     }
-
-
-def _mask(value: str) -> str:
-    key_id = (value or "").split(":", 1)[0]
-    return f"{key_id[:4]}…{key_id[-2:]}" if len(key_id) > 6 else f"{key_id[:2]}…"
 
 
 def _is_interactive() -> bool:

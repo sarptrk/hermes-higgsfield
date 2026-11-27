@@ -9,6 +9,7 @@ from fakes import FakeCompleted, FakeCtx
 
 commands = PLUGIN.commands
 providers = PLUGIN.providers
+catalog = PLUGIN.catalog
 
 
 def make_ctx(**values):
@@ -279,11 +280,9 @@ def test_setup_wizard_cli_route_checks_the_binary(monkeypatch):
     )
     monkeypatch.setattr(commands, "_is_interactive", lambda: True)
 
-    class StubCLI:
-        @staticmethod
-        def find(path=""):
-            return "/usr/bin/higgsfield"
+    monkeypatch.setattr(PLUGIN.settings.shutil, "which", lambda name: "/usr/bin/higgsfield")
 
+    class StubCLI:
         def __init__(self, binary, timeout_s=1200):
             self.binary = binary
 
@@ -297,3 +296,89 @@ def test_setup_wizard_cli_route_checks_the_binary(monkeypatch):
     assert saved == {}
     assert "higgsfield auth login" in text
     assert switched == []  # declined the provider switch
+
+
+def test_setup_wizard_on_auto_offers_the_api_catalog_after_storing_a_key(monkeypatch):
+    """The stored key is not visible to the secret scope yet; auto must still mean api."""
+    saved, switched = {}, []
+    _stub_hermes_cli(
+        monkeypatch,
+        choices=[2, 0, 0],  # auto, then the first image and video model
+        yes_no=[True, False],  # store a key, decline the provider switch
+        answer="kid:secret",
+        saved=saved,
+        switched=switched,
+    )
+    monkeypatch.setattr(commands, "_is_interactive", lambda: True)
+    monkeypatch.setattr(PLUGIN.settings.shutil, "which", lambda name: "/usr/bin/higgsfield")
+
+    class StubCLI:
+        def __init__(self, binary, timeout_s=1200):
+            self.binary = binary
+
+        def readiness(self):
+            return PLUGIN.cli_runner.Readiness("ready", "ok")
+
+    monkeypatch.setattr(commands, "HiggsfieldCLI", StubCLI)
+    ctx = make_ctx(auth_mode="auto")
+    text = run(["setup"], ctx=ctx, interactive=True)
+    assert ctx.writes["auth_mode"] == "auto"
+    assert saved == {"HIGGSFIELD_API_KEY": "kid:secret"}
+    assert ctx.writes["image_model"] in catalog.API_IMAGE_MODELS
+    assert ctx.writes["video_model"] in catalog.API_VIDEO_MODELS
+    assert "kid:secret" not in text
+
+
+def test_setup_wizard_on_auto_without_a_key_keeps_the_cli_catalog(monkeypatch):
+    saved, switched = {}, []
+    _stub_hermes_cli(
+        monkeypatch, choices=[2, 0, 0], yes_no=[False, False], answer="", saved=saved, switched=switched
+    )
+    monkeypatch.setattr(commands, "_is_interactive", lambda: True)
+    monkeypatch.setattr(PLUGIN.settings.shutil, "which", lambda name: "/usr/bin/higgsfield")
+
+    class StubCLI:
+        def __init__(self, binary, timeout_s=1200):
+            self.binary = binary
+
+        def readiness(self):
+            return PLUGIN.cli_runner.Readiness("ready", "ok")
+
+    monkeypatch.setattr(commands, "HiggsfieldCLI", StubCLI)
+    ctx = make_ctx(auth_mode="auto")
+    run(["setup"], ctx=ctx, interactive=True)
+    assert saved == {}
+    assert ctx.writes["image_model"] in catalog.CLI_IMAGE_MODELS
+    assert ctx.writes["video_model"] in catalog.CLI_VIDEO_MODELS
+
+
+def test_setup_cli_check_honours_cli_path(monkeypatch, tmp_path):
+    binary = tmp_path / "hf-custom"
+    binary.write_text("#!/bin/sh\n")
+    binary.chmod(0o755)
+    monkeypatch.setattr(PLUGIN.settings.shutil, "which", lambda name: None)
+    seen = []
+
+    class StubCLI:
+        def __init__(self, binary, timeout_s=1200):
+            seen.append(binary)
+
+        def readiness(self):
+            return PLUGIN.cli_runner.Readiness("ready", "ok")
+
+    monkeypatch.setattr(commands, "HiggsfieldCLI", StubCLI)
+    settings = PLUGIN.settings.Settings.load(
+        lambda key, default=None: {"cli_path": str(binary)}.get(key, default), use_secret_scope=False
+    )
+    assert "CLI found at" in commands._cli_check(settings)
+    assert seen == [str(binary)]
+    missing = PLUGIN.settings.Settings.load(
+        lambda key, default=None: {"cli_path": str(tmp_path / "nope")}.get(key, default),
+        use_secret_scope=False,
+    )
+    assert "cli_path" in commands._cli_check(missing)
+
+
+def test_the_wizard_masks_the_key_like_status_does():
+    assert PLUGIN.settings.mask_key("abcdefghij:secret") == "abcd…ij"
+    assert PLUGIN.settings.mask_key("abc:secret") == "ab…"

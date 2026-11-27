@@ -173,13 +173,15 @@ class Settings:
 
     def masked_key(self) -> str:
         """``abcd…wxyz`` for status output. Never the full key."""
-        key = self.api_key
-        if not key:
-            return "(none)"
-        key_id = key.split(":", 1)[0]
-        if len(key_id) <= 6:
-            return f"{key_id[:2]}…"
-        return f"{key_id[:4]}…{key_id[-2:]}"
+        return mask_key(self.api_key) if self.api_key else "(none)"
+
+
+def mask_key(value: str) -> str:
+    """Show only a few characters of the key id; never the secret half."""
+    key_id = (value or "").split(":", 1)[0]
+    if len(key_id) <= 6:
+        return f"{key_id[:2]}…"
+    return f"{key_id[:4]}…{key_id[-2:]}"
 
 
 def _api_key(use_secret_scope: bool) -> tuple[str, str]:
