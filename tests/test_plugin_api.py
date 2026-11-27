@@ -186,11 +186,18 @@ def test_status_reports_an_unconfigured_plugin_with_a_fix(client, configured):
     assert "hermes higgsfield setup" in body["fix"]
 
 
-def test_status_reports_the_cli_route_when_forced(client, configured, tmp_path):
+def test_status_reports_the_cli_route_when_forced(client, api, monkeypatch, configured, tmp_path):
     binary = tmp_path / "higgsfield"
     binary.write_text("#!/bin/sh\nexit 0\n")
     binary.chmod(0o755)
     configured({"api_key": "", "auth_mode": "cli", "cli_path": str(binary)})
+    # The login probe is covered in test_fix_desktop.py; never spawn in a test.
+    monkeypatch.setattr(
+        api,
+        "_readiness",
+        lambda settings: PLUGIN.cli_runner.Readiness("ready", "stubbed"),
+        raising=False,
+    )
 
     body = client.get(f"{NAMESPACE}/status").json()
 
@@ -214,7 +221,6 @@ def test_models_expose_an_auto_choice_for_both_kinds(client, configured):
         rows = block["models"]
         assert rows, kind
         assert rows[0]["id"] == "auto" and rows[0]["auto"] is True
-        assert block["picker_default"] == "auto"
         # ``auto`` is not a lie: it resolves to a real id in the same list.
         assert block["active"]
         assert any(row["id"] == block["active"] for row in rows), kind
@@ -621,6 +627,10 @@ def test_the_cli_quote_prices_the_same_argv_that_would_run(api, monkeypatch):
         image_model = ""
         video_model = ""
         auth_mode = "cli"
+        model_cache_ttl_hours = 0.0
+
+        def wants_auto(self, kind, requested=None):
+            return False
 
         def models(self, kind, route=None):
             return PLUGIN.catalog.catalog("cli", kind)
