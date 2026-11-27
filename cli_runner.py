@@ -123,7 +123,10 @@ def _timed_out(args: Sequence[str], timeout: float) -> HiggsfieldError:
     return HiggsfieldError(
         f"`higgsfield {' '.join(args[:3])}` did not finish within {int(timeout)}s.",
         "timeout",
-        hint="Raise cli_timeout_s, or run the job in the Higgsfield web app.",
+        hint=(
+            "Raise cli_timeout_s. The job may still finish and bill, so check "
+            "the Higgsfield dashboard/history before retrying."
+        ),
     )
 
 
@@ -207,8 +210,26 @@ class HiggsfieldCLI:
             out, err = proc.communicate(timeout=limit)
         except subprocess.TimeoutExpired as exc:
             _kill_process_group(proc)
-            proc.communicate()  # reap the killed group, do not leak the pipes
+            try:
+                proc.communicate(timeout=5)  # reap the killed group
+            except subprocess.TimeoutExpired:
+                # A grandchild that called setsid can hold the pipes open even
+                # after killpg; close our ends and reap with a bound, not forever.
+                for stream in (proc.stdout, proc.stderr):
+                    if stream is not None:
+                        try:
+                            stream.close()
+                        except OSError:
+                            pass
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    pass
             raise _timed_out(args, timeout) from exc
+        except BaseException:
+            # A KeyboardInterrupt or cancellation must not leave the job running.
+            _kill_process_group(proc)
+            raise
         return proc.returncode, out or "", err or ""
 
     @staticmethod
