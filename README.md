@@ -35,7 +35,7 @@ Higgsfield ships an MCP server. This plugin takes a different path on purpose.
 
 ## Status
 
-v0.1.0, beta. The **API route** was run against the live service on 2026-11-27. The **CLI route** has had free live checks only, no paid generation: on 2026-11-27 a logged-in CLI 1.2.2 returned every catalog model's parameter schema (`higgsfield model get <id> --json`, recorded in `tests/fixtures/cli_models/`) and priced the plugin's own calls (`higgsfield generate cost`). Every argv the plugin builds is checked against those schemas offline (`tests/test_cli_schema_conformance.py`), and the argv shape against the real binary (`tests/test_cli_contract.py`, which can never log in or spend). Treat the first CLI generation as the real test and watch the credits.
+v0.1.0, beta. The **API route** was run against the live service on 2026-11-27. The **CLI route** has had free live checks only, no paid generation: on 2026-11-27 a logged-in CLI 1.2.2 returned every catalog model's parameter schema (`higgsfield model get <id> --json`, recorded in `tests/fixtures/cli_models/`) and priced the plugin's own calls (`higgsfield generate cost`). Every argv the plugin builds is checked against those schemas offline (`tests/test_cli_schema_conformance.py`), and the argv shape against the real binary (`tests/test_cli_contract.py`, which can never log in or spend). A paid CLI generation was attempted on 2026-11-27 and refused before any charge: the account was on a Higgsfield free trial, which only allows Higgsfield's own MCP server (`only_mcp_usage_on_trial_is_available`, now reported as `plan_required`). So the `--json` result of a finished CLI job is still unverified; treat the first CLI generation on a paid plan as the real test and watch the credits.
 
 ### Tested against the live service
 
@@ -54,7 +54,7 @@ Real API key, real money, 2026-11-27, four generations, **$0.448** in total; eve
 
 ## Known limitations
 
-- **CLI route: no paid generation yet.** Schemas and prices were checked live for free; see Status.
+- **CLI route: no paid generation yet, and none on a free trial.** Schemas and prices were checked live for free; see Status. A Higgsfield free-trial account cannot generate from the CLI at all (error `plan_required`); use a paid plan or the API route.
 - **Minimax Hailuo on the CLI has no resolution control.** Its `resolution` is a string enum of digits (`"512"`, `"768"`, `"1080"`) and the CLI parses a numeric-looking flag value as a number, so `--resolution 768` fails with "should be string, got number" and a quoted value is refused too. The plugin sends no resolution and the CLI default, 768, applies. The same holds for any string parameter whose value is all digits, including in `model_params`.
 - **`hermes higgsfield ...` depends on how Hermes loads plugins.** With `plugins.isolation: host` a plugin cannot add `hermes <name>` subcommands; use `/higgsfield ...` in a chat, or `hermes plugins config higgsfield` for the settings screen.
 - **One model per modality, chosen by you.** The agent cannot pick a model per request.
@@ -233,7 +233,7 @@ The finished file is downloaded into the Hermes media cache and that path is ret
 
 ### Models, CLI route
 
-These ids are the CLI's `job_set_type` values. "up to N" is the total number of source images per call. Parameters and enums follow `higgsfield model get <id> --json` (CLI 1.2.2, 2026-11-27). Credits are the **live estimate 2026-11-27** from `higgsfield generate cost` for the plugin's own call with its default parameters (no generation was run); prices change, and the CLI's own `generate cost` is authoritative.
+These ids are the CLI's `job_set_type` values. "up to N" is the total number of source images per call. Parameters and enums follow `higgsfield model get <id> --json` (CLI 1.2.2, 2026-11-27). Credits are the **live estimate 2026-11-27** from `higgsfield generate cost` for the plugin's own call with its default parameters and the shortest duration (no generation was run); prices change, and the CLI's own `generate cost` is authoritative.
 
 **Image**
 
@@ -243,23 +243,23 @@ These ids are the CLI's `job_set_type` values. "up to N" is the total number of 
 | `nano_banana_2` | Nano Banana Pro | text, image (up to 14) | 1:1, 3:2, 2:3, 4:3, 3:4, 4:5, 5:4, 9:16, 16:9, 21:9 | 1k, 2k, 4k | 2 | Photoreal, reference-guided edits. ~20-40 s |
 | `nano_banana_flash` | Nano Banana 2 | text, image (up to 8) | 1:1, 3:2, 2:3, 4:3, 3:4, 4:5, 5:4, 9:16, 16:9, 21:9 | 1k, 2k, 4k | 1.5 | Fast iteration. ~8-15 s |
 | `seedream_v4_5` | Seedream 4.5 | text, image (up to 14) | 1:1, 4:3, 16:9, 3:2, 21:9, 3:4, 9:16, 2:3 | — | 1 | Styled illustration, posters. ~15-30 s |
-| `text2image_soul_v2` | Higgsfield Soul V2 | text, image (up to 1) | 1:1, 16:9, 9:16, 4:3, 3:4, 3:2, 2:3 | — (see below) | not priced | Higgsfield's own character / portrait model |
+| `text2image_soul_v2` | Higgsfield Soul V2 | text, image (up to 1) | 1:1, 16:9, 9:16, 4:3, 3:4, 3:2, 2:3 | — (see below) | 0.12 | Higgsfield's own character / portrait model |
 | `flux_2` | FLUX.2 | text, image (up to 8) | 1:1, 4:3, 3:4, 16:9, 9:16 | 1k, 2k | 1 | Texture-heavy renders, little typography |
 
 **Video**
 
 | id | Name | In | Duration | Aspect ratios | Resolution | Audio | Credits | Notes |
 |---|---|---|---|---|---|---|---|---|
-| `seedance_2_5` | Seedance 2.5 | text, image (up to 9) | 4-30 s | auto, 16:9, 9:16, 4:3, 3:4, 1:1, 21:9 | 480p, 720p, 1080p | yes | not priced | **Default.** General-purpose video. Mode switch, see below |
-| `kling3_0` | Kling v3.0 | text, image (up to 1) | 3-15 s | 16:9, 9:16, 1:1 | — | yes | 10 (5 s) | Cinematic motion, native sound |
-| `kling3_0_turbo` | Kling 3.0 Turbo | text, image (up to 1) | 3-15 s | 16:9, 9:16, 1:1 | 720p, 1080p | — | 7.5 (5 s) | Faster Kling |
+| `seedance_2_5` | Seedance 2.5 | text, image (up to 9) | 4-30 s | auto, 16:9, 9:16, 4:3, 3:4, 1:1, 21:9 | 480p, 720p, 1080p | yes | 28 (4 s) | **Default.** General-purpose video. Mode switch, see below |
+| `kling3_0` | Kling v3.0 | text, image (up to 1) | 3-15 s | 16:9, 9:16, 1:1 | — | yes | 6 (3 s) | Cinematic motion, native sound |
+| `kling3_0_turbo` | Kling 3.0 Turbo | text, image (up to 1) | 3-15 s | 16:9, 9:16, 1:1 | 720p, 1080p | — | 4.5 (3 s) | Faster Kling |
 | `veo3_1` | Google Veo 3.1 | text, image (up to 1) | 4 s, 6 s, 8 s | 16:9, 9:16 | — | — | 16 (4 s) | Google's flagship video model; no audio switch on the CLI |
 | `veo3_1_lite` | Google Veo 3.1 Lite | text, image (up to 1) | 4 s, 6 s, 8 s | auto, 16:9, 9:16 | — | yes, off by default | 6 (4 s) | Cheapest Veo tier |
-| `minimax_hailuo` | Minimax Hailuo | text, image (up to 1) | 6 s, 10 s | — | — (CLI default 768) | — | not priced | Expressive character motion. No resolution control, see below |
-| `seedance_2_0` | Seedance 2.0 | text, image (up to 9) | 4-15 s | auto, 16:9, 9:16, 4:3, 3:4, 1:1, 21:9 | 480p, 720p, 1080p, 4k | yes | not priced | Multi-reference video with sound |
-| `wan2_7` | Wan 2.7 | text, image (up to 1) | 2-15 s | 16:9, 9:16, 1:1, 4:3, 3:4 | 720p, 1080p | — | not priced | Start frame only |
+| `minimax_hailuo` | Minimax Hailuo | text, image (up to 1) | 6 s, 10 s | — | — (CLI default 768) | — | 6 (6 s) | Expressive character motion. No resolution control, see below |
+| `seedance_2_0` | Seedance 2.0 | text, image (up to 9) | 4-15 s | auto, 16:9, 9:16, 4:3, 3:4, 1:1, 21:9 | 480p, 720p, 1080p, 4k | yes | 18 (4 s) | Multi-reference video with sound |
+| `wan2_7` | Wan 2.7 | text, image (up to 1) | 2-15 s | 16:9, 9:16, 1:1, 4:3, 3:4 | 720p, 1080p | — | 3 (2 s) | Start frame only |
 
-`—` means the plugin sends no such parameter for that model. Video credits are the same for text-to-video and image-to-video. "not priced" means the 2026-11-27 probe ran the argv of the plugin before these fixes and the CLI refused it, so no price was recorded; those argvs are fixed now.
+`—` means the plugin sends no such parameter for that model. Video credits are for the shortest duration and were the same for text-to-video and image-to-video. All 14 models were re-priced with the fixed argvs on 2026-11-27 (22 of 22 text and image-to-video calls accepted).
 
 - **Durations.** The schemas list only "integer" for most video models; the ranges above are the server's bounds, found by pricing 1 s and 99 s on 2026-11-27. Veo 3.1, Veo 3.1 Lite and Minimax Hailuo have fixed choices.
 - **Seedance 2.5 mode.** Its `mode` defaults to `t2v`, which refuses any reference media, and `omni_reference` requires at least one. The plugin sends `--mode t2v` for text-only calls and `--mode omni_reference` as soon as a source image is given (first as `--start-image`, the rest as `--image-references`). A `mode` in `model_params` still wins. Seedance 2.0's `mode` is the speed tier (`std` / `fast`) and takes references in either.
@@ -361,7 +361,7 @@ Every generation is billed: to the API wallet in API mode, to your plan credits 
 | `minimax/hailuo-2.3/standard/text-to-video`, `minimax/hailuo-2.3/standard/image-to-video` | 6 s | $0.28 (4.48 credits) |
 | `kling-video/v2.5-turbo/pro/text-to-video` | any | no USD: `$0.0525 per video second at 1080p` |
 
-**CLI route, live estimates (2026-11-27).** `higgsfield generate cost` priced the plugin's own CLI calls in plan credits, free of charge: see the Credits column in [Models, CLI route](#models-cli-route). The cheapest image is `gpt_image_2_5` at 0.25 credits, the cheapest video `veo3_1_lite` at 6 credits for 4 s.
+**CLI route, live estimates (2026-11-27).** `higgsfield generate cost` priced the plugin's own CLI calls in plan credits, free of charge: see the Credits column in [Models, CLI route](#models-cli-route). The cheapest image is `text2image_soul_v2` at 0.12 credits (`gpt_image_2_5`, the default, 0.25), the cheapest video `wan2_7` at 3 credits for 2 s. The default video, `seedance_2_5`, is the most expensive at 28 credits for 4 s; the CLI route has no cost cap, so pick a cheaper `video_model` if that matters.
 
 Higgsfield's blog post of 2026-09-16 lists per-unit rates for Soul 2 ($0.0032 per image), Seedance 2.5 ($0.0738 per second), Kling 3.0 ($0.112 per second) and others; those are not re-checked by the plugin. Prices change, `console.higgsfield.ai` is authoritative, and the CLI's own `higgsfield generate cost <job_type>` returns the credit cost the CLI will charge. Do not assume a cheaper tier because a model is smaller.
 
@@ -388,6 +388,7 @@ Every error the plugin raises carries a stable `error_type`; the one-line fix fo
 | `auth_required` with "Secret scope unavailable" or "Nothing configured" | No route is usable: no secret scope, or no key on `auto` / `api` (`auto` never uses the CLI), or no binary on `cli` | Read the reason in the message; `hermes higgsfield status`; `hermes higgsfield mode cli` if you meant the CLI |
 | `auth_required` in CLI mode | CLI not logged in | `higgsfield auth login`, then `higgsfield account status` |
 | `workspace_missing` / `No workspace selected.` | The CLI prints this both when it is **not logged in at all** and when it is logged in without a workspace | `higgsfield auth login` first if you never did; then `higgsfield workspace list` and `higgsfield workspace set <id>`, or `higgsfield workspace unset` for your personal account |
+| `plan_required` (CLI) | The Higgsfield account is on a free trial: the CLI prices jobs (`generate cost`) but refuses `generate create` with `only_mcp_usage_on_trial_is_available`, because the trial only covers Higgsfield's own MCP server. Nothing is charged | A paid Higgsfield plan for the CLI route, or the API route (`hermes higgsfield mode api` with an API key) |
 | `cost_limit` | `max_cost_usd` refused: estimate above the cap, no USD estimate, or the price check failed | Raise the cap, pick a cheaper model, retry, or set `max_cost_usd` to `0`. Nothing was uploaded or submitted |
 | `invalid_input` (400, 422, or raised by the plugin) | Bad argument; a blank or whitespace-only prompt; a source image sent to a text-only model; no source image for an edit / image-to-video model; more images than the model takes; an unreadable or blocked reference path | Read the message: it names a model that can do the job or the limit that was exceeded |
 | `insufficient_balance` (HTTP 403) | API wallet empty | Top up in `console.higgsfield.ai`. Plan credits do not pay API calls |

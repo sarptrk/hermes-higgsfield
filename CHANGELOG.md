@@ -34,6 +34,7 @@ First cut. The API route was run against the live Higgsfield service on 2026-11-
 - Route defaults: `gpt_image_2_5` / `seedance_2_5` (CLI); `higgsfield-ai/soul/standard` / `minimax/hailuo-2.3/standard/text-to-video` (API). The API video default is the USD-priced Hailuo rather than Kling 2.5 Turbo Pro, which the estimate endpoint does not price in USD.
 - Route-scoped lookup: a model id from the other route, or another backend's id in `image_gen.model`, is ignored rather than sent to Higgsfield.
 - Per-model extra flags through `model_params`, sent as given and not validated.
+- A free-trial account's CLI refusal (`only_mcp_usage_on_trial_is_available`) is its own error, `plan_required`, naming a paid plan or the API route, instead of a raw `api_error`.
 - CLI entries match the live schemas (`higgsfield model get <id> --json`, CLI 1.2.2, 2026-11-27) and the server's duration bounds: Seedance 2.5 4-30 s, Seedance 2.0 4-15 s, Wan 2.7 2-15 s, Kling 3.0 and Kling 3.0 Turbo 3-15 s (were 1-12, 1-12, 1-10 and 5/10 s); Veo 3.1 has no audio switch, so none is sent; Soul V2 has no `resolution` (its size is `quality`), so Hermes' 1K/2K control is not offered; Minimax Hailuo has no `aspect_ratio`, and its digit-only `resolution` enum cannot pass the CLI's flag parser, so neither is advertised or sent (CLI default 768).
 - Seedance 2.5 switches `mode` from `t2v` to `omni_reference` when a source image is given (the CLI refuses reference media in `t2v`); text-only calls stay `t2v`, and a `mode` in `model_params` still wins.
 - The CLI argv carries `--aspect_ratio` / `--resolution` only for models that list them, and never a numeric-looking `--resolution` (the CLI would parse it as a number).
@@ -80,7 +81,7 @@ Real key, four generations, $0.448 in total, all succeeded:
 
 ### Known limitations
 
-- **No paid CLI generation yet.** Parameter names and enums are checked against the live `model get` schemas, and `generate cost` priced the plugin's calls (2026-11-27, live estimates in the README); the `--json` output shape of a completed CLI job is still unverified.
+- **No paid CLI generation yet.** Parameter names and enums are checked against the live `model get` schemas, and `generate cost` priced all 14 models with the fixed argvs (2026-11-27, live estimates in the README). The one paid attempt was refused before any charge because the account was on a free trial, so the `--json` output shape of a completed CLI job is still unverified.
 - Minimax Hailuo on the CLI has no resolution control: its string enum of digits cannot be passed through CLI flags.
 - Not run live: `alibaba/qwen-image-3/edit`, the Kling 2.5 Turbo entries, Hailuo 2.3 text-to-video and every CLI model.
 - `max_cost_usd` is API-only and refuses models whose estimate has no USD figure.
