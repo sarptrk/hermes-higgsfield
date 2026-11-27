@@ -10,9 +10,9 @@ MIT license · Python 3.11+ · requires Hermes `>=0.23.4` · status: beta
 
 - **What it is:** an image provider and a video provider named `higgsfield` for Hermes's own `image_generate` and `video_generate` tools. It adds no tools.
 - **Two routes:** the **API** (`HIGGSFIELD_API_KEY`, prepaid USD) and the **CLI** (the official `higgsfield` binary, your plan credits). `auth_mode` picks one; the default `auto` uses the API key only and never the CLI.
-- **Model catalogs:** 14 hand-checked CLI ids and 35 hand-checked API paths (10 image, 25 video), plus — on the CLI route — the ids the CLI itself lists: 76 of the 125 listed on 2026-11-27, narrowing to the 49 whose own schemas the plugin can drive once every schema has been read. Both numbers follow the live list; the cache lasts 24 hours. See [Model discovery (CLI route)](#model-discovery-cli-route).
+- **Model catalogs:** 14 hand-checked CLI ids and 35 hand-checked API paths (10 image, 25 video), plus — beside them — `auto`, a router entry that picks per request. On the CLI route the ids the CLI itself lists: 76 of the 125 listed on 2026-11-27, narrowing to the 49 whose own schemas the plugin can drive once every schema has been read. Both numbers follow the live list; the cache lasts 24 hours. See [Model discovery (CLI route)](#model-discovery-cli-route).
 - **Billing:** every generation is billed immediately, with no approval prompt from Hermes. `max_cost_usd` is a per-generation guard on the API route, `max_credits` the same in plan credits on the CLI route; both are off by default.
-- **Switching models:** the agent does not choose models. You do, in `hermes tools` (Hermes' `image_gen.model` / `video_gen.model`, which wins) or with `/higgsfield model image|video <id>` / `hermes higgsfield model ...`. See [precedence](#switching-models-in-chat).
+- **Switching models:** the agent does not choose models per request. You set one in `hermes tools` (Hermes' `image_gen.model` / `video_gen.model`, which wins) or with `/higgsfield model image|video <id>`, or you set it to `auto` and the plugin picks per request — by need, then price, refusing rather than downgrading — and says why. See [precedence](#switching-models-in-chat) and [`auto`](#auto-the-model-that-picks-itself).
 - **Disclosure:** network, subprocess, file and credential behaviour is listed under [Disclosure](#disclosure).
 
 ## What it makes
@@ -437,9 +437,45 @@ If `hermes higgsfield` is not a known command on your machine the plugin runs wi
 | `models [image\|video] [--refresh]` | The ids the active route exposes, with name, speed and what each accepts. On the CLI route the source of each id is shown: `[curated]`, `[discovered (unverified)]`, or `[not listed by Higgsfield on <date>]`. `--refresh` asks the CLI for the current list once (see [Model discovery (CLI route)](#model-discovery-cli-route)) |
 | `model <image\|video> <id>` | Sets `image_model` / `video_model`. Rejects an id that is not in the active route's catalog. A discovered id is accepted once its schema is read (`higgsfield model get`), and an id whose schema cannot be driven is refused with the reason |
 | `mode <api\|cli\|auto>` | Sets `auth_mode` and prints the route it resolves to |
+| `auto explain <image\|video> [--reference] [--audio] [--aspect] [--duration] [--quality high]` | Prints how `auto` would choose for that request: the filter result, the ladder order, the pick and its reason. Sends nothing |
 | `setup` | The wizard: route, credential, models, provider selection. Terminal only; `/higgsfield setup` points you to it |
 
 Precedence for a generation, first hit wins, and each candidate counts only if it is in the active route's catalog: (1) the model Hermes passes to the provider, (2) Hermes' `image_gen.model` / `video_gen.model` (what `hermes tools` writes), (3) the plugin's `image_model` / `video_model`, (4) the route default. Hermes itself calls the provider with `<kind>_gen.model` and builds the tool schema from it, so the plugin follows the same order: the capabilities and default model it reports, and the model that runs, always agree, and a selected image-to-video model gets an `image_url` parameter in the tool schema. `/higgsfield model` and the setup wizard say so when `<kind>_gen.model` names a different Higgsfield model; the plugin never writes `<kind>_gen.model` itself. A foreign id (an OpenRouter slug in `image_gen.model`, say) is skipped rather than sent to Higgsfield. A model set for one route is not carried to the other, because the ids differ.
+
+### `auto`: the model that picks itself
+
+Most people do not want to memorise 35 model ids to find out which one takes a source image and
+sound. Set `image_model: auto` (or `video_model: auto`, `/higgsfield model image auto`) and the
+plugin picks per request — visibly, and by rules you can read:
+
+1. **Filter by what the request needs.** Reference images, sound, aspect ratio, duration. A model
+   that cannot serve the request is dropped with a named reason, never silently.
+2. **Walk a quality ladder.** `auto_quality: standard` (the default) starts at the cheapest
+   qualifying model and moves up; `high` starts at the best and moves down. The ladder is a
+   curated list in `auto.py`, one price-and-speed comment per rung. A discovered (unverified) id
+   never outranks a curated rung.
+3. **Check the price against the cap.** The catalog's documented price is used, with a per-second
+   rate multiplied by the duration (or by the model's usual duration when none is sent). A pick
+   over `max_cost_usd` / `max_credits` is **refused** and the refusal names the cheapest
+   qualifying alternative — it never silently downgrades to fit. If the price is not documented
+   and a cap is set, that is a refusal too: a cap you cannot verify is not a cap.
+
+The choice is made offline from the catalog already in hand: no extra network call, no model
+round-trip, and the same request always picks the same model.
+
+```sh
+hermes higgsfield auto explain image --reference --aspect 16:9
+hermes higgsfield auto explain video --audio --duration 8 --quality high
+```
+
+`auto explain` prints the filter result, the ladder order and the pick with its reason, and sends
+nothing. `status` shows `auto` as `auto` — never as if a model were pinned — with the baseline it
+falls back to when it has to describe one (`capabilities()`, `default_model()`). Explicit ids keep
+exactly the behaviour they had before; `auto` is opt-in and changes no default.
+
+One honest limit: on the API route the catalog advertises no sound support for video models (the
+API takes `generate_audio`, not an `audio` flag), so `video_model: auto` with audio refuses there
+instead of pretending it can.
 
 ## Configuration
 
@@ -449,13 +485,14 @@ Every key lives under `plugins.entries.higgsfield.settings.` in `config.yaml` an
 |---|---|---|---|
 | `auth_mode` | `auto` \| `api` \| `cli` | `auto` | Which route to use. `auto` = the API when a key is stored, else unavailable; it never uses the CLI. Only `cli` uses the (host-wide) CLI login. |
 | `api_key` | secret (`HIGGSFIELD_API_KEY`) | — | Cloud API credential, `key_id:key_secret`. Read through Hermes' secret scope on every settings load. |
-| `image_model` | string | `""` | Image model id from the active route. Used when Hermes' `image_gen.model` is empty or not a Higgsfield model of this route; empty = the route default. |
-| `video_model` | string | `""` | Video model id from the active route. Used when Hermes' `video_gen.model` is empty or not a Higgsfield model of this route; empty = the route default. |
+| `image_model` | string | `""` | Image model id from the active route, or `auto` (see [`auto`](#auto-the-model-that-picks-itself)). Used when Hermes' `image_gen.model` is empty or not a Higgsfield model of this route; empty = the route default. |
+| `video_model` | string | `""` | Video model id from the active route, or `auto`. Used when Hermes' `video_gen.model` is empty or not a Higgsfield model of this route; empty = the route default. |
 | `max_cost_usd` | float | `0.0` | API route only. Refuse a generation whose estimate is above this, cannot be priced, or could not be fetched. `0` disables the check and the estimate call. |
 | `image_timeout_s` | float | `300.0` | API: how long to poll one image, a hard limit (every status request and retry pause is capped by the time left). Minimum 30. |
 | `video_timeout_s` | float | `900.0` | API: how long to poll one video, a hard limit like `image_timeout_s`. Minimum 30. |
 | `cli_timeout_s` | float | `1200.0` | Hard limit for one `higgsfield generate create ... --wait` subprocess. Minimum 60. |
 | `model_cache_ttl_hours` | float | `24.0` | CLI route: how long the cached `model list` counts as fresh. A generation of a **discovered** model past it refreshes the list once before running; a curated model never triggers a refresh. `0` turns discovery off: only the curated 14 ids, and no list call. Never read from a spawn-free surface. See [Model discovery (CLI route)](#model-discovery-cli-route). |
+| `auto_quality` | string | `"standard"` | Only read when a model is `auto`: `standard` walks the quality ladder from the cheapest qualifying model up, `high` from the best down. Caps still refuse an over-cap pick; a typo reads as `standard` rather than inverting the ladder |
 | `max_credits` | float | `0.0` | CLI route only. Refuse a generation priced above this in plan credits, or whose price cannot be read, or when the price call fails. `0` disables the check and the `generate cost` call. See [`max_credits`](#max_credits). |
 | `cli_path` | string | `""` | Path to the `higgsfield` binary. `~` and relative paths are expanded and resolved to an absolute path (relative to Hermes' working directory, so prefer an absolute path). Empty = look it up on `PATH`. Honoured by generation, `status` and the wizard. |
 | `model_params` | dict | `{}` | Extra flags per model id, e.g. `{"kling3_0": {"mode": "pro"}}`. Sent as given, not validated. |
@@ -562,6 +599,7 @@ Plan-credit generation through the CLI is billed at standard rates (see the warn
 
 What a user should know before installing, in the terms of the plugin catalog rules.
 
+- **`auto` costs nothing extra.** The choice is made offline from the catalog already in hand — no model round-trip, no extra request, and the same request always picks the same model.
 - **Network, API mode.** HTTPS to `api.higgsfield.ai`: submit, status poll, cost estimate and the presigned upload request for local or `data:` reference images. The upload itself goes to the URL Higgsfield returns from `POST /files/generate-upload-url`, without Higgsfield credentials. A public `https` reference URL is passed to Higgsfield as given, and Higgsfield fetches it. The result is downloaded from the URL Higgsfield returns, on whichever host that URL names, without the key. The key itself is sent only over `https` to `api.higgsfield.ai`: a `status_url` on another host or over plain `http` is not followed, and the job is polled at `https://api.higgsfield.ai/requests/<id>/status` instead. No other hosts.
 - **Network, CLI mode.** The plugin runs the `higgsfield` binary; the CLI talks to Higgsfield's own endpoints, and the plugin only reads its JSON result. `http(s)` reference images are fetched by Hermes' SSRF-safe downloader into a temporary file, because the CLI takes only paths and upload ids.
 - **Subprocess.** One `higgsfield` process per CLI generation, plus one short `model list --json` probe for `status` and the wizard, plus the discovery calls: `model list --json` and `--version` in `models --refresh`, in the wizard on the CLI route and on the first generation of a discovered model past the cache TTL, and one `model get <id> --json` when a discovered id is selected or first runs (and `generate cost` first when `max_credits` is set). Each with a hard timeout and stdin closed. Nothing runs after a call returns, and nothing spawns from import, the capability report or the default model.

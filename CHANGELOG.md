@@ -4,6 +4,37 @@ All notable changes to this project are documented here.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **`auto`, a model that picks itself.** `image_model: auto` / `video_model: auto` (and
+  `hermes higgsfield model image|video auto`, and an `auto` entry first in the setup wizard's
+  picker, beside the explicit ids) route each request: filter the active route's catalog by what
+  the request needs (reference images, sound, aspect, duration), walk a curated quality ladder,
+  then check the price against the cap. A pick over the cap is refused and the refusal names the
+  cheapest qualifying alternative; a pick whose price is not documented is refused when a cap is
+  set, because a cap that cannot be verified is not a cap. `auto_quality: standard` walks the
+  ladder from the cheap end, `high` from the best end. Explicit ids are untouched, and `auto`
+  changes no default.
+- **`hermes higgsfield auto explain image|video`** prints the filter result, the ladder order and
+  the pick with its reason, and sends nothing.
+- **`hermes higgsfield doctor [--refresh]`**, a preflight with one independent line per check and
+  its fix: API key, CLI binary and version, CLI login, model-cache age, both cost caps, and
+  whether each configured model exists in the active route's catalog. Exit 0 when no line is
+  broken, 1 otherwise. Free by construction: the only subprocesses are `higgsfield --version` and
+  the cached `model list`; `--refresh` adds one more list call, off by default.
+
+### Changed
+
+- **`status` tells the truth about credentials and next steps.** The API key reads `stored` or
+  `not set` instead of a mask over an empty value (which made a fresh install look
+  authenticated); the CLI login reads `ready` / `not logged in` / `not found`; a model set to
+  `auto` reads as `auto` with its baseline rather than as a pinned id; and the last line is
+  exactly one `Next: <command>`, chosen by what is missing.
+- `status` and the caps now agree: both caps are printed, plus any cap the plugin had to ignore
+  because it could not be read.
+
 ## [0.1.0] - 2026-11-27
 
 First cut. The API route was run against the live Higgsfield service on 2026-11-27; the CLI route was checked against the real CLI 1.2.2 binary, and against the model schemas and prices a logged-in CLI returned for free on 2026-11-27, with no paid CLI generation yet.

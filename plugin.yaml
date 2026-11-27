@@ -23,12 +23,17 @@ config_schema:
     type: str
     default: ""
     label: "Image model"
-    description: "Model id from the active route's catalog. Hermes image_gen.model wins when it names a model of this route; empty = the route default. `hermes higgsfield models image` lists the ids."
+    description: "Model id from the active route's catalog, or `auto`. Hermes image_gen.model wins when it names a model of this route; `auto` picks per request (reference images, sound, aspect, duration) then by price, and refuses rather than downgrading when the pick would exceed a cap; empty = the route default. `hermes higgsfield models image` lists the ids, `hermes higgsfield auto explain image` shows the reasoning."
   video_model:
     type: str
     default: ""
     label: "Video model"
-    description: "Model id from the active route's catalog. Hermes video_gen.model wins when it names a model of this route; empty = the route default. `hermes higgsfield models video` lists the ids."
+    description: "Model id from the active route's catalog, or `auto`. Hermes video_gen.model wins when it names a model of this route; `auto` picks per request (reference images, sound, aspect, duration) then by price, and refuses rather than downgrading when the pick would exceed a cap; empty = the route default. `hermes higgsfield models video` lists the ids, `hermes higgsfield auto explain video` shows the reasoning."
+  auto_quality:
+    type: str
+    default: "standard"
+    label: "auto: quality direction"
+    description: "Read only when image_model or video_model is `auto`. `standard` walks the quality ladder from the cheapest qualifying model up, `high` from the best down. The caps still apply: a pick over a cap is refused, never silently downgraded."
   max_cost_usd:
     type: float
     default: 0.0
