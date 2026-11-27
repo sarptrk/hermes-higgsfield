@@ -376,7 +376,9 @@ API_VIDEO_MODELS: dict[str, ModelSpec] = {
 }
 
 CLI_DEFAULT_IMAGE = "gpt_image_2_5"
-CLI_DEFAULT_VIDEO = "seedance_2_5"
+# Veo 3.1 Lite (Sarp, 2026-11-27): 6 credits for 4 s; Seedance 2.5 costs 28, and the
+# CLI route has no cost cap. Veo is not on the API, so the API default stays Hailuo.
+CLI_DEFAULT_VIDEO = "veo3_1_lite"
 API_DEFAULT_IMAGE = "higgsfield-ai/soul/standard"
 # Hailuo, not Kling: the estimate endpoint prices Hailuo in USD ($0.28 for 6s, live
 # 2026-11-27) but answers Kling 2.5 Turbo with a per-second description only, so a

@@ -157,6 +157,7 @@ def test_help_works_even_when_the_settings_cannot_load(monkeypatch):
 def test_models_for_one_kind_only():
     text = run(["models", "video"], ctx=make_ctx(auth_mode="cli"))
     assert "seedance_2_5" in text
+    assert "* veo3_1_lite" in text  # the CLI default video (Sarp, 2026-11-27)
     assert "gpt_image_2_5" not in text
 
 
