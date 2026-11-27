@@ -6,6 +6,8 @@ Each section names the audit ids it covers. Everything runs on the fakes from
 
 from __future__ import annotations
 
+import dataclasses
+
 import pytest
 from _bootstrap import PLUGIN
 from fakes import FakeResponse, FakeSession
@@ -417,3 +419,211 @@ def test_the_host_hands_auto_back_unchanged(monkeypatch, getter):
     assert result["success"] is True, result
     assert result["model"] == "alibaba/wan-3.0/text-to-video"
     assert _used_path(session).endswith("/alibaba/wan-3.0/text-to-video")
+
+
+# -- A4 / S4: a reference request does not require an aspect_ratio field ------
+
+
+def dropped(choice):
+    return {row.model_id: row.dropped for row in choice.candidates}
+
+
+def test_a4_reference_requests_keep_models_without_an_aspect_field():
+    """For image-to-video the framing follows the source; no aspect field is fine."""
+    choice = auto.choose(
+        catalog.VIDEO,
+        auto.Requirements(needs_reference=True, aspect="16:9"),
+        catalog.API_VIDEO_MODELS,
+    )
+    assert choice.model_id == "kling-video/v2.5-turbo/standard/image-to-video", choice.reason
+    assert "no aspect_ratio field" not in dropped(choice)[
+        "kling-video/v2.5-turbo/standard/image-to-video"
+    ]
+    # Without a source image there is nothing to take the framing from.
+    text_only = auto.choose(
+        catalog.VIDEO, auto.Requirements(aspect="16:9"), catalog.API_VIDEO_MODELS
+    )
+    assert "no aspect_ratio field" in dropped(text_only)[
+        "minimax/hailuo-2.3/standard/text-to-video"
+    ]
+
+
+# -- A5 / S4: the reference count reaches the router -------------------------
+
+
+def test_a5_auto_image_pick_honours_the_reference_count(monkeypatch, getter):
+    """Four sources: qwen edit takes three, so auto must pick the model that takes ten."""
+    session = patch_api(monkeypatch, [submit_ok(), image_job()])
+    provider = providers.HiggsfieldImageProvider(api_settings(getter, image_model="auto"))
+    refs = [f"https://cdn/ref{index}.png" for index in range(1, 4)]
+    result = provider.generate(
+        "merge these", "square", image_url="https://cdn/ref0.png", reference_image_urls=refs
+    )
+    assert result["success"] is True, result
+    assert result["model"] == "xai/grok-imagine-image-2.0"
+    assert "qwen-image-3/edit" not in session.calls[0]["url"]
+    assert session.calls[0]["url"].endswith("/xai/grok-imagine-image-2.0")
+
+
+def test_a5_more_references_than_any_model_takes_refuses_naming_the_limit(monkeypatch, getter):
+    session = patch_api(monkeypatch, [])
+    provider = providers.HiggsfieldImageProvider(api_settings(getter, image_model="auto"))
+    refs = [f"https://cdn/ref{index}.png" for index in range(1, 11)]
+    result = provider.generate(
+        "merge these", "square", image_url="https://cdn/ref0.png", reference_image_urls=refs
+    )
+    assert result["success"] is False, result
+    assert result["error_type"] == "invalid_input"
+    assert "11 source images" in result["error"]
+    assert "limit is 10" in result["error"]
+    assert session.calls == [] and session.built == 0
+
+
+# -- A5: the Wan 3.0 audio flag reaches the API payload ----------------------
+
+
+def test_a5_audio_refuses_on_a_pinned_silent_video_model(monkeypatch, getter):
+    session = patch_api(monkeypatch, [])
+    provider = providers.HiggsfieldVideoProvider(api_settings(getter))
+    result = provider.generate(
+        "waves",
+        model="kling-video/v3.0-turbo/text-to-video",
+        aspect_ratio="16:9",
+        audio=True,
+    )
+    assert result["success"] is False, result
+    assert result["error_type"] == "invalid_input"
+    assert "audio" in result["error"]
+    assert "kling-video/v3.0-turbo/text-to-video" in result["error"]
+    assert session.calls == [] and session.built == 0
+
+
+def test_a5_audio_selects_a_model_that_supports_it(monkeypatch, getter):
+    """Wan 3.0 has native audio: audio=True must reach it instead of dropping all models."""
+    session = patch_api(monkeypatch, [submit_ok(), video_job()])
+    provider = providers.HiggsfieldVideoProvider(api_settings(getter, video_model="auto"))
+    result = provider.generate("waves", aspect_ratio="16:9", audio=True)
+    assert result["success"] is True, result
+    assert result["model"] == "alibaba/wan-3.0/text-to-video"
+    assert session.calls[0]["json"]["generate_audio"] is True
+
+
+@pytest.mark.parametrize("audio,expected", [(False, False), (True, True), (None, True)])
+def test_a5_wan_audio_flag_reaches_generate_audio(monkeypatch, getter, audio, expected):
+    session = patch_api(monkeypatch, [submit_ok(), video_job()])
+    provider = providers.HiggsfieldVideoProvider(api_settings(getter))
+    result = provider.generate(
+        "waves",
+        model="alibaba/wan-3.0/text-to-video",
+        aspect_ratio="16:9",
+        audio=audio,
+    )
+    assert result["success"] is True, result
+    assert session.calls[0]["json"]["generate_audio"] is expected
+
+
+# -- D-CAP-3: the CLI route drops credit prices it cannot stand behind ------
+
+
+def test_dcap3_the_credit_cap_drops_an_over_cap_candidate():
+    choice = auto.choose(
+        catalog.IMAGE, None, catalog.CLI_IMAGE_MODELS, cap_credits=1.0, quality="high"
+    )
+    assert choice.model_id == "flux_2"
+    assert "over max_credits 1" in dropped(choice)["nano_banana_2"]
+    assert "under max_credits 1" in choice.reason
+
+
+def test_dcap3_an_unpriced_cli_candidate_is_dropped_under_a_credit_cap():
+    """A clip price for another duration is unknown for this request: never free."""
+    unknown = dataclasses.replace(catalog.CLI_VIDEO_MODELS["wan2_7"], price="$0.30 (5 s)")
+    candidates = {
+        unknown.id: unknown,
+        "kling3_0_turbo": catalog.CLI_VIDEO_MODELS["kling3_0_turbo"],
+    }
+    choice = auto.choose(
+        catalog.VIDEO, auto.Requirements(duration_s=10), candidates, cap_credits=5
+    )
+    assert choice.model_id == "kling3_0_turbo"
+    assert "not documented in credits" in dropped(choice)["wan2_7"]
+
+
+def test_f2_an_unpriced_cli_model_makes_room_for_a_priced_one():
+    unpriced = dataclasses.replace(catalog.CLI_IMAGE_MODELS["text2image_soul_v2"], price="")
+    candidates = {**catalog.CLI_IMAGE_MODELS, unpriced.id: unpriced}
+    choice = auto.choose(catalog.IMAGE, None, candidates, cap_credits=5)
+    assert choice.model_id == "gpt_image_2_5"
+    assert "not documented" in dropped(choice)["text2image_soul_v2"]
+
+
+def test_a7_a_credit_cap_does_not_veto_an_api_pick():
+    """max_credits is a plan-credit cap; on the USD route it must not refuse anything."""
+    choice = auto.choose(
+        catalog.IMAGE,
+        auto.Requirements(needs_reference=True),
+        catalog.API_IMAGE_MODELS,
+        cap_credits=10,
+    )
+    assert choice.model_id and not choice.refused
+    assert "max_credits" not in choice.reason
+
+
+# -- D-CAP-4: the API route leaves unknown and range prices to /estimate -----
+
+
+def test_dcap4_a_range_spanning_api_price_is_kept_for_the_live_estimate():
+    spec = catalog.API_VIDEO_MODELS["alibaba/wan-3.0/text-to-video"]
+    choice = auto.choose(
+        catalog.VIDEO, auto.Requirements(aspect="16:9"), {spec.id: spec}, cap_usd=0.5
+    )
+    assert choice.model_id == spec.id and not choice.refused, choice.refused
+
+
+def test_dcap4_an_unpriced_api_model_is_kept_for_the_live_estimate():
+    spec = catalog.API_IMAGE_MODELS["alibaba/qwen-image-3/edit"]
+    choice = auto.choose(
+        catalog.IMAGE,
+        auto.Requirements(needs_reference=True),
+        {spec.id: spec},
+        cap_usd=0.5,
+        route="api",
+    )
+    assert choice.model_id == spec.id and not choice.refused
+    assert "price is unknown" in choice.reason
+
+
+# -- D-CAP-5: one price basis, and the estimate prices the submitted model ---
+
+
+def test_dcap5_cap_boundary_prices_and_submits_the_same_model(monkeypatch, getter):
+    """A $0.1575 model at a $0.1575 cap runs: the estimate, submit and result agree."""
+    session = patch_api(
+        monkeypatch,
+        [FakeResponse(200, {"usd": "0.1575"}), submit_ok(), video_job()],
+    )
+    provider = providers.HiggsfieldVideoProvider(
+        api_settings(getter, video_model="auto", max_cost_usd=0.1575)
+    )
+    result = provider.generate(
+        "animate", image_url="https://cdn/ref0.png", aspect_ratio="16:9", duration=5
+    )
+    assert result["success"] is True, result
+    model_id = "kling-video/v2.5-turbo/standard/image-to-video"
+    assert result["model"] == model_id
+    assert "/estimate/" + model_id in session.calls[0]["url"]
+    assert session.calls[1]["url"].endswith("/" + model_id)
+
+
+def test_dcap5_one_cent_over_the_cap_refuses_naming_the_model(monkeypatch, getter):
+    session = patch_api(monkeypatch, [])
+    provider = providers.HiggsfieldVideoProvider(
+        api_settings(getter, video_model="auto", max_cost_usd=0.1475)
+    )
+    result = provider.generate(
+        "animate", image_url="https://cdn/ref0.png", aspect_ratio="16:9", duration=5
+    )
+    assert result["success"] is False, result
+    assert result["error_type"] == "cost_limit"
+    assert "kling-video/v2.5-turbo/standard/image-to-video" in result["error"]
+    assert "max_cost_usd 0.1475" in result["error"]
+    assert session.calls == [] and session.built == 0

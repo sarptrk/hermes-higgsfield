@@ -127,8 +127,9 @@ def test_explain_drops_are_named_not_silent():
 def test_explain_reference_changes_the_pick():
     text = explain("image", "--reference")
     assert "Request: a source image" in text
-    assert "Pick: alibaba/qwen-image-3/edit" in text
-    assert "price is unknown" in text
+    # Grok is the cheapest documented editing model; qwen edit is unpriced.
+    assert "Pick: xai/grok-imagine-image-2.0" in text
+    assert "$0.080 text / $0.070 edit" in text
 
 
 def test_explain_aspect_and_duration_filter():
@@ -151,9 +152,9 @@ def test_explain_says_audio_is_a_video_requirement_for_images():
 
 
 def test_explain_shows_a_refusal_instead_of_a_pick():
-    text = explain("video", "--audio")
+    text = explain("video", "--audio", "--duration", "45")
     assert "Pick: none —" in text
-    assert "audio" in text.splitlines()[-1]
+    assert "45 s" in text.splitlines()[-1]
 
 
 def test_explain_accepts_the_equals_form():

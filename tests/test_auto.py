@@ -150,16 +150,16 @@ def test_a_bound_mismatch_names_the_range():
 
 
 def test_nothing_qualifies_refuses_and_says_which_requirements_failed():
-    """The API video catalog has no audio switch at all: auto must refuse, not lie."""
+    """No API video model runs 45 s, so audio + 45 s must refuse, not lie."""
     choice = auto.choose(
         catalog.VIDEO,
-        auto.Requirements(wants_audio=True, aspect="16:9", duration_s=8),
+        auto.Requirements(wants_audio=True, aspect="16:9", duration_s=45),
         API_VIDEO,
     )
     assert choice.model_id == ""
     assert choice.refused
     assert "No video model" in choice.refused
-    assert "audio" in choice.refused and "8 s" in choice.refused
+    assert "audio" in choice.refused and "45 s" in choice.refused
     assert choice.refused_kind == "invalid_input"
 
 

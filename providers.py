@@ -104,6 +104,7 @@ class _HiggsfieldBase:
                 cap_credits=settings.max_credits,
                 cap_usd=settings.max_cost_usd,
                 quality=settings.auto_quality,
+                route=settings.route_hint,
             )
             if choice.refused:
                 return (
@@ -481,7 +482,11 @@ class HiggsfieldImageProvider(_HiggsfieldBase, ImageGenProvider):
         spec, refusal, refusal_kind = self._resolve_choice(
             settings,
             kwargs.get("model"),
-            auto.Requirements(needs_reference=bool(sources), aspect=aspect_ratio),
+            auto.Requirements(
+                needs_reference=bool(sources),
+                aspect=aspect_ratio,
+                reference_count=len(sources),
+            ),
         )
         if not (prompt or "").strip():
             return _blank_prompt(IMAGE, prompt, aspect_ratio, spec.id)
@@ -641,6 +646,7 @@ class HiggsfieldVideoProvider(_HiggsfieldBase, VideoGenProvider):
                 wants_audio=bool(audio),
                 aspect=aspect_ratio,
                 duration_s=duration,
+                reference_count=len(sources),
             ),
         )
         if not (prompt or "").strip():
@@ -650,6 +656,18 @@ class HiggsfieldVideoProvider(_HiggsfieldBase, VideoGenProvider):
         mode = settings.mode
         if mode is None:
             return self._unavailable(prompt, aspect_ratio, VIDEO)
+        if mode == "api" and audio and not spec.supports_audio:
+            # Asking a silent API model for sound would otherwise return a
+            # silent video without saying so; refuse before any client is built.
+            return _error(
+                VIDEO,
+                f"{spec.id} has no audio output: it always produces a silent "
+                "video. Drop audio or pick a model that supports it.",
+                "invalid_input",
+                prompt,
+                aspect_ratio,
+                spec.id,
+            )
         try:
             if mode == "cli":
                 spec = prepare_discovered(spec, settings)
@@ -720,6 +738,9 @@ class HiggsfieldVideoProvider(_HiggsfieldBase, VideoGenProvider):
             if request.get("seed") is not None and spec.supports_seed:
                 payload["seed"] = request["seed"]
             payload.update(settings.extra_params(spec))
+            if request.get("audio") is not None and spec.supports_audio:
+                # The catalog default is the model's own; an explicit flag wins.
+                payload["generate_audio"] = bool(request["audio"])
             _price_then_attach(settings, client, spec, payload, wanted, VIDEO)
             job = client.submit(spec.id, payload)
             return client.poll(client.status_target(job), timeout_s=settings.video_timeout_s, kind=VIDEO)

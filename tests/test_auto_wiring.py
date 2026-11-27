@@ -129,7 +129,7 @@ def test_image_model_auto_switches_to_an_editing_model_for_a_source_image(monkey
     provider = providers.HiggsfieldImageProvider(api_settings(getter, image_model="auto"))
     result = provider.generate("restyle this", "square", image_url="https://cdn/in.jpg")
     assert result["success"] is True, result
-    assert result["model"] == "alibaba/qwen-image-3/edit"
+    assert result["model"] == "xai/grok-imagine-image-2.0"
     assert result["modality"] == "image"
 
 
@@ -207,14 +207,19 @@ def test_video_model_auto_routes_by_duration_and_source(monkeypatch, getter):
     assert session.calls[0]["json"]["duration"] == 20
 
 
-def test_video_auto_refuses_audio_the_route_cannot_deliver(monkeypatch, getter):
-    """No API video model has an audio switch: refuse by name, send nothing."""
-    patch_api(monkeypatch, [])
+def test_video_auto_delivers_audio_on_the_model_that_has_it(monkeypatch, getter):
+    """Wan 3.0 has native audio: auto picks it and the flag reaches the payload."""
+    patch_api(
+        monkeypatch,
+        [
+            FakeResponse(200, {"request_id": "r1", "status_url": "https://api/status"}),
+            video_job(),
+        ],
+    )
     provider = providers.HiggsfieldVideoProvider(api_settings(getter, video_model="auto"))
     result = provider.generate("waves", audio=True)
-    assert result["success"] is False
-    assert result["error_type"] == "invalid_input"
-    assert "audio" in result["error"]
+    assert result["success"] is True, result
+    assert result["model"] == "alibaba/wan-3.0/text-to-video"
 
 
 def test_a_cli_route_auto_pick_reaches_the_binary(monkeypatch, getter):
