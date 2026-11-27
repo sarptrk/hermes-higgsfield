@@ -358,6 +358,7 @@ def test_kling_text_to_video_sends_only_documented_fields(monkeypatch, getter):
     session = patch_api(monkeypatch, [FakeResponse(200, RECEIPT), done_video()])
     result = providers.HiggsfieldVideoProvider(api_settings(getter)).generate(
         "waves",
+        model="kling-video/v2.5-turbo/pro/text-to-video",
         duration=10,
         aspect_ratio="9:16",
         resolution="1080p",

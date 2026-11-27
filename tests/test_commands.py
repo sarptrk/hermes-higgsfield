@@ -261,7 +261,7 @@ def test_setup_wizard_stores_the_key_models_and_provider(monkeypatch):
     assert saved == {"HIGGSFIELD_API_KEY": "kid:secret"}
     # The API route's own ids — the wizard must not fall back to the CLI catalog.
     assert ctx.writes["image_model"] == "higgsfield-ai/soul/standard"
-    assert ctx.writes["video_model"] == "kling-video/v2.5-turbo/pro/text-to-video"
+    assert ctx.writes["video_model"] == "kling-video/v2.5-turbo/pro/text-to-video"  # index 0
     assert ("image_gen.provider", "higgsfield") in switched
     assert ("video_gen.provider", "higgsfield") in switched
     assert "kid:secret" not in text  # the key is only ever shown masked

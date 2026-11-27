@@ -169,8 +169,9 @@ def _guard_cost(
     * an answer without a numeric ``usd`` (``type: description``, per-second
       pricing) → refuse too: the cap cannot be checked, and nothing has been
       submitted yet, so nothing is billed;
-    * the estimate call itself failing (network, 429/5xx) → go ahead. A flaky
-      preflight must not block a valid job; auth and balance errors still stop it.
+    * the estimate call itself failing (network, 429/5xx) → refuse as well. The
+      user set a cap, so an unchecked job is not one they agreed to pay for;
+      nothing has been submitted, and a retry usually gets a price.
     """
     cap = settings.max_cost_usd
     if not cap:
@@ -179,7 +180,12 @@ def _guard_cost(
     if estimate is None:
         answer = client.last_estimate
         if answer is None:
-            return  # the call failed: documented as "estimate fails open"
+            raise HiggsfieldError(
+                f"max_cost_usd is ${cap:.2f}, but the price check for {model_path} "
+                "failed, so the cap cannot be applied. Nothing was submitted or billed.",
+                "cost_limit",
+                hint="Try again in a moment, or set max_cost_usd to 0 to skip the price check.",
+            )
         pricing = str(answer.get("pricing_description") or "").strip()
         raise HiggsfieldError(
             f"max_cost_usd is ${cap:.2f}, but Higgsfield gave no USD estimate for "

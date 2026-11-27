@@ -248,8 +248,8 @@ def test_video_capabilities_come_from_the_selected_model(getter):
         getter({"auth_mode": "api", "api_key": "k:s"})
     ).capabilities()
     api_spec = catalog.catalog("api", "video")[catalog.API_DEFAULT_VIDEO]
-    assert api_caps["max_duration"] == 10
-    assert api_caps["min_duration"] == 5
+    assert api_caps["max_duration"] == max(api_spec.durations)
+    assert api_caps["min_duration"] == min(api_spec.durations)
     assert api_caps["supports_audio"] is False
     assert api_caps["supports_seed"] is False
     # The default API video model is text-to-video only, so the schema says so.
@@ -513,7 +513,9 @@ def test_a_video_model_without_duration_fields_advertises_no_bounds(monkeypatch,
 
 def test_a_video_model_with_durations_still_advertises_them(getter):
     caps = providers.HiggsfieldVideoProvider(api_settings(getter)).capabilities()
-    assert (caps["min_duration"], caps["max_duration"]) == (5, 10)
+    spec = catalog.catalog("api", "video")[catalog.API_DEFAULT_VIDEO]
+    assert spec.durations
+    assert (caps["min_duration"], caps["max_duration"]) == (min(spec.durations), max(spec.durations))
 
 
 def test_uppercase_data_uri_is_uploaded_on_the_api_route(monkeypatch, getter):

@@ -355,7 +355,10 @@ API_VIDEO_MODELS: dict[str, ModelSpec] = {
 CLI_DEFAULT_IMAGE = "gpt_image_2_5"
 CLI_DEFAULT_VIDEO = "seedance_2_5"
 API_DEFAULT_IMAGE = "higgsfield-ai/soul/standard"
-API_DEFAULT_VIDEO = "kling-video/v2.5-turbo/pro/text-to-video"
+# Hailuo, not Kling: the estimate endpoint prices Hailuo in USD ($0.28 for 6s, live
+# 2026-11-27) but answers Kling 2.5 Turbo with a per-second description only, so a
+# default that a max_cost_usd cap refuses every time would be a bad first run.
+API_DEFAULT_VIDEO = "minimax/hailuo-2.3/standard/text-to-video"
 
 
 def catalog(mode: str, kind: str) -> dict[str, ModelSpec]:

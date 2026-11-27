@@ -251,9 +251,20 @@ def test_a_credential_path_is_refused_before_it_is_read():
     assert session.calls == []
 
 
-def test_estimate_fails_open_on_a_transient_error():
+def test_a_transient_estimate_error_is_no_price_not_an_exception():
+    # The client reports "unknown" (None, no last_estimate); the provider's cap decides.
     session = FakeSession([FakeResponse(503, {"detail": "try later"})])
-    assert make_api(session).estimate("m", {"prompt": "x"}) is None
+    api = make_api(session)
+    assert api.estimate("m", {"prompt": "x"}) is None
+    assert api.last_estimate is None
+
+
+@pytest.mark.parametrize(("status", "kind"), [(401, "auth_required"), (403, "insufficient_balance")])
+def test_auth_and_balance_errors_on_the_estimate_stop_the_job(status, kind):
+    session = FakeSession([FakeResponse(status, {"detail": "no"})])
+    with pytest.raises(errors_mod.HiggsfieldError) as caught:
+        make_api(session).estimate("m", {"prompt": "x"})
+    assert caught.value.kind == kind
 
 
 def test_unknown_reference_shape_is_invalid_input():

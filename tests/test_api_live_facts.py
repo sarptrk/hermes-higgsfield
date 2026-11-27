@@ -145,7 +145,7 @@ def test_a_failed_estimate_leaves_no_answer():
 def test_a_cap_refuses_a_description_estimate_before_submitting(monkeypatch, getter):
     session = patch_api(monkeypatch, [FakeResponse(200, KLING_DESCRIPTION)])
     provider = providers.HiggsfieldVideoProvider(api_settings(getter, max_cost_usd=1.0))
-    result = provider.generate("a fox")
+    result = provider.generate("a fox", model="kling-video/v2.5-turbo/pro/text-to-video")
     assert result["success"] is False
     assert result["error_type"] == "cost_limit"
     assert "$0.0525" in result["error"]  # the pricing description, verbatim
@@ -182,16 +182,29 @@ def test_a_cap_lets_a_priced_job_through(monkeypatch, getter):
     assert len(session.calls) == 3
 
 
-def test_a_failed_estimate_call_still_fails_open(monkeypatch, getter):
-    """Documented: a flaky preflight never blocks a valid job (auth/balance still do)."""
+def test_a_cap_refuses_when_the_price_check_itself_fails(monkeypatch, getter):
+    # Fail closed: with a cap set, a 503 on /estimate must not turn into an unchecked job.
+    session = patch_api(monkeypatch, [FakeResponse(503, {"detail": "busy"})])
+    provider = providers.HiggsfieldImageProvider(api_settings(getter, max_cost_usd=0.5))
+    result = provider.generate("a fox")
+    assert result["success"] is False
+    assert result["error_type"] == "cost_limit"
+    assert "price check" in result["error"]
+    assert "Nothing was submitted or billed" in result["error"]
+    assert all("/estimate/" in call["url"] for call in session.calls)  # never submitted
+
+
+def test_the_default_api_video_model_is_priced_in_usd_so_a_cap_works(monkeypatch, getter):
+    hailuo = {"type": "estimate", "credits": "4.480", "usd": "0.280", "discount": None}
     session = patch_api(
         monkeypatch,
         [
-            FakeResponse(503, {"detail": "busy"}),
+            FakeResponse(200, hailuo),
             FakeResponse(200, RECEIPT),
-            FakeResponse(200, {"status": "completed", "images": [{"url": "https://cdn/o.png"}]}),
+            FakeResponse(200, {"status": "completed", "video": {"url": "https://cdn/v.mp4"}}),
         ],
     )
-    result = providers.HiggsfieldImageProvider(api_settings(getter, max_cost_usd=0.5)).generate("x")
-    assert result["success"] is True
-    assert len(session.calls) == 3
+    result = providers.HiggsfieldVideoProvider(api_settings(getter, max_cost_usd=0.5)).generate("a fox")
+    assert result["success"] is True, result
+    assert result["model"] == "minimax/hailuo-2.3/standard/text-to-video"
+    assert "/estimate/minimax/hailuo-2.3/standard/text-to-video" in session.calls[0]["url"]
