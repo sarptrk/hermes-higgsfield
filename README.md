@@ -13,6 +13,7 @@ MIT license · Python 3.11+ · requires Hermes `>=0.23.4` · status: beta
 - **Model catalogs:** 14 hand-checked CLI ids and 35 hand-checked API paths (10 image, 25 video), plus — beside them — `auto`, a router entry that picks per request. On the CLI route the ids the CLI itself lists: 76 of the 125 listed on 2026-11-27, narrowing to the 49 whose own schemas the plugin can drive once every schema has been read. Both numbers follow the live list; the cache lasts 24 hours. See [Model discovery (CLI route)](#model-discovery-cli-route).
 - **Billing:** every generation is billed immediately, with no approval prompt from Hermes. `max_cost_usd` is a per-generation guard on the API route, `max_credits` the same in plan credits on the CLI route; both are off by default.
 - **Switching models:** the agent does not choose models per request. You set one in `hermes tools` (Hermes' `image_gen.model` / `video_gen.model`, which wins) or with `/higgsfield model image|video <id>`, or you set it to `auto` and the plugin picks per request — by need, then price, refusing rather than downgrading — and says why. See [precedence](#switching-models-in-chat) and [`auto`](#auto-the-model-that-picks-itself).
+- **Desktop app:** the same package carries a pane (readiness, models, estimate-then-generate, media inline) that ships disabled by default. See [Desktop app](#desktop-app).
 - **Disclosure:** network, subprocess, file and credential behaviour is listed under [Disclosure](#disclosure).
 
 ## What it makes
@@ -476,6 +477,31 @@ exactly the behaviour they had before; `auto` is opt-in and changes no default.
 One honest limit: on the API route the catalog advertises no sound support for video models (the
 API takes `generate_audio`, not an `audio` flag), so `video_model: auto` with audio refuses there
 instead of pretending it can.
+
+## Desktop app
+
+The same package carries a desktop half, so the Hermes desktop app can install it in one go and
+drive it without a terminal. It ships **disabled by default** — the agent-side plugin works on its
+own, and the pane only appears once you enable it in the app's Plugins settings.
+
+What the pane does:
+
+- **Shows readiness first.** Route, whether a key is stored, whether the CLI is ready, and which
+  model each kind resolves to, `auto` included.
+- **Prices before it spends.** *Estimate* calls the same free pricing path the agent uses
+  (`POST /estimate/<model>` on the API route, `higgsfield generate cost` on the CLI route) and
+  shows the number. *Generate* stays disabled until an estimate is on screen.
+- **Refuses to run on a stale promise.** The estimate is tied to the exact request and is
+  single-use: change the prompt, model, aspect or duration and it must be priced again. A cap
+  lowered after the estimate still refuses at generate time, because the caps are enforced in
+  Python at the moment of the call, not in the pane.
+- **Never sees the key.** The backend reads it through the plugin's own secret scope; it is not
+  returned to the renderer, not logged, and not present in the JavaScript.
+
+The pane's backend (`dashboard/plugin_api.py`) is served by the plugin host under the plugin's own
+namespace and reuses the same modules as the agent side — one implementation of the HTTP client,
+one of the caps, one of the model catalog. It contacts nothing new: the same
+`api.higgsfield.ai` requests, or the same local CLI, that a chat-triggered generation makes.
 
 ## Configuration
 

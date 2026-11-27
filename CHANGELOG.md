@@ -8,6 +8,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
+- **Desktop half.** The same package now ships `desktop/plugin.js` and a `dashboard/plugin_api.py` backend, so the Hermes desktop app can install the plugin and drive it from a pane: readiness, both model settings (`auto` included), an estimate shown before anything runs, and the resulting image or video inline. Generate is refused unless an estimate was computed for the exact same request (hashed, single-use, expiring), and the caps are enforced at generate time in Python — including a cap lowered after the estimate. The pane ships disabled by default and the API key never reaches the renderer.
 - **`auto`, a model that picks itself.** `image_model: auto` / `video_model: auto` (and
   `hermes higgsfield model image|video auto`, and an `auto` entry first in the setup wizard's
   picker, beside the explicit ids) route each request: filter the active route's catalog by what
