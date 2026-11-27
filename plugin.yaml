@@ -1,0 +1,61 @@
+name: higgsfield
+version: 1.0.0
+description: "Higgsfield image and video generation for Hermes (image_gen.provider / video_gen.provider: higgsfield). Two routes: the Higgsfield Cloud API on prepaid USD, or the official higgsfield CLI on plan credits."
+author: Sarp Turker
+kind: backend
+manifest_version: 2
+license: MIT
+homepage: https://github.com/sarptrk/hermes-higgsfield
+requires_hermes: ">=0.23.4"
+config_schema:
+  auth_mode:
+    type: str
+    choices: [auto, api, cli]
+    default: auto
+    label: "Auth mode"
+    description: "auto follows the credentials it finds: API key first, else the higgsfield CLI. Force api or cli to pin one route."
+  api_key:
+    type: secret
+    env: HIGGSFIELD_API_KEY
+    label: "Higgsfield API key"
+    description: "Cloud API credential in the form key_id:key_secret, from console.higgsfield.ai. Only needed for API mode."
+  image_model:
+    type: str
+    default: ""
+    label: "Image model"
+    description: "Model id from the active route's catalog. Empty = the route default. `hermes higgsfield models image` lists the ids."
+  video_model:
+    type: str
+    default: ""
+    label: "Video model"
+    description: "Model id from the active route's catalog. Empty = the route default. `hermes higgsfield models video` lists the ids."
+  max_cost_usd:
+    type: float
+    default: 0.0
+    label: "Max cost per generation (USD)"
+    description: "Refuse a generation whose estimate is above this. 0 disables the check. API mode estimates in USD; CLI mode compares the same way when a dollar/credit ratio is available."
+  image_timeout_s:
+    type: float
+    default: 300.0
+    label: "Image deadline (seconds)"
+    description: "How long to poll a submitted image before giving up."
+  video_timeout_s:
+    type: float
+    default: 900.0
+    label: "Video deadline (seconds)"
+    description: "How long to poll a submitted video before giving up."
+  cli_timeout_s:
+    type: float
+    default: 1200.0
+    label: "CLI deadline (seconds)"
+    description: "Hard limit for one `higgsfield generate create ... --wait` subprocess."
+  cli_path:
+    type: str
+    default: ""
+    label: "higgsfield binary"
+    description: "Path to the CLI. Empty = look it up on PATH."
+  model_params:
+    type: dict
+    default: {}
+    label: "Per-model parameters"
+    description: "Extra flags per model id, e.g. {\"kling3_0\": {\"mode\": \"pro\"}}. Only flags the model documents are passed through."
