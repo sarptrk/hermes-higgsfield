@@ -39,6 +39,9 @@ _AUTH_MARKERS = (
 _WORKSPACE_MARKERS = ("no workspace selected", "workspace not selected")
 _QUEUE_MARKERS = ("queue is full", "account_queue_full", "too many concurrent")
 _BALANCE_MARKERS = ("insufficient", "balance", "out of credits", "payment required")
+#: A free-trial account: `generate cost` works, `generate create` is refused
+#: before any charge (CLI 1.2.2, seen live 2026-11-27).
+_TRIAL_MARKERS = ("only_mcp_usage_on_trial",)
 _TIMEOUT_MARKERS = ("timed out", "timeout", "deadline exceeded")
 
 #: The only environment a child process needs; everything else (including every
@@ -449,7 +452,7 @@ def _guard_local_source(value: str) -> None:
 
 
 def _failure_from_output(code: int, stdout: str, stderr: str) -> HiggsfieldError:
-    """Map a non-zero exit to ``auth_required`` / queue / balance / generic."""
+    """Map a non-zero exit to ``auth_required`` / trial / queue / balance / generic."""
     text = f"{stdout}\n{stderr}".strip()
     detail = _clean_detail(text)
     if _looks_workspace_missing(text):
@@ -465,6 +468,14 @@ def _failure_from_output(code: int, stdout: str, stderr: str) -> HiggsfieldError
             hint="Run `higgsfield auth login` in a terminal, then retry.",
         )
     lowered = text.lower()
+    if any(marker in lowered for marker in _TRIAL_MARKERS):
+        return HiggsfieldError(
+            "Higgsfield free-trial accounts cannot generate from the CLI (the trial "
+            "only covers Higgsfield's own MCP server). Nothing was charged.",
+            "plan_required",
+            hint="CLI generation needs a paid Higgsfield plan; or switch to the API "
+            "route (`auth_mode: api` with a HIGGSFIELD_API_KEY, billed in USD).",
+        )
     if any(marker in lowered for marker in _QUEUE_MARKERS):
         return HiggsfieldError(
             detail or "Higgsfield's queue is full; nothing was charged.",
