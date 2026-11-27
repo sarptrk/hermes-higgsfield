@@ -9,10 +9,12 @@ authors = [{ name = "Sarp Turker" }]
 # Same range as Hermes Agent itself; the code targets 3.11 (ruff target-version below).
 requires-python = ">=3.11,<3.15"
 # What the plugin imports directly (catalog rule 10). Both are also Hermes core
-# pins; the ranges include those pins, so Hermes' exact versions stay put.
+# pins; the ranges include those pins, so Hermes' exact versions stay put. The
+# pre-1.0 httpx window is the two-minor window CONTRIBUTING.md requires
+# (<0.(current_minor + 2) at 0.28), not the rejected <1 ceiling.
 dependencies = [
     "requests>=2.28,<3",
-    "httpx>=0.23,<1",
+    "httpx>=0.28,<0.30",
 ]
 
 [project.urls]
