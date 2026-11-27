@@ -45,6 +45,10 @@ class ModelSpec:
     durations: tuple[int, ...] = ()
     min_duration: int = 0
     max_duration: int = 0
+    #: API video only: the endpoint's documented default duration. It is sent when
+    #: the caller gives none (LTX 2.5 marks ``duration`` required), and it lets the
+    #: per-second price check fall back to the documented default.
+    default_duration: int = 0
     supports_audio: bool = False
     supports_negative_prompt: bool = False
     supports_seed: bool = False
@@ -124,9 +128,14 @@ class ModelSpec:
         return self.aspect_ratios[0]
 
     def clamp_duration(self, value: int | None) -> int | None:
-        """Snap a requested duration to the model's enum or its documented bounds."""
+        """Snap a requested duration to the model's enum or its documented bounds.
+
+        ``None`` means "the caller did not choose": it stays ``None`` unless the
+        endpoint documents a default that must be sent (``default_duration``,
+        LTX 2.5's required ``duration``), in which case that default is used.
+        """
         if value is None:
-            return None
+            return self.default_duration or None
         try:
             seconds = int(value)
         except (TypeError, ValueError):
@@ -306,6 +315,17 @@ _GROK_IMAGE_ASPECTS = (
 _QWEN_IMAGE_ASPECTS = (
     "1:1", "2:3", "3:2", "3:4", "4:3", "7:9", "9:7", "9:16", "16:9", "21:9",
 )
+#: Recraft V4.1: both tiers list the same fourteen ratios, in this order.
+_RECRAFT_ASPECTS = (
+    "1:1", "2:1", "1:2", "3:2", "2:3", "4:3", "3:4", "5:4", "4:5",
+    "6:10", "14:10", "10:14", "16:9", "9:16",
+)
+#: Ideogram 4.0's full enum, including the tall poster ratios.
+_IDEOGRAM_ASPECTS = (
+    "1:1", "1:2", "2:1", "2:3", "3:2", "4:5", "5:4", "9:16", "16:9", "5:8",
+    "8:5", "3:4", "4:3", "9:22", "22:9", "9:23", "23:9", "3:8", "8:3",
+    "5:12", "12:5", "1:3", "3:1",
+)
 
 API_IMAGE_MODELS: dict[str, ModelSpec] = {
     "higgsfield-ai/soul/v2/standard": ModelSpec(
@@ -337,10 +357,67 @@ API_IMAGE_MODELS: dict[str, ModelSpec] = {
         strengths="Instruction-based editing of 1-3 source images (source required).",
         verify_live=True,  # docs: model availability depends on the account
     ),
+    "alibaba/qwen-image-3/text-to-image": ModelSpec(
+        id="alibaba/qwen-image-3/text-to-image", display="Qwen Image 3 (t2i)",
+        kind=IMAGE, aspect_ratios=_QWEN_IMAGE_ASPECTS, modalities=("text",),
+        resolutions=("1k", "2k"), default_resolution="1k",
+        supports_negative_prompt=True, supports_seed=True,
+        speed="~10-30s",
+        strengths="Alibaba's Qwen text-to-image; prompt enhancement on by default.",
+    ),
+    "recraft/v4.1/text-to-image": ModelSpec(
+        id="recraft/v4.1/text-to-image", display="Recraft V4.1 (t2i)", kind=IMAGE,
+        aspect_ratios=_RECRAFT_ASPECTS, modalities=("text",),
+        resolutions=("1k",), default_resolution="1k",
+        speed="~10-30s",
+        strengths="Vector-minded design and brand illustration; 1k only.",
+    ),
+    "recraft/v4.1/pro/text-to-image": ModelSpec(
+        id="recraft/v4.1/pro/text-to-image", display="Recraft V4.1 Pro (t2i)",
+        kind=IMAGE, aspect_ratios=_RECRAFT_ASPECTS, modalities=("text",),
+        resolutions=("2k",), default_resolution="2k",
+        speed="~20-40s",
+        strengths="Recraft's higher-detail tier; 2k only.",
+    ),
+    "ideogram/v4.0": ModelSpec(
+        id="ideogram/v4.0", display="Ideogram 4.0", kind=IMAGE,
+        aspect_ratios=_IDEOGRAM_ASPECTS, modalities=("text",),
+        speed="~10-30s",
+        strengths="Typography-heavy posters and logos; text-to-image only here.",
+    ),
+    "z-image/turbo": ModelSpec(
+        id="z-image/turbo", display="Z-Image Turbo", kind=IMAGE,
+        aspect_ratios=_QWEN_IMAGE_ASPECTS, modalities=("text",),
+        resolutions=("1k", "2k"), default_resolution="1k",
+        supports_seed=True, speed="~5-20s",
+        strengths="Cheapest fast image tier.",
+    ),
+    "higgsfield-ai/soul/cinema": ModelSpec(
+        id="higgsfield-ai/soul/cinema", display="SOUL Cinema", kind=IMAGE,
+        aspect_ratios=_SOUL_ASPECTS, modalities=("text",),
+        resolutions=("720p", "1080p"), default_resolution="720p",
+        supports_seed=True, speed="~20-40s",
+        strengths="Higgsfield's fixed cinematic style; batch_size 1 or 4.",
+        verify_live=True,  # docs: may be absent from model discovery
+    ),
 }
 
 # Kling 2.5 Turbo and Hailuo 2.3 Standard: the pages state "does not expose a sound
 # or aspect_ratio field"; Hailuo also has a fixed 768P output (no resolution field).
+#
+# The entries below follow the same rule: a field is set only where that endpoint's
+# page documents it, so most image-to-video paths carry no aspect ratio (framing
+# comes from the source image). ``default_duration`` records the page's documented
+# default: it is always sent for LTX 2.5, whose schema marks ``duration`` required,
+# and it is the fallback the per-second price check uses when a payload has none.
+_SEEDANCE_ASPECTS = ("16:9", "4:3", "1:1", "3:4", "9:16", "21:9")
+_KLING_ASPECTS = ("16:9", "9:16", "1:1")
+_MINIMAX_H3_ASPECTS = ("auto", "adaptive", "21:9", "16:9", "4:3", "1:1", "3:4", "9:16")
+_PIXVERSE_ASPECTS = ("16:9", "4:3", "1:1", "3:4", "9:16")
+_WAN30_ASPECTS = ("16:9", "4:3", "1:1", "3:4", "9:16", "adaptive")
+_WAN27_ASPECTS = ("16:9", "9:16", "1:1", "4:3", "3:4")
+_WAN27_RESOLUTIONS = ("720p", "1080p")
+
 API_VIDEO_MODELS: dict[str, ModelSpec] = {
     "kling-video/v2.5-turbo/pro/text-to-video": ModelSpec(
         id="kling-video/v2.5-turbo/pro/text-to-video", display="Kling 2.5 Turbo Pro (t2v)",
@@ -372,6 +449,171 @@ API_VIDEO_MODELS: dict[str, ModelSpec] = {
         kind=VIDEO, modalities=("image",), max_reference_images=1, durations=(6, 10),
         params={"prompt_optimizer": True}, speed="~1-3 min",
         strengths="Animate a still with Hailuo (source required).",
+    ),
+    # -- Kling 3.0 (Standard / Pro / Turbo) --------------------------------
+    "kling-video/v3.0/std/text-to-video": ModelSpec(
+        id="kling-video/v3.0/std/text-to-video", display="Kling 3.0 Standard (t2v)",
+        kind=VIDEO, aspect_ratios=_KLING_ASPECTS, modalities=("text",),
+        min_duration=3, max_duration=15, default_duration=5,
+        params={"cfg_scale": 0.5, "sound": "on"}, speed="~2-5 min",
+        strengths="Kling 3.0 Standard with native sound; text-to-video.",
+    ),
+    "kling-video/v3.0/std/image-to-video": ModelSpec(
+        id="kling-video/v3.0/std/image-to-video", display="Kling 3.0 Standard (i2v)",
+        kind=VIDEO, modalities=("image",), max_reference_images=1,
+        min_duration=3, max_duration=15, default_duration=5,
+        params={"cfg_scale": 0.5, "sound": "on"}, speed="~2-5 min",
+        strengths="Animate a still with Kling 3.0 Standard (source required).",
+    ),
+    "kling-video/v3.0/pro/text-to-video": ModelSpec(
+        id="kling-video/v3.0/pro/text-to-video", display="Kling 3.0 Pro (t2v)",
+        kind=VIDEO, aspect_ratios=_KLING_ASPECTS, modalities=("text",),
+        min_duration=3, max_duration=15, default_duration=5,
+        params={"cfg_scale": 0.5, "sound": "on"}, speed="~2-6 min",
+        strengths="Kling's best 3.0 tier with native sound; text-to-video.",
+    ),
+    "kling-video/v3.0/pro/image-to-video": ModelSpec(
+        id="kling-video/v3.0/pro/image-to-video", display="Kling 3.0 Pro (i2v)",
+        kind=VIDEO, modalities=("image",), max_reference_images=1,
+        min_duration=3, max_duration=15, default_duration=5,
+        params={"cfg_scale": 0.5, "sound": "on"}, speed="~2-6 min",
+        strengths="Animate a still with Kling 3.0 Pro (source required).",
+    ),
+    "kling-video/v3.0-turbo/text-to-video": ModelSpec(
+        id="kling-video/v3.0-turbo/text-to-video", display="Kling 3.0 Turbo (t2v)",
+        kind=VIDEO, aspect_ratios=_KLING_ASPECTS, modalities=("text",),
+        resolutions=("720p", "1080p"), default_resolution="720p",
+        min_duration=3, max_duration=15, default_duration=5,
+        speed="~1-3 min", strengths="Faster, cheaper Kling 3.0; no sound field.",
+    ),
+    "kling-video/v3.0-turbo/image-to-video": ModelSpec(
+        id="kling-video/v3.0-turbo/image-to-video", display="Kling 3.0 Turbo (i2v)",
+        kind=VIDEO, modalities=("image",), max_reference_images=1,
+        resolutions=("720p", "1080p"), default_resolution="720p",
+        min_duration=3, max_duration=15, default_duration=5,
+        speed="~1-3 min", strengths="Fast Kling animation of a still (source required).",
+    ),
+    # -- Seedance 2.5 / 2.0 ------------------------------------------------
+    "bytedance/seedance-2.5/text-to-video": ModelSpec(
+        id="bytedance/seedance-2.5/text-to-video", display="Seedance 2.5 (t2v)",
+        kind=VIDEO, aspect_ratios=_SEEDANCE_ASPECTS, modalities=("text",),
+        resolutions=("480p", "720p", "1080p"), default_resolution="720p",
+        min_duration=4, max_duration=30, default_duration=5,
+        params={"bitrate_mode": "high", "generate_audio": True},
+        speed="~2-6 min", strengths="SOTA general video with native audio.",
+    ),
+    "bytedance/seedance-2.5/image-to-video": ModelSpec(
+        id="bytedance/seedance-2.5/image-to-video", display="Seedance 2.5 (i2v)",
+        kind=VIDEO, modalities=("image",), max_reference_images=1,
+        resolutions=("480p", "720p", "1080p"), default_resolution="720p",
+        min_duration=4, max_duration=30, default_duration=5,
+        params={"bitrate_mode": "high", "generate_audio": True},
+        speed="~2-6 min", strengths="Animate a still with Seedance 2.5 (source required).",
+    ),
+    "bytedance/seedance-2.0/text-to-video": ModelSpec(
+        id="bytedance/seedance-2.0/text-to-video", display="Seedance 2.0 (t2v)",
+        kind=VIDEO, aspect_ratios=_SEEDANCE_ASPECTS, modalities=("text",),
+        resolutions=("480p", "720p", "1080p", "4k"), default_resolution="720p",
+        min_duration=4, max_duration=15, default_duration=5,
+        params={"generate_audio": True}, speed="~1-4 min",
+        strengths="Multi-reference successor with sound; text-to-video.",
+    ),
+    "bytedance/seedance-2.0/image-to-video": ModelSpec(
+        id="bytedance/seedance-2.0/image-to-video", display="Seedance 2.0 (i2v)",
+        kind=VIDEO, modalities=("image",), max_reference_images=1,
+        resolutions=("480p", "720p", "1080p", "4k"), default_resolution="720p",
+        min_duration=4, max_duration=15, default_duration=5,
+        params={"generate_audio": True}, speed="~1-4 min",
+        strengths="Animate a still with Seedance 2.0 (source required).",
+    ),
+    # -- MiniMax H3 --------------------------------------------------------
+    "minimax/h3/text-to-video": ModelSpec(
+        id="minimax/h3/text-to-video", display="MiniMax H3 (t2v)", kind=VIDEO,
+        aspect_ratios=_MINIMAX_H3_ASPECTS, modalities=("text",),
+        resolutions=("2K",), default_resolution="2K",
+        min_duration=5, max_duration=15, default_duration=5,
+        speed="~2-5 min", strengths="MiniMax's H3; fixed 2K output, text-to-video.",
+    ),
+    "minimax/h3/image-to-video": ModelSpec(
+        id="minimax/h3/image-to-video", display="MiniMax H3 (i2v)", kind=VIDEO,
+        modalities=("image",), max_reference_images=1,
+        resolutions=("2K",), default_resolution="2K",
+        min_duration=5, max_duration=15, default_duration=5,
+        speed="~2-5 min",
+        # No aspect_ratio here: the page says output follows the input keyframe
+        # even when one is supplied, so offering the control would mislead.
+        strengths="Animate a still with H3; 2K, framing from the image.",
+    ),
+    # -- PixVerse V6 -------------------------------------------------------
+    "pixverse/v6/text-to-video": ModelSpec(
+        id="pixverse/v6/text-to-video", display="PixVerse V6 (t2v)", kind=VIDEO,
+        aspect_ratios=_PIXVERSE_ASPECTS, modalities=("text",),
+        resolutions=("360p", "540p", "720p", "1080p"), default_resolution="720p",
+        min_duration=1, max_duration=15, default_duration=5,
+        supports_negative_prompt=True, supports_seed=True,
+        params={"generate_audio": True}, speed="~1-3 min",
+        strengths="PixVerse V6; negative prompt and seed, text-to-video.",
+    ),
+    "pixverse/v6/image-to-video": ModelSpec(
+        id="pixverse/v6/image-to-video", display="PixVerse V6 (i2v)", kind=VIDEO,
+        modalities=("image",), max_reference_images=1,
+        resolutions=("360p", "540p", "720p", "1080p"), default_resolution="720p",
+        min_duration=1, max_duration=15, default_duration=5,
+        supports_negative_prompt=True, supports_seed=True,
+        params={"generate_audio": True}, speed="~1-3 min",
+        strengths="Animate a still with PixVerse V6 (source required).",
+    ),
+    # -- LTX-2.5 Fast ------------------------------------------------------
+    "lightricks/ltx-2.5/text-to-video/fast": ModelSpec(
+        id="lightricks/ltx-2.5/text-to-video/fast", display="LTX-2.5 Fast (t2v)",
+        kind=VIDEO, aspect_ratios=("16:9", "9:16"), modalities=("text",),
+        resolutions=("720p", "1080p", "2k", "4k"), default_resolution="720p",
+        durations=(6, 8, 10), default_duration=6,
+        params={"generate_audio": True}, speed="~1-3 min",
+        strengths="Fast LTX-2.5; duration is required, so 6 s is sent by default.",
+    ),
+    "lightricks/ltx-2.5/image-to-video/fast": ModelSpec(
+        id="lightricks/ltx-2.5/image-to-video/fast", display="LTX-2.5 Fast (i2v)",
+        kind=VIDEO, aspect_ratios=("16:9", "9:16"), modalities=("image",),
+        max_reference_images=1,
+        resolutions=("720p", "1080p", "2k", "4k"), default_resolution="720p",
+        durations=(6, 8, 10), default_duration=6,
+        params={"generate_audio": True}, speed="~1-3 min",
+        strengths="Animate a still with LTX-2.5 Fast; 6 s is sent by default.",
+    ),
+    # -- Wan 3.0 -----------------------------------------------------------
+    "alibaba/wan-3.0/text-to-video": ModelSpec(
+        id="alibaba/wan-3.0/text-to-video", display="Wan 3.0 (t2v)", kind=VIDEO,
+        aspect_ratios=_WAN30_ASPECTS, modalities=("text",),
+        resolutions=("480p", "720p", "1080p"), default_resolution="1080p",
+        min_duration=2, max_duration=30, default_duration=5,
+        supports_seed=True, params={"generate_audio": True}, speed="~2-5 min",
+        strengths="Alibaba's Wan 3.0 with native audio; text-to-video.",
+    ),
+    "alibaba/wan-3.0/image-to-video": ModelSpec(
+        id="alibaba/wan-3.0/image-to-video", display="Wan 3.0 (i2v)", kind=VIDEO,
+        aspect_ratios=_WAN30_ASPECTS, modalities=("image",), max_reference_images=1,
+        resolutions=("480p", "720p", "1080p"), default_resolution="1080p",
+        min_duration=2, max_duration=30, default_duration=5,
+        supports_seed=True, params={"generate_audio": True}, speed="~2-5 min",
+        strengths="Animate a still with Wan 3.0 (source required).",
+    ),
+    # -- Wan 2.7 -----------------------------------------------------------
+    "wan/v2.7/text-to-video": ModelSpec(
+        id="wan/v2.7/text-to-video", display="Wan 2.7 (t2v)", kind=VIDEO,
+        aspect_ratios=_WAN27_ASPECTS, modalities=("text",),
+        resolutions=_WAN27_RESOLUTIONS, default_resolution="720p",
+        min_duration=2, max_duration=15, default_duration=5,
+        supports_negative_prompt=True, supports_seed=True,
+        speed="~1-3 min", strengths="Wan 2.7; negative prompt and seed, text-to-video.",
+    ),
+    "wan/v2.7/image-to-video": ModelSpec(
+        id="wan/v2.7/image-to-video", display="Wan 2.7 (i2v)", kind=VIDEO,
+        modalities=("image",), max_reference_images=1,
+        resolutions=_WAN27_RESOLUTIONS, default_resolution="720p",
+        min_duration=2, max_duration=15, default_duration=5,
+        supports_negative_prompt=True, supports_seed=True,
+        speed="~1-3 min", strengths="Animate a still with Wan 2.7 (source required).",
     ),
 }
 
