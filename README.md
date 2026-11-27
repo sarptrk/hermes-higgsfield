@@ -90,7 +90,7 @@ That clones the default branch into `~/.hermes/plugins/hermes-higgsfield/` and a
 The name to enable is `higgsfield` (the manifest name), and the loader accepts the directory name too. To install a frozen commit instead of the branch tip, pin it — `--ref` takes a full 40-character SHA and refuses branches, tags and short SHAs. The pin below is the release commit the catalog entry points at; this line is the last thing that changes, so `main` can be one README commit ahead of it:
 
 ```sh
-hermes plugins install sarptrk/hermes-higgsfield --ref b22434c6a7b4b0d0a2e123713b397a138d63c1d1 --enable
+hermes plugins install sarptrk/hermes-higgsfield --ref 73c289984907647683130f50e388f1916f933fc6 --enable
 ```
 
 Once the plugin is listed in the Hermes catalog, `hermes plugins install higgsfield` does the same thing against the catalog's own pin, and `hermes plugins update higgsfield` re-reads it. Then select the backends and restart Hermes:
