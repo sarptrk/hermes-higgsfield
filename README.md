@@ -285,12 +285,13 @@ A refresh that fails — no binary, not logged in, `No workspace selected.`, a t
 
 **What a discovered model's spec is built from, and from nothing else.** The schema is the whole source, so the plugin advertises only what it can prove:
 
-- aspect ratios: the `aspect_ratio` enum;
+- aspect ratios: the `aspect_ratio` enum, minus `auto` (the service refuses it without a reference image, so it is never offered);
 - resolution: the `resolution` enum, unless every value is digits — a numeric-looking flag value is parsed as a number by the CLI, so those are neither advertised nor sent;
 - duration: an integer `duration` enum only. Without one the server's bounds are unknown, so no duration control is offered and no `--duration` is sent; the model's own default duration applies;
 - audio: a `generate_audio` / `sound` boolean is sent as `false`, and a `sound` enum of `on` / `off` as `off`, the same way the curated Veo 3.1 Lite is handled;
 - source images: `start_image` means one image, sent as `--start-image`; `image_references` means references, sent as `--image-references`, up to the cap the schema's own rule names, or 1 when the schema is silent about it;
-- nothing else: no seed, negative prompt, mode or other parameter is sent unless the schema names it and you asked for it, and no schema default is sent on your behalf (audio `false` excepted). A field the schema does not name is never sent.
+- source images and the mode: when the schema names a reference-capable `mode` (`omni_reference`, else `image-to-video`), it is sent only with the source images, because the text-only default refuses reference media;
+- nothing else: no seed, negative prompt or other parameter is sent unless the schema names it and you asked for it, and no schema default is sent on your behalf (audio `false` excepted). A field the schema does not name is never sent.
 
 The consequence is the conservatism above and one caveat: the schema's CEL rules are not evaluated. Seven listed ids are excluded because a rule demands a video or audio input the plugin never sends, so they could only ever fail: `ad_multiplier_v2`, `hf_mult_motion_control`, `hf_mult_motion_control_flash`, `hf_mult_replace_object`, `hf_mult_replace_object_flash`, `sam_3_video` and `intone`. Another 27 image and video ids are not offered because they have no string `prompt` (17, upscales and paint/outpaint tools) or a required parameter the plugin cannot fill (10, edits that need a source). Of the 125 listed, 28 are neither image nor video (3D, audio, data) and never offered; 13 of the curated 14 are listed. That leaves the 49 below.
 
