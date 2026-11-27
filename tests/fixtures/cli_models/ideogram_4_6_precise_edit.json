@@ -1,0 +1,60 @@
+{
+  "display_name": "Ideogram 4.6 Precise Edit",
+  "job_type": "ideogram_4_6_precise_edit",
+  "params": [
+    {
+      "name": "batch_size",
+      "type": "integer",
+      "default": 1,
+      "required": false
+    },
+    {
+      "name": "context_window",
+      "type": "string",
+      "default": "auto",
+      "required": false
+    },
+    {
+      "name": "image_references",
+      "type": "array",
+      "default": null,
+      "required": true
+    },
+    {
+      "name": "mask",
+      "type": "object|null",
+      "default": null,
+      "required": false
+    },
+    {
+      "name": "prompt",
+      "type": "string",
+      "default": null,
+      "required": true
+    },
+    {
+      "name": "quality",
+      "type": "string",
+      "default": "medium",
+      "required": false,
+      "enum": [
+        "low",
+        "medium",
+        "high"
+      ]
+    },
+    {
+      "name": "seed",
+      "type": "integer|null",
+      "default": null,
+      "required": false
+    }
+  ],
+  "rules": [
+    {
+      "cel": "params.mask == null || (size(params.image_references) >= 1 && size(params.image_references) <= 4)",
+      "message": "A mask requires one to four source images."
+    }
+  ],
+  "type": "image"
+}

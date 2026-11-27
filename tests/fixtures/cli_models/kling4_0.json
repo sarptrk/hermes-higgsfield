@@ -1,0 +1,133 @@
+{
+  "display_name": "Kling 4.0",
+  "job_type": "kling4_0",
+  "params": [
+    {
+      "name": "aspect_ratio",
+      "type": "string",
+      "default": "16:9",
+      "required": false,
+      "enum": [
+        "21:9",
+        "16:9",
+        "9:16",
+        "1:1",
+        "auto"
+      ]
+    },
+    {
+      "name": "duration",
+      "type": "integer",
+      "default": 10,
+      "required": false
+    },
+    {
+      "name": "dynamic_range",
+      "type": "string",
+      "default": "sdr",
+      "required": false,
+      "enum": [
+        "sdr",
+        "hdr"
+      ]
+    },
+    {
+      "name": "end_image",
+      "type": "object|null",
+      "default": null,
+      "required": false
+    },
+    {
+      "name": "image_references",
+      "type": "array",
+      "default": null,
+      "required": false
+    },
+    {
+      "name": "kling_element_ids",
+      "type": "array",
+      "default": null,
+      "required": false
+    },
+    {
+      "name": "mode",
+      "type": "string",
+      "default": "text-to-video",
+      "required": false,
+      "enum": [
+        "text-to-video",
+        "image-to-video",
+        "reference-to-video",
+        "video-edit"
+      ]
+    },
+    {
+      "name": "prompt",
+      "type": "string",
+      "default": "",
+      "required": false
+    },
+    {
+      "name": "resolution",
+      "type": "string",
+      "default": "1080p",
+      "required": false,
+      "enum": [
+        "720p",
+        "1080p",
+        "4k"
+      ]
+    },
+    {
+      "name": "start_image",
+      "type": "object|null",
+      "default": null,
+      "required": false
+    },
+    {
+      "name": "video_references",
+      "type": "array",
+      "default": null,
+      "required": false
+    }
+  ],
+  "rules": [
+    {
+      "cel": "params.dynamic_range != \"hdr\" || params.resolution != \"720p\"",
+      "message": "HDR output requires 1080p or 4K resolution."
+    },
+    {
+      "cel": "(size(params.image_references) + (params.start_image == null ? 0 : 1) + (params.end_image == null ? 0 : 1)) <= 10",
+      "message": "At most 10 images are allowed, including the first and last frames."
+    },
+    {
+      "cel": "((size(params.image_references) + (params.start_image == null ? 0 : 1) + (params.end_image == null ? 0 : 1)) + size(params.video_references) + size(params.kling_element_ids)) <= 15",
+      "message": "At most 15 images, videos, and elements are allowed in total."
+    },
+    {
+      "cel": "params.mode == \"image-to-video\" || params.prompt.matches(\"\\\\S\")",
+      "message": "Prompt is required outside image-to-video."
+    },
+    {
+      "cel": "params.mode != \"text-to-video\" || ((size(params.image_references) + (params.start_image == null ? 0 : 1) + (params.end_image == null ? 0 : 1)) + size(params.video_references) + size(params.kling_element_ids)) == 0",
+      "message": "Text-to-video does not accept reference inputs."
+    },
+    {
+      "cel": "params.mode != \"text-to-video\" || params.aspect_ratio != \"auto\"",
+      "message": "Text-to-video requires a fixed aspect ratio."
+    },
+    {
+      "cel": "params.mode != \"image-to-video\" || ((size(params.image_references) + (params.start_image == null ? 0 : 1) + (params.end_image == null ? 0 : 1)) > 0 && size(params.video_references) == 0 && size(params.kling_element_ids) == 0)",
+      "message": "Image-to-video requires images only."
+    },
+    {
+      "cel": "params.mode != \"reference-to-video\" || ((size(params.image_references) + (params.start_image == null ? 0 : 1) + (params.end_image == null ? 0 : 1)) + size(params.video_references) + size(params.kling_element_ids)) > 0",
+      "message": "Reference-to-video requires at least one reference input."
+    },
+    {
+      "cel": "params.mode != \"video-edit\" || size(params.video_references) > 0",
+      "message": "Video editing requires a video."
+    }
+  ],
+  "type": "video"
+}

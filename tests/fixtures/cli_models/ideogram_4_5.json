@@ -1,0 +1,116 @@
+{
+  "display_name": "Ideogram 4.5",
+  "job_type": "ideogram_4_5",
+  "params": [
+    {
+      "name": "aspect_ratio",
+      "type": "string",
+      "default": "auto",
+      "required": false,
+      "enum": [
+        "auto",
+        "1:1",
+        "1:2",
+        "2:1",
+        "2:3",
+        "3:2",
+        "4:5",
+        "5:4",
+        "9:16",
+        "16:9",
+        "5:8",
+        "8:5",
+        "3:4",
+        "4:3",
+        "9:22",
+        "22:9",
+        "9:23",
+        "23:9",
+        "3:8",
+        "8:3",
+        "5:12",
+        "12:5",
+        "1:3",
+        "3:1"
+      ]
+    },
+    {
+      "name": "batch_size",
+      "type": "integer",
+      "default": 1,
+      "required": false
+    },
+    {
+      "name": "image_references",
+      "type": "array",
+      "default": null,
+      "required": false
+    },
+    {
+      "name": "magic_prompt",
+      "type": "string",
+      "default": "auto",
+      "required": false,
+      "enum": [
+        "auto",
+        "on",
+        "off"
+      ]
+    },
+    {
+      "name": "mask",
+      "type": "object|null",
+      "default": null,
+      "required": false
+    },
+    {
+      "name": "prompt",
+      "type": "string",
+      "default": null,
+      "required": true
+    },
+    {
+      "name": "quality",
+      "type": "string",
+      "default": "high",
+      "required": false,
+      "enum": [
+        "very_low",
+        "low",
+        "medium",
+        "high"
+      ]
+    },
+    {
+      "name": "resolution",
+      "type": "string",
+      "default": "2k",
+      "required": false,
+      "enum": [
+        "1k",
+        "2k"
+      ]
+    },
+    {
+      "name": "seed",
+      "type": "integer|null",
+      "default": null,
+      "required": false
+    }
+  ],
+  "rules": [
+    {
+      "cel": "params.quality != \"very_low\" || size(params.image_references) > 0",
+      "message": "Very low quality requires a source image."
+    },
+    {
+      "cel": "params.mask == null || (size(params.image_references) >= 1 && size(params.image_references) <= 4)",
+      "message": "A mask requires one to four source images."
+    },
+    {
+      "cel": "params.mask != null || params.resolution != \"1k\" || params.aspect_ratio in [\"auto\", \"1:1\", \"1:2\", \"2:1\", \"2:3\", \"3:2\", \"4:5\", \"5:4\", \"9:16\", \"16:9\", \"5:8\", \"8:5\", \"3:4\", \"4:3\"]",
+      "message": "This aspect ratio requires 2K resolution without a mask."
+    }
+  ],
+  "type": "image"
+}

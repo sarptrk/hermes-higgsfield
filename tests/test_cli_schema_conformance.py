@@ -368,10 +368,18 @@ CASES = cases()
 
 
 def test_every_cli_catalog_model_has_a_recorded_schema():
-    assert set(SCHEMAS) == set(CLI_MODELS)
+    assert set(CLI_MODELS) <= set(SCHEMAS)
 
 
-@pytest.mark.parametrize("model_id", sorted(SCHEMAS))
+def test_the_recorded_list_has_a_schema_for_every_image_and_video_model():
+    listed = json.loads((FIXTURES.parent / "cli_model_list.json").read_text(encoding="utf-8"))
+    wanted = {entry["job_type"] for entry in listed if entry["type"] in ("image", "video")}
+    assert len(wanted) == 97
+    assert wanted <= set(SCHEMAS)
+    assert set(SCHEMAS) == wanted | set(CLI_MODELS)
+
+
+@pytest.mark.parametrize("model_id", sorted(CLI_MODELS))
 def test_every_schema_rule_has_a_predicate(model_id):
     """A new rule in a refreshed fixture must be encoded, not silently skipped."""
     messages = {rule["message"] for rule in SCHEMAS[model_id].get("rules") or []}

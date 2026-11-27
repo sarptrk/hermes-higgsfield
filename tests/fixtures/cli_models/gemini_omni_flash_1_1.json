@@ -1,0 +1,103 @@
+{
+  "display_name": "Gemini Omni Flash 1.1",
+  "job_type": "gemini_omni_flash_1_1",
+  "params": [
+    {
+      "name": "aspect_ratio",
+      "type": "string",
+      "default": "16:9",
+      "required": false,
+      "enum": [
+        "16:9",
+        "9:16"
+      ]
+    },
+    {
+      "name": "duration",
+      "type": "integer",
+      "default": 8,
+      "required": false
+    },
+    {
+      "name": "end_image",
+      "type": "object|null",
+      "default": null,
+      "required": false
+    },
+    {
+      "name": "image_references",
+      "type": "array",
+      "default": null,
+      "required": false
+    },
+    {
+      "name": "mode",
+      "type": "string",
+      "default": null,
+      "required": true,
+      "enum": [
+        "text-to-video",
+        "image-to-video",
+        "reference-to-video",
+        "edit"
+      ]
+    },
+    {
+      "name": "prompt",
+      "type": "string",
+      "default": null,
+      "required": true
+    },
+    {
+      "name": "resolution",
+      "type": "string",
+      "default": "720p",
+      "required": false,
+      "enum": [
+        "360p",
+        "720p",
+        "1080p",
+        "4k"
+      ]
+    },
+    {
+      "name": "start_image",
+      "type": "object|null",
+      "default": null,
+      "required": false
+    },
+    {
+      "name": "video_references",
+      "type": "array",
+      "default": null,
+      "required": false
+    }
+  ],
+  "rules": [
+    {
+      "cel": "params.mode != \"text-to-video\" || (params.start_image == null ? 0 : 1) + (params.end_image == null ? 0 : 1) + size(params.image_references) + size(params.video_references) == 0",
+      "message": "mode 'text-to-video' does not accept media"
+    },
+    {
+      "cel": "params.mode != \"image-to-video\" || (!(params.start_image == null) && size(params.image_references) == 0 && size(params.video_references) == 0)",
+      "message": "mode 'image-to-video' requires start_image, accepts an optional end_image, and does not accept reference media"
+    },
+    {
+      "cel": "params.mode != \"reference-to-video\" || ((params.start_image == null ? 0 : 1) + (params.end_image == null ? 0 : 1) == 0 && size(params.image_references) + size(params.video_references) > 0)",
+      "message": "mode 'reference-to-video' requires at least one image_references or video_references item and does not accept start_image or end_image"
+    },
+    {
+      "cel": "params.mode != \"edit\" || ((params.start_image == null ? 0 : 1) + (params.end_image == null ? 0 : 1) == 0 && size(params.image_references) == 0 && size(params.video_references) == 1)",
+      "message": "mode 'edit' requires exactly one video reference and no images"
+    },
+    {
+      "cel": "size(params.video_references) == 0 || size(params.image_references) <= 5",
+      "message": "when a video reference is provided, at most 5 image references are allowed"
+    },
+    {
+      "cel": "(params.start_image == null ? 0 : 1) + (params.end_image == null ? 0 : 1) + size(params.image_references) + size(params.video_references) <= 8",
+      "message": "at most 8 media items are allowed in total"
+    }
+  ],
+  "type": "video"
+}
