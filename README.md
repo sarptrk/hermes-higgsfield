@@ -153,17 +153,20 @@ The plugin never runs `higgsfield auth login` itself. If the CLI is not logged i
 
 ### Login from a headless server
 
-`higgsfield auth login` is a browser OAuth flow that redirects to `http://localhost:<port>/callback`. On a machine with no browser it writes a local `sign-in.html` and waits for a callback that never arrives unless you carry it back. An SSH tunnel does that.
+`higgsfield auth login` is a browser OAuth flow that redirects to `http://localhost:8765/callback`. On a machine with no browser it writes a local `sign-in.html` (its meta-refresh holds the sign-in URL) and waits for a callback that never arrives unless you carry it back. An SSH tunnel does that.
 
 ```sh
-# on your laptop; the local port must match --port below
-ssh -L 8790:127.0.0.1:8790 user@server
+# on your laptop
+ssh -L 8765:localhost:8765 user@server
 
-# in that session, on the server
-higgsfield auth login --port 8790
+# in that session, on the server (no --port: see below)
+higgsfield auth login
 ```
 
-Open the printed URL in your **local** browser, approve on Higgsfield, and keep the SSH session open until the CLI reports success. Then confirm with `higgsfield account status`. Generation afterwards needs no browser and no open port.
+Open the URL from the printed `sign-in.html` in your **local** browser, approve on Higgsfield, and keep the SSH session open until the CLI reports success.
+
+- Use the default port. Higgsfield's OAuth client only accepts the redirect `http://localhost:8765/callback`; with `--port <other>` the sign-in page fails with "The 'redirect_uri' parameter does not match any of the OAuth 2.0 Client's pre-registered redirect urls". Port 8765 must be free on both machines, or the CLI falls back to another port and fails the same way.
+- Use `localhost` as the tunnel target, not `127.0.0.1`: the CLI listens on whatever `localhost` resolves to on the server, which is not always 127.0.0.1 (some Debian/Ubuntu images map it to 127.0.1.1). Then confirm with `higgsfield account status`. Generation afterwards needs no browser and no open port.
 
 ## Check readiness
 
