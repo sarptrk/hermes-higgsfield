@@ -32,7 +32,7 @@ README = (ROOT / "README.md").read_text(encoding="utf-8")
 def _tables() -> dict[str, tuple[int, list[list[str]]]]:
     """``{kind: (header_count, rows)}`` for the two discovered tables."""
     start = README.index("**Image, ")
-    end = README.index("### Models, API route")
+    end = README.index("<details><summary>All API route models")
     section = README[start:end]
     tables: dict[str, tuple[int, list[list[str]]]] = {}
     kind = ""
