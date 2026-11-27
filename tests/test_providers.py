@@ -876,3 +876,38 @@ def test_the_cli_route_never_applies_max_cost_usd(monkeypatch, getter):
     assert result["success"] is True, result
     assert len(recorder.calls) == 1
     assert recorder.calls[0][0][1:3] == ["generate", "create"]
+
+
+@pytest.mark.parametrize("field", ["cost", "price", "cost_usd", "credits"])
+def test_the_cli_route_never_reports_credits_as_cost_usd(monkeypatch, getter, field):
+    """CLI JSON prices in plan credits; extra must carry no ``cost_usd`` (review #2 SF6)."""
+    import json
+
+    from fakes import FakeCompleted
+
+    provider, recorder = _cli_provider(monkeypatch, getter)
+    recorder.result = FakeCompleted(
+        0,
+        json.dumps(
+            {"status": "completed", "id": "job-1", field: 4.48,
+             "images": [{"url": "https://cdn/o.png"}]}
+        ),
+    )
+    result = provider.generate("x")
+    assert result["success"] is True, result
+    assert result["route"] == "cli"
+    assert result["job_id"] == "job-1"
+    assert "cost_usd" not in result
+
+
+def test_the_api_route_still_reports_cost_usd(monkeypatch, getter):
+    patch_api(
+        monkeypatch,
+        [
+            FakeResponse(200, {"request_id": "r1", "status_url": "https://api.higgsfield.ai/requests/r1/status"}),
+            FakeResponse(200, {"status": "completed", "images": [{"url": "https://cdn/o.png"}], "cost": 0.094}),
+        ],
+    )
+    result = providers.HiggsfieldImageProvider(api_settings(getter)).generate("x")
+    assert result["success"] is True, result
+    assert result["cost_usd"] == 0.094

@@ -17,7 +17,7 @@ First cut. The API route was run against the live Higgsfield service on 2026-11-
 - Source images: `max_reference_images` is told to Hermes as the total minus one (references on top of `image_url`); more images than the model takes return `invalid_input` instead of being dropped.
 - An image-only model (edit, image-to-video) called without a source image returns `invalid_input` on both routes, before any upload, spawn or HTTP call. A text-only model given a source image does the same.
 - Aspect mapping (`landscape` / `square` / `portrait` to 16:9 / 1:1 / 9:16 or the model's nearest ratio), duration snapping to the model's enum or bounds, case-insensitive resolution mapping. Hermes' image `resolution` control (`1K` / `2K`) is advertised only for models that list `1k` or `2k`. A video model without documented durations advertises no duration bounds.
-- Results downloaded into the Hermes media cache, with the remote URL as fallback; job id, route, model and cost in `extra`.
+- Results downloaded into the Hermes media cache, with the remote URL as fallback; job id, route and model in `extra`, plus `cost_usd` on the API route only (CLI credit figures are never reported as USD).
 
 **Two routes, one setting**
 - `auth_mode: api`: Higgsfield Cloud on prepaid USD, key `key_id:key_secret`, `Authorization: Key ...` against `api.higgsfield.ai`, read only through `agent.secret_scope.get_secret()`. The key goes only to `https` on `api.higgsfield.ai`: a `status_url` on another host or over plain `http` is not followed, and the job is polled at `requests/<id>/status` on the API host instead.

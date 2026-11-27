@@ -284,8 +284,17 @@ def _save(kind: str, url: str) -> str:
 
 
 def _extra(mode: str, spec: ModelSpec, job: dict[str, Any]) -> dict[str, Any]:
+    """Job id, route and model, plus ``cost_usd`` on the API route only.
+
+    The API reports USD (estimate, receipt, job body). The CLI prices in plan
+    credits with no verified USD ratio, so a ``cost``/``price``/``credits`` field
+    in its JSON must never be passed off as dollars.
+    """
     extra: dict[str, Any] = {"mode": mode, "route": mode, "model": spec.id}
-    extra.update(job_summary(job))
+    summary = job_summary(job)
+    if mode != "api":
+        summary.pop("cost_usd", None)
+    extra.update(summary)
     return extra
 
 

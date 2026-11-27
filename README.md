@@ -224,7 +224,7 @@ video_generate(prompt="A street at night, rain", duration=10, audio=True, negati
 - Kling 2.5 Turbo and Hailuo 2.3 have no `aspect_ratio` or sound field on the API; Hailuo is fixed at 768p. The plugin does not send those fields.
 - Image-to-video on the API route needs a model whose path ends in `image-to-video`. On the CLI route the first source image goes out as `--start-image`.
 
-The finished file is downloaded into the Hermes media cache and that path is returned. If the download fails the URL Higgsfield returned is returned instead. `extra` carries the job id, route (`api` or `cli`), model id and the cost when Higgsfield reported one.
+The finished file is downloaded into the Hermes media cache and that path is returned. If the download fails the URL Higgsfield returned is returned instead. `extra` carries the job id, route (`api` or `cli`) and model id, plus `cost_usd` on the API route when Higgsfield reported a USD cost. The CLI route never reports `cost_usd`: the CLI prices in plan credits, and a credit figure is not passed off as dollars.
 
 ### Models, CLI route
 
