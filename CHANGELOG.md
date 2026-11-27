@@ -48,7 +48,7 @@ First cut. Built and tested against Higgsfield's published documentation, the Cl
 - NSFW and rejected terminal states surface as `content_policy`.
 
 **Transport**
-- `Idempotency-Key` on every API submission; poll backoff from 2 s to 10 s against a per-media deadline; retry once on 408, 429 (honouring `Retry-After`) and 5xx; fail fast on other 4xx.
+- `Idempotency-Key` on every API submission; poll backoff from 2 s to 10 s against a per-media deadline; retry on 408, 429 (honouring `Retry-After`) and 5xx up to three attempts; fail fast on other 4xx.
 - Presigned upload (`POST /files/generate-upload-url`, then `PUT`) for local paths and data-URI reference images.
 - Hard timeout on every request and on the CLI subprocess.
 

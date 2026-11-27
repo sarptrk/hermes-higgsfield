@@ -7,7 +7,6 @@ Higgsfield image and video generation as a native Hermes backend — through the
 [![Hermes >= 0.23.4](https://img.shields.io/badge/hermes-%3E%3D0.23.4-6f42c1.svg)](https://github.com/NousResearch/hermes-agent)
 [![Status: private beta](https://img.shields.io/badge/status-private%20beta-orange.svg)](#status)
 
-<!-- TODO: banner image, generate with the plugin itself once live -->
 
 ---
 
@@ -38,19 +37,22 @@ v1, private beta. The code, the manifest and the tests were built against Higgsf
 ## Known limitations (v1)
 
 - **No live run yet.** Everything above is documented behaviour verified against mocks; see Status.
-- **`hermes higgsfield …` depends on how Hermes loads plugins.** Under `plugins.isolation: host` (the default) a plugin cannot add `hermes <name>` subcommands, so use `/higgsfield …` in a chat, or `hermes plugins config higgsfield` for the settings screen. In a plugin-process setup the subcommand exists.
+- **`hermes higgsfield …` depends on how Hermes loads plugins.** When Hermes runs plugins in its own process (`plugins.isolation: host`) a plugin cannot add `hermes <name>` subcommands, so use `/higgsfield …` in a chat, or `hermes plugins config higgsfield` for the settings screen. In a plugin-process setup the subcommand exists.
 - **One model per modality, chosen by you.** The agent cannot pick a model per request — a deliberate upstream rule, so switching is a command.
 - **No MCP-only features.** Presets, Soul ID training, Marketing Studio, Genjutsu/workflows, audio and 3D are not part of this plugin; the Higgsfield MCP connector still covers those.
-- **Route-dependent capabilities.** Video length, resolution and audio support differ between the API and CLI catalogs; the tools' schemas follow the active route.
+- **Route-dependent capabilities.** Video length, resolution and audio support differ between the API and CLI catalogs; the tools' schemas follow the active route and the selected model.
+- **API image models are text-only.** Reference editing works on the CLI route; on the API route the two Soul models accept text only.
+- **4K needs the CLI route.** `image_generate`'s own `resolution` control offers 1K and 2K; 4K is reachable through the CLI route or `model_params`.
+- **`max_cost_usd` is API-only.** The CLI prices in credits, so the cap is not applied there.
 
 ## Requirements
 
 | | Requirement | Notes |
 |---|---|---|
 | Hermes | **0.23.4 or newer** | `requires_hermes` in `plugin.yaml`; the version this was built and tested against. |
-| Python | **3.11+** | Same floor as Hermes. The plugin itself has no third-party Python dependencies. |
+| Python | **3.11+** | Same floor as Hermes. Beyond the `requests` and `httpx` Hermes already pins, the plugin adds no Python dependencies. |
 | Higgsfield account | One of the two routes | Cloud API key, or the CLI logged into a plan. |
-| Higgsfield CLI | **Only for CLI mode** | `npm install -g @higgsfield/cli`; binary `higgsfield`. Tested against 1.2.2. |
+| Higgsfield CLI | **Only for CLI mode** | `npm install -g @higgsfield/cli`; binary `higgsfield`. The argv here was checked against 1.2.2 (`generate`, `workspace`, `--json`, `--wait-timeout`). |
 | Network | Outbound HTTPS | `api.higgsfield.ai` in API mode; the CLI's own endpoints in CLI mode. See [Disclosure](#disclosure). |
 
 Install the CLI where Hermes runs, not on your laptop, unless Hermes runs there too. A container or a remote server needs its own copy and its own login.
@@ -93,7 +95,7 @@ One setting, `auth_mode`, picks the route: `auto` (default), `api` or `cli`. `au
 | Credential | `key_id:key_secret` from [console.higgsfield.ai](https://console.higgsfield.ai) | None given to the plugin; the CLI owns its own login |
 | Stored as | `HIGGSFIELD_API_KEY`, read per request through Hermes secret scope | Nothing stored by the plugin |
 | How the plugin talks | HTTPS to `api.higgsfield.ai`, the key in an `Authorization` header (`Key` scheme) | `higgsfield generate create … --wait --json` as a subprocess |
-| Cost control | `POST /estimate/<model-path>` before submitting; `max_cost_usd` refuses above the cap | `higgsfield generate cost` (credits) before submitting |
+| Cost control | `POST /estimate/<model-path>` before submitting; `max_cost_usd` refuses above the cap | Plan credits at standard rates; `max_cost_usd` does not apply (the CLI prices in credits) |
 | Unlimited / free generations | Not applicable — every call is billed per generation | **No.** Unlimited and free generations are web-only |
 | Needs a browser | No | Yes, once, for `higgsfield auth login` |
 | Works on a headless server | Yes, straight away | Yes, with an SSH tunnel for the one-time login |
@@ -157,7 +159,7 @@ The plugin never runs `higgsfield auth login` itself and never reads the CLI's t
 
 > [!WARNING]
 > **Plan credits are spent by the CLI, at standard rates.**
-> Every generation the plugin runs through the CLI — including one the agent starts on its own — deducts plan credits at Higgsfield's standard rates. Unlimited and free generations apply only on the higgsfield.ai website; they do not apply to the CLI, to MCP, or to anything an agent does. The Higgsfield Developer Terms apply to what you generate, and you are responsible for it. The CLI login is yours: the plugin does not read, copy or store it, so anything the agent generates is billed to the account that CLI is logged into. Set `max_cost_usd` and watch the first few runs.
+> Every generation the plugin runs through the CLI — including one the agent starts on its own — deducts plan credits at Higgsfield's standard rates. Unlimited and free generations apply only on the higgsfield.ai website; they do not apply to the CLI, to MCP, or to anything an agent does. The Higgsfield Developer Terms apply to what you generate, and you are responsible for it. The CLI login is yours: the plugin does not read, copy or store it, so anything the agent generates is billed to the account that CLI is logged into. `max_cost_usd` covers API mode only: the CLI prices in credits with no verified USD ratio, so watch the first few CLI runs yourself.
 
 ### Login from a headless server
 
@@ -193,7 +195,8 @@ image_generate(prompt="Product shot, three variants", aspect_ratio="square", ref
 
 - `landscape` / `square` / `portrait` become 16:9 / 1:1 / 9:16, or the nearest ratio the model offers.
 - A local file in `image_url` or `reference_image_urls` is inlined as a data URI by Hermes; the plugin uploads it through a presigned URL before submitting, so local paths work.
-- A model marked text-only gets no source image at all; check the **In** column below before asking for an edit.
+- A model marked text-only refuses a source image with `invalid_input` naming an image-capable alternative — nothing is uploaded and nothing is billed. Check the **In** column below before asking for an edit.
+- On the API route both image models are text-only today, so reference editing needs the CLI route.
 - Seed, negative prompt and resolution are passed only where the model documents them.
 
 ### Video
@@ -246,8 +249,8 @@ These are model **paths**, and they are not interchangeable with the CLI ids. Th
 
 | Path | Name | In | Resolution | Notes |
 |---|---|---|---|---|
-| `higgsfield-ai/soul/v2/standard` | Soul V2 Standard | text | 2K, 4K | **Default.** Higgsfield's portrait/character model. † |
-| `higgsfield-ai/soul/standard` | Soul Standard | text | 2K, 4K | Same model under the path the published openapi lists. † |
+| `higgsfield-ai/soul/standard` | Soul Standard | text | 2K, 4K | **Default.** The path the published openapi lists. † |
+| `higgsfield-ai/soul/v2/standard` | Soul V2 Standard | text | 2K, 4K | Opt-in: documented at docs.higgsfield.ai, absent from the published openapi. † |
 
 **Video**
 
@@ -275,7 +278,7 @@ The agent does not pick models, and neither tool accepts a `model` argument you 
 ```sh
 hermes higgsfield status
 hermes higgsfield models video
-hermes higgsfield model image higgsfield-ai/soul/v2/standard
+hermes higgsfield model image higgsfield-ai/soul/standard
 hermes higgsfield mode cli
 hermes higgsfield setup
 ```
@@ -302,7 +305,7 @@ Every key below lives under `plugins.entries.higgsfield.settings.` in `config.ya
 | `api_key` | secret (`HIGGSFIELD_API_KEY`) | — | Cloud API credential, `key_id:key_secret`. Only read in API mode. |
 | `image_model` | string | `""` | Image model id from the active route. Empty = route default. |
 | `video_model` | string | `""` | Video model id from the active route. Empty = route default. |
-| `max_cost_usd` | float | `0.0` | Refuse a generation whose estimate exceeds this. `0` disables the check. |
+| `max_cost_usd` | float | `0.0` | Refuse a generation whose API estimate exceeds this. `0` disables the check; the CLI route is not capped. |
 | `image_timeout_s` | float | `300.0` | Deadline for one image, submission to result. |
 | `video_timeout_s` | float | `900.0` | Deadline for one video, submission to result. |
 | `cli_timeout_s` | float | `1200.0` | Hard limit for one `higgsfield generate create … --wait` subprocess. |
@@ -325,7 +328,7 @@ Published rates, as of Higgsfield's September 2026 rate card. Prices change; `co
 
 | Model | Published rate | In this plugin's catalogs |
 |---|---|---|
-| Soul 2 | **$0.0032 / image** | `higgsfield-ai/soul/v2/standard` (API) |
+| Soul 2 | **$0.0032 / image** | `higgsfield-ai/soul/standard` (API) |
 | Marketing Studio Image | $0.0059 / image | not in v1 |
 | Kling 2.6 | **$0.07 / second** | not listed — the API catalog carries Kling 2.5 Turbo, the CLI catalog Kling 3.0 |
 | Seedance 2.5 | **$0.0738 / second** | `seedance_2_5` (CLI) |
@@ -336,7 +339,7 @@ Published rates, as of Higgsfield's September 2026 rate card. Prices change; `co
 
 At those rates: a 5-second Kling 3.0 clip is about **$0.56**, a 10-second Seedance 2.5 clip about **$0.74**, and 100 Soul 2 images about **$0.32**. Anything not in the table — every other model in either catalog — is *see console.higgsfield.ai*; do not assume a cheaper tier because a model is smaller.
 
-**`max_cost_usd` is estimate-first.** In API mode the plugin calls `POST /estimate/<model-path>` with the request it is about to send, and refuses the generation if the returned amount is above the cap — nothing is submitted, nothing is billed, and the error says what the estimate was. In CLI mode it runs `higgsfield generate cost <job_type>` first and compares in the same way when a dollar/credit ratio is known; with `0` (the default) the check is off. The cap is a guard rail for the model you selected, not a budget across a session: five generations each under the cap still add up.
+**`max_cost_usd` is estimate-first.** In API mode the plugin calls `POST /estimate/<model-path>` with the request it is about to send, and refuses the generation if the returned amount is above the cap — nothing is submitted, nothing is billed, and the error says what the estimate was. On the CLI route there is no cap: the CLI prices in credits and no verified USD-per-credit ratio exists, so the plugin does not pretend to compare. With `0` (the default) the check is off either way. The cap is a guard rail for the model you selected, not a budget across a session: five generations each under the cap still add up.
 
 Failed and rejected generations are not charged by the Cloud API. A generation that times out locally may still complete and be charged server-side.
 
@@ -346,6 +349,8 @@ Failed and rejected generations are not charged by the Cloud API. A generation t
 |---|---|---|
 | `auth_required` (HTTP 401) | API key missing, malformed, or revoked | `hermes higgsfield setup`, paste a fresh `key_id:key_secret`. The key must contain the colon |
 | `auth_required` in CLI mode | CLI not logged in, or logged into an expired session | `higgsfield auth login`, then `higgsfield account status` |
+| `workspace_missing` | CLI is logged in but no billing workspace is selected | `higgsfield workspace list`, then `higgsfield workspace set <id>` |
+| `invalid_input` | Bad argument, or a source image a text-only model cannot take | Read the message: it names a model that can do the job |
 | `insufficient_balance` (HTTP 403) | API wallet empty | Top up in `console.higgsfield.ai`. Plan credits do not pay API calls |
 | `account_queue_full` | Your account already has the maximum 20 generations running | Wait for the `Retry-After` the error names, then submit again. Nothing was created or charged |
 | `rate_limited` (HTTP 429) | Too many requests | Wait out `Retry-After`; the plugin already retries 408, 429 and 5xx itself before giving up |
@@ -369,11 +374,11 @@ What a user should know before installing, in the terms of the plugin catalog ru
 - **Network (API mode).** HTTPS to `api.higgsfield.ai` — the submit call, the status poll, the cost estimate, and the presigned upload request for any local or data-URI reference image. The upload itself goes to the URL Higgsfield returns from `POST /files/generate-upload-url`, on Higgsfield's file store. The finished file is downloaded from the URL Higgsfield returns in the job result, on whichever host that URL names. No other hosts.
 - **Network (CLI mode).** The plugin runs the `higgsfield` binary as a subprocess with `HIGGSFIELD_DISABLE_TELEMETRY=1` in its environment. The CLI talks to Higgsfield's own endpoints; the plugin neither proxies nor inspects those requests beyond reading the JSON result.
 - **What is sent.** The prompt, the parameters you set (aspect ratio, duration, resolution, negative prompt, audio, seed) and any reference images. Nothing is sent to the plugin author, and there is no telemetry of any kind.
-- **Spend.** Every generation is billed, immediately, with no approval prompt from Hermes. API mode bills the prepaid USD wallet; CLI mode deducts plan credits at standard rates. `max_cost_usd` refuses an over-cap generation before submitting, in both modes where an estimate is available. It is a per-generation cap, not a session budget.
+- **Spend.** Every generation is billed, immediately, with no approval prompt from Hermes. API mode bills the prepaid USD wallet; CLI mode deducts plan credits at standard rates. `max_cost_usd` refuses an over-cap generation before submitting, on the API route. It is a per-generation cap, not a session budget.
 - **Subprocess.** One `higgsfield` process per generation in CLI mode, with a hard timeout (`cli_timeout_s`). The plugin never starts `higgsfield auth login`, never reads or copies the CLI's token file, and never writes to the CLI's config.
 - **Credentials.** `HIGGSFIELD_API_KEY` is read per request through `agent.secret_scope.get_secret()`, which honours the active profile, and is never logged, cached to disk or written into the repository. Setup writes it to the profile's `.env` through Hermes's own helper. The CLI's credential stays with the CLI.
-- **Files.** Results land in the Hermes media cache. Temporary files for data-URI references go to the cache directory and are cleaned up after the upload.
-- **Nothing else.** No shell commands beyond the CLI subprocess above, no background processes once a call returns, no reads outside the plugin's own data and the cache, no core overrides, and **no self-update** — updates arrive by installing a new pinned commit.
+- **Files.** Results land in the Hermes media cache. Temporary files for data-URI references go to the system temp directory (`TMPDIR`) and are removed after the upload.
+- **Nothing else.** No shell commands beyond the CLI subprocess above, no background processes once a call returns, no local file reads except the reference images you pass (each checked against Hermes's own file-safety guard before it is opened) and the plugin's own temp files, no core overrides, and **no self-update** — updates arrive by installing a new pinned commit.
 
 ## Roadmap
 
