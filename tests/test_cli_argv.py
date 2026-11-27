@@ -171,7 +171,7 @@ def test_a_prompt_that_looks_like_a_flag_stays_one_value():
         ("seedance_2_0", True, ("--generate_audio", "true")),
         ("veo3_1_lite", False, ("--generate_audio", "false")),
         # No default recorded for the audio switch: the generic name.
-        ("veo3_1", False, ("--generate_audio", "false")),
+        ("seedance_2_5", False, ("--generate_audio", "false")),
     ],
 )
 def test_the_audio_switch_uses_the_name_the_catalog_records_for_the_model(
@@ -209,3 +209,45 @@ def test_generate_argv_is_the_same_list_generate_sends(tmp_path):
     recorder = Recorder(FakeCompleted(0, "{}"))
     make_cli(recorder).generate(spec, prompt="x", aspect_ratio="1:1")
     assert recorder.calls[0][0] == [cli.binary, *built]
+
+
+@pytest.mark.parametrize("audio", [True, False])
+def test_a_model_without_an_audio_switch_gets_no_audio_flag(audio):
+    """Veo 3.1's schema has neither ``sound`` nor ``generate_audio`` (CLI 1.2.2)."""
+    spec = catalog.CLI_VIDEO_MODELS["veo3_1"]
+    assert spec.supports_audio is False
+    argv = argv_of("veo3_1", "video", audio=audio, params=dict(spec.params))
+    assert "--generate_audio" not in argv and "--sound" not in argv
+
+
+def test_aspect_ratio_is_omitted_for_a_model_without_one():
+    """Minimax Hailuo has no aspect_ratio param: the CLI said "Unknown params"."""
+    argv = argv_of("minimax_hailuo", "video", aspect_ratio="16:9")
+    assert "--aspect_ratio" not in argv
+    assert values_after(argv_of("kling3_0", "video", aspect_ratio="9:16"), "--aspect_ratio") == [
+        "9:16"
+    ]
+
+
+def test_aspect_ratio_is_omitted_on_the_image_path_too():
+    spec = catalog.ModelSpec(id="no_ratio_image", display="x", kind=catalog.IMAGE)
+    recorder = Recorder(FakeCompleted(0, json.dumps({"status": "completed"})))
+    make_cli(recorder).generate(spec, prompt="x", aspect_ratio="16:9")
+    assert "--aspect_ratio" not in recorder.calls[0][0]
+
+
+def test_resolution_is_omitted_for_a_model_without_one():
+    """Even a well-formed value: Minimax Hailuo advertises no resolution."""
+    argv = argv_of("minimax_hailuo", "video", resolution="720p")
+    assert "--resolution" not in argv
+
+
+def test_a_digit_only_resolution_is_never_sent():
+    """The CLI parses ``--resolution 768`` as the number 768 ("should be string")."""
+    spec = catalog.ModelSpec(
+        id="digits", display="x", kind=catalog.VIDEO, resolutions=("512", "768"),
+        default_resolution="768",
+    )
+    recorder = Recorder(FakeCompleted(0, json.dumps({"status": "completed"})))
+    make_cli(recorder).generate(spec, prompt="x", aspect_ratio="", resolution="768")
+    assert "--resolution" not in recorder.calls[0][0]

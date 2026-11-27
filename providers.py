@@ -416,7 +416,7 @@ class HiggsfieldImageProvider(_HiggsfieldBase, ImageGenProvider):
         sources: list[str],
     ) -> dict[str, Any]:
         cli = HiggsfieldCLI(settings.binary or "", timeout_s=settings.cli_timeout_s)
-        params = settings.extra_params(spec)
+        params = settings.extra_params(spec, with_sources=bool(sources))
         # The cap is USD-only: the CLI prices in credits, with no verified ratio,
         # so CLI spends are disclosed in the README instead of silently capped.
         return cli.generate(
@@ -563,5 +563,5 @@ class HiggsfieldVideoProvider(_HiggsfieldBase, VideoGenProvider):
             negative_prompt=request.get("negative_prompt"),
             audio=request.get("audio"),
             seed=request.get("seed"),
-            params=settings.extra_params(spec),
+            params=settings.extra_params(spec, with_sources=bool(request.get("image_url"))),
         )

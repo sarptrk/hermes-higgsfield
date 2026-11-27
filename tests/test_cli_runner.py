@@ -196,6 +196,18 @@ def test_queue_full_and_balance_are_mapped():
     assert caught.value.kind == "insufficient_balance"
 
 
+def test_a_trial_account_is_told_cli_generation_needs_a_paid_plan():
+    # Verbatim from CLI 1.2.2 on a Higgsfield free-trial account, 2026-11-27:
+    # `generate cost` works, `generate create` is refused before any charge.
+    stderr = 'Error: {"error_type":"only_mcp_usage_on_trial_is_available"}'
+    recorder = Recorder(FakeCompleted(1, "", stderr))
+    with pytest.raises(errors_mod.HiggsfieldError) as caught:
+        make_cli(recorder).generate(image_spec(), prompt="x", aspect_ratio="1:1")
+    assert caught.value.kind == "plan_required"
+    assert "trial" in caught.value.message.lower()
+    assert "auth_mode" in caught.value.hint
+
+
 def test_other_nonzero_exit_is_an_api_error_with_detail():
     recorder = Recorder(FakeCompleted(1, "", "Error: aspect ratio 7:3 is not supported"))
     with pytest.raises(errors_mod.HiggsfieldError) as caught:

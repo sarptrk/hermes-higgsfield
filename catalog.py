@@ -6,7 +6,10 @@ The routes do not share model ids. The official CLI takes a ``job_set_type``
 valid inside the route it came from, and every lookup here is route-scoped.
 
 CLI ids and their flags come from the CLI's ``MODELS.md`` (generated from
-``higgsfield model list``) and README. API paths and payload fields come from
+``higgsfield model list``) and README, checked against ``higgsfield model get
+<id> --json`` (recorded in ``tests/fixtures/cli_models/``, CLI 1.2.2, 2026-11-27).
+Duration bounds the schema does not list (it says only ``integer``) were probed
+with ``generate cost`` on the same day. API paths and payload fields come from
 ``https://docs.higgsfield.ai/docs/openapi.json`` and the per-model pages under
 ``https://docs.higgsfield.ai/docs/models/`` (``llms-full.txt`` has them all); the
 console holds the full catalog, so API coverage is deliberately small and marked
@@ -46,6 +49,10 @@ class ModelSpec:
     supports_negative_prompt: bool = False
     supports_seed: bool = False
     params: dict[str, Any] = field(default_factory=dict)
+    #: CLI route only: params that replace ``params`` entries when the call
+    #: carries source images (Seedance 2.5 needs ``mode: omni_reference`` for any
+    #: reference media; its default ``t2v`` refuses them).
+    reference_params: dict[str, Any] = field(default_factory=dict)
     speed: str = ""
     strengths: str = ""
     verify_live: bool = False
@@ -194,8 +201,9 @@ CLI_IMAGE_MODELS: dict[str, ModelSpec] = {
     "text2image_soul_v2": ModelSpec(
         id="text2image_soul_v2", display="Higgsfield Soul V2", kind=IMAGE,
         aspect_ratios=("1:1", "16:9", "9:16", "4:3", "3:4", "3:2", "2:3"),
+        # No ``resolution`` param: the size is ``quality`` (1.5k/2k, default 2k),
+        # which has no 1K, so Hermes' 1K/2K control is not offered.
         modalities=("text", "image"), max_reference_images=1,
-        resolutions=("1.5k", "2k"), default_resolution="2k",
         speed="~20-40s", strengths="Higgsfield's own character/portrait model.",
     ),
     "flux_2": ModelSpec(
@@ -216,29 +224,32 @@ CLI_VIDEO_MODELS: dict[str, ModelSpec] = {
         aspect_ratios=("auto", "16:9", "9:16", "4:3", "3:4", "1:1", "21:9"),
         modalities=("text", "image"), max_reference_images=9,
         resolutions=("480p", "720p", "1080p"), default_resolution="1080p",
-        min_duration=1, max_duration=12, supports_audio=True,
-        params={"mode": "t2v", "bitrate_mode": "high"}, speed="~1-3 min",
+        min_duration=4, max_duration=30, supports_audio=True,
+        params={"mode": "t2v", "bitrate_mode": "high"},
+        reference_params={"mode": "omni_reference"}, speed="~1-3 min",
         strengths="SOTA general video (CLI README default).", verify_live=True,
     ),
     "kling3_0": ModelSpec(
         id="kling3_0", display="Kling v3.0", kind=VIDEO,
         aspect_ratios=_CLI_VIDEO_ASPECTS, modalities=("text", "image"),
-        max_reference_images=1, durations=(5, 10), supports_audio=True,
+        max_reference_images=1, min_duration=3, max_duration=15, supports_audio=True,
         params={"mode": "std", "sound": "on"}, speed="~2-5 min",
         strengths="Cinematic motion, native sound, start image.",
     ),
     "kling3_0_turbo": ModelSpec(
         id="kling3_0_turbo", display="Kling 3.0 Turbo", kind=VIDEO,
         aspect_ratios=_CLI_VIDEO_ASPECTS, modalities=("text", "image"),
-        max_reference_images=1, durations=(5, 10), resolutions=("720p", "1080p"),
+        max_reference_images=1, min_duration=3, max_duration=15,
+        resolutions=("720p", "1080p"),
         default_resolution="720p", speed="~1-2 min", strengths="Fast Kling.",
     ),
     "veo3_1": ModelSpec(
         id="veo3_1", display="Google Veo 3.1", kind=VIDEO,
         aspect_ratios=("16:9", "9:16"), modalities=("text", "image"),
-        max_reference_images=1, durations=(4, 6, 8), supports_audio=True,
+        # No audio switch in its schema (no sound/generate_audio): none is sent.
+        max_reference_images=1, durations=(4, 6, 8),
         params={"quality": "basic", "variant": "veo-3-1-fast"}, speed="~2-5 min",
-        strengths="Google's model with audio.",
+        strengths="Google's flagship video model.",
     ),
     "veo3_1_lite": ModelSpec(
         id="veo3_1_lite", display="Google Veo 3.1 Lite", kind=VIDEO,
@@ -246,10 +257,13 @@ CLI_VIDEO_MODELS: dict[str, ModelSpec] = {
         max_reference_images=1, durations=(4, 6, 8), supports_audio=True,
         params={"generate_audio": False}, speed="~1-3 min", strengths="Cheapest Veo tier.",
     ),
+    # No aspect_ratio param. Its resolution is a *string* enum of digits
+    # ("512", "768", "1080") and the CLI parses a numeric-looking flag value as
+    # a number ("should be string, got number"), so it cannot be sent at all:
+    # the CLI default (768) applies and no resolution is advertised.
     "minimax_hailuo": ModelSpec(
         id="minimax_hailuo", display="Minimax Hailuo", kind=VIDEO,
         modalities=("text", "image"), max_reference_images=1, durations=(6, 10),
-        resolutions=("512", "768", "1080"), default_resolution="768",
         params={"variant": "minimax-2.3"}, speed="~1-3 min",
         strengths="Expressive character motion.",
     ),
@@ -258,7 +272,9 @@ CLI_VIDEO_MODELS: dict[str, ModelSpec] = {
         aspect_ratios=("auto", "16:9", "9:16", "4:3", "3:4", "1:1", "21:9"),
         modalities=("text", "image"), max_reference_images=9,
         resolutions=("480p", "720p", "1080p", "4k"), default_resolution="720p",
-        min_duration=1, max_duration=12, supports_audio=True,
+        min_duration=4, max_duration=15, supports_audio=True,
+        # Its ``mode`` is the speed tier (std|fast) and takes references in
+        # either; unlike Seedance 2.5 there is no t2v/omni_reference switch.
         params={"mode": "std", "generate_audio": True}, speed="~1-3 min",
         strengths="Multi-reference video with audio.",
     ),
@@ -267,7 +283,7 @@ CLI_VIDEO_MODELS: dict[str, ModelSpec] = {
         aspect_ratios=("16:9", "9:16", "1:1", "4:3", "3:4"),
         modalities=("text", "image"), max_reference_images=1,
         resolutions=("720p", "1080p"), default_resolution="720p",
-        min_duration=1, max_duration=10, speed="~1-3 min",
+        min_duration=2, max_duration=15, speed="~1-3 min",
         strengths="Alibaba's open family; start frame only (no end frame via the plugin).",
     ),
 }

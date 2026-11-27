@@ -39,6 +39,9 @@ _AUTH_MARKERS = (
 _WORKSPACE_MARKERS = ("no workspace selected", "workspace not selected")
 _QUEUE_MARKERS = ("queue is full", "account_queue_full", "too many concurrent")
 _BALANCE_MARKERS = ("insufficient", "balance", "out of credits", "payment required")
+#: A free-trial account: `generate cost` works, `generate create` is refused
+#: before any charge (CLI 1.2.2, seen live 2026-11-27).
+_TRIAL_MARKERS = ("only_mcp_usage_on_trial",)
 _TIMEOUT_MARKERS = ("timed out", "timeout", "deadline exceeded")
 
 #: The only environment a child process needs; everything else (including every
@@ -79,6 +82,11 @@ Runner = Callable[..., subprocess.CompletedProcess]
 _FIRST_CLASS_PARAMS = frozenset(
     {"prompt", "aspect_ratio", "resolution", "duration", "seed", "negative_prompt"}
 )
+
+#: The CLI's flag parser turns a value that looks like a number into one, so a
+#: string param whose value is all digits ("768") arrives as a number and fails
+#: "should be string, got number". Such a value is never sent as a resolution.
+_NUMERIC = re.compile(r"^[+-]?\d+(\.\d+)?$")
 
 LOGIN_FIX = "log in with `higgsfield auth login`, then retry"
 #: A CLI that was never logged in prints the same "No workspace selected." as
@@ -230,9 +238,11 @@ class HiggsfieldCLI:
         argv = ["generate", "create", spec.id, "--prompt", prompt]
         argv += self._media_flags(spec, staging, image_url, reference_image_urls)
         taken = set(_FIRST_CLASS_PARAMS)
-        if aspect_ratio:
+        # Only params the model has: a spec without aspect ratios / resolutions has
+        # no such param (Minimax Hailuo), and the CLI refuses unknown params.
+        if aspect_ratio and spec.aspect_ratios:
             argv += ["--aspect_ratio", aspect_ratio]
-        if resolution:
+        if resolution and spec.resolutions and not _NUMERIC.match(resolution):
             argv += ["--resolution", resolution]
         if duration and spec.kind != IMAGE:
             argv += ["--duration", str(int(duration))]
@@ -381,7 +391,8 @@ def _audio_param(spec: ModelSpec, audio: bool) -> tuple[str, str]:
     The catalog records which name a model uses as a default param: ``sound``
     takes ``on``/``off`` (Kling), ``generate_audio`` takes ``true``/``false``
     (Seedance, Veo Lite). A model that records neither uses ``generate_audio``.
-    Neither name can be checked offline: ``model get <id>`` needs a login.
+    Only models whose schema has one of the two set ``supports_audio`` (checked
+    against ``tests/fixtures/cli_models/``); Veo 3.1 has neither.
     """
     if "sound" in spec.params:
         return "sound", "on" if audio else "off"
@@ -441,7 +452,7 @@ def _guard_local_source(value: str) -> None:
 
 
 def _failure_from_output(code: int, stdout: str, stderr: str) -> HiggsfieldError:
-    """Map a non-zero exit to ``auth_required`` / queue / balance / generic."""
+    """Map a non-zero exit to ``auth_required`` / trial / queue / balance / generic."""
     text = f"{stdout}\n{stderr}".strip()
     detail = _clean_detail(text)
     if _looks_workspace_missing(text):
@@ -457,6 +468,14 @@ def _failure_from_output(code: int, stdout: str, stderr: str) -> HiggsfieldError
             hint="Run `higgsfield auth login` in a terminal, then retry.",
         )
     lowered = text.lower()
+    if any(marker in lowered for marker in _TRIAL_MARKERS):
+        return HiggsfieldError(
+            "Higgsfield free-trial accounts cannot generate from the CLI (the trial "
+            "only covers Higgsfield's own MCP server). Nothing was charged.",
+            "plan_required",
+            hint="CLI generation needs a paid Higgsfield plan; or switch to the API "
+            "route (`auth_mode: api` with a HIGGSFIELD_API_KEY, billed in USD).",
+        )
     if any(marker in lowered for marker in _QUEUE_MARKERS):
         return HiggsfieldError(
             detail or "Higgsfield's queue is full; nothing was charged.",
