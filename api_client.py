@@ -35,6 +35,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import requests
 
@@ -119,20 +120,69 @@ class HiggsfieldAPI:
         if self._owned:
             self.session.close()
 
-    def _headers(self, idempotency_key: str | None) -> dict[str, str]:
-        headers = {
-            "Authorization": f"Key {self._api_key}",
-            "Accept": "application/json",
-            "User-Agent": USER_AGENT,
-        }
+    def _headers(self, url: str, idempotency_key: str | None) -> dict[str, str]:
+        headers = {"Accept": "application/json", "User-Agent": USER_AGENT}
+        # Defence in depth: _url() already refuses anything else, but the key is
+        # attached only to https on the base host, never to a URL a response named.
+        if self.is_trusted(url):
+            headers["Authorization"] = f"Key {self._api_key}"
         if idempotency_key:
             headers["Idempotency-Key"] = idempotency_key
         return headers
 
+    def is_trusted(self, url: str) -> bool:
+        """True for an ``https`` URL on ``base_url``'s host and port: the only place the key goes."""
+        try:
+            target, base = urlsplit(url), urlsplit(self.base_url)
+            return (
+                target.scheme.lower() == "https"
+                and base.scheme.lower() == "https"
+                and bool(target.hostname)
+                and target.hostname == base.hostname
+                and (target.port or 443) == (base.port or 443)
+            )
+        except ValueError:  # e.g. a malformed port
+            return False
+
     def _url(self, path: str) -> str:
-        if path.startswith(("http://", "https://")):
+        """A path on ``base_url``, or an absolute URL that passes :meth:`is_trusted`.
+
+        Every request carries the key, so an absolute URL from a response (a
+        ``status_url``) is only followed when it is https on the API host; plain
+        ``http`` or another host is refused before anything is sent.
+        """
+        if "://" in path[:12]:
+            if not self.is_trusted(path):
+                raise HiggsfieldError(
+                    f"Refusing to send the Higgsfield key to {_origin(path)}: only https "
+                    f"on {_origin(self.base_url)} is trusted.",
+                    "invalid_response",
+                    hint="Retry; if it repeats, report the job to Higgsfield.",
+                )
             return path
         return f"{self.base_url}/{path.lstrip('/')}"
+
+    def status_target(self, job: dict[str, Any]) -> str:
+        """Where to poll a submitted job, without ever leaving the API host.
+
+        The server's ``status_url`` is used when it is relative or https on the
+        base host; otherwise (another host, plain http) the documented
+        ``requests/<id>/status`` on ``base_url`` is polled instead.
+        """
+        for key in ("status_url", "statusUrl", "poll_url"):
+            value = job.get(key)
+            if isinstance(value, str) and value:
+                if "://" not in value[:12] or self.is_trusted(value):
+                    return value
+                break
+        request_id = job.get("request_id") or job.get("id")
+        if isinstance(request_id, str) and request_id:
+            return f"requests/{request_id}/status"
+        raise HiggsfieldError(
+            "Higgsfield accepted the job but returned no way to poll it on "
+            f"{_origin(self.base_url)}.",
+            "invalid_response",
+        )
 
     def _backoff(self, attempt: int, retry_after: float | None) -> float:
         if retry_after is not None and retry_after > 0:
@@ -157,7 +207,7 @@ class HiggsfieldAPI:
                     method,
                     url,
                     json=body,
-                    headers=self._headers(idempotency_key),
+                    headers=self._headers(url, idempotency_key),
                     timeout=self.timeout,
                 )
             except requests.Timeout as exc:
@@ -427,6 +477,15 @@ def _checked_upload(raw: bytes, filename: str, content_type: str) -> str:
             hint="Use a JPEG, PNG, WebP or GIF image.",
         )
     return content_type
+
+
+def _origin(url: str) -> str:
+    """``scheme://host[:port]`` of ``url`` for messages; never the path or query."""
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return "an unparseable URL"
+    return f"{parts.scheme}://{parts.netloc}" if parts.netloc else "an unknown host"
 
 
 # -- response parsing -------------------------------------------------------

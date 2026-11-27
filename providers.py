@@ -271,20 +271,6 @@ def _price_then_attach(
     _attach_references(payload, spec, [client.resolve_reference(ref) for ref in prepared])
 
 
-def _status_url(job: dict[str, Any]) -> str:
-    for key in ("status_url", "statusUrl", "poll_url"):
-        value = job.get(key)
-        if isinstance(value, str) and value:
-            return value
-    request_id = job.get("request_id") or job.get("id")
-    if isinstance(request_id, str) and request_id:
-        return f"/requests/{request_id}/status"
-    raise HiggsfieldError(
-        "Higgsfield accepted the job but returned no way to poll it.",
-        "invalid_response",
-    )
-
-
 def _save(kind: str, url: str) -> str:
     """Cache the result; an unfetchable URL is reported as-is (the job ran)."""
     try:
@@ -382,7 +368,7 @@ class HiggsfieldImageProvider(_HiggsfieldBase, ImageGenProvider):
             payload.update(settings.extra_params(spec))
             _price_then_attach(settings, client, spec, payload, wanted, IMAGE)
             job = client.submit(spec.id, payload)
-            final = client.poll(_status_url(job), timeout_s=settings.image_timeout_s, kind=IMAGE)
+            final = client.poll(client.status_target(job), timeout_s=settings.image_timeout_s, kind=IMAGE)
             return {**final, "job_id": job_summary(job).get("job_id", "")}
         finally:
             client.close()
@@ -522,7 +508,7 @@ class HiggsfieldVideoProvider(_HiggsfieldBase, VideoGenProvider):
             payload.update(settings.extra_params(spec))
             _price_then_attach(settings, client, spec, payload, wanted, VIDEO)
             job = client.submit(spec.id, payload)
-            return client.poll(_status_url(job), timeout_s=settings.video_timeout_s, kind=VIDEO)
+            return client.poll(client.status_target(job), timeout_s=settings.video_timeout_s, kind=VIDEO)
         finally:
             client.close()
 

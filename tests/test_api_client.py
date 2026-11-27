@@ -67,7 +67,7 @@ def test_poll_backs_off_until_completed():
             FakeResponse(200, {"status": "completed", "images": [{"url": "https://x/1.png"}]}),
         ]
     )
-    body = make_api(session, clock).poll("https://api/s/1", timeout_s=180, kind="image")
+    body = make_api(session, clock).poll("https://api.higgsfield.ai/requests/r1/status", timeout_s=180, kind="image")
     assert body["status"] == "completed"
     assert clock.sleeps == [2.0, 2.8]
     assert api_mod.extract_media(body, "image") == "https://x/1.png"
@@ -77,7 +77,7 @@ def test_poll_respects_the_deadline():
     clock = Clock()
     session = FakeSession([FakeResponse(200, {"status": "in_progress"}) for _ in range(20)])
     with pytest.raises(errors_mod.HiggsfieldError) as caught:
-        make_api(session, clock).poll("https://api/s/1", timeout_s=6, kind="video")
+        make_api(session, clock).poll("https://api.higgsfield.ai/requests/r1/status", timeout_s=6, kind="video")
     assert caught.value.kind == "timeout"
     assert "did not finish within 6s" in caught.value.message
     assert clock.now >= 6
@@ -86,7 +86,7 @@ def test_poll_respects_the_deadline():
 def test_poll_nsfw_is_a_content_policy_error():
     session = FakeSession([FakeResponse(200, {"status": "nsfw"})])
     with pytest.raises(errors_mod.HiggsfieldError) as caught:
-        make_api(session).poll("https://api/s/1", timeout_s=10, kind="image")
+        make_api(session).poll("https://api.higgsfield.ai/requests/r1/status", timeout_s=10, kind="image")
     assert caught.value.kind == "content_policy"
     assert "safety filter" in caught.value.message
 
@@ -96,7 +96,7 @@ def test_poll_failed_carries_the_server_detail():
         [FakeResponse(200, {"status": "failed", "error": "model overloaded", "id": "r9"})]
     )
     with pytest.raises(errors_mod.HiggsfieldError) as caught:
-        make_api(session).poll("https://api/s/1", timeout_s=10, kind="image")
+        make_api(session).poll("https://api.higgsfield.ai/requests/r1/status", timeout_s=10, kind="image")
     assert caught.value.kind == "provider_error"
     assert "model overloaded" in caught.value.message
 
@@ -286,3 +286,49 @@ def test_extract_media_reads_video_and_result_shapes():
 def test_cost_of_finds_nested_estimates():
     assert api_mod.cost_of({"estimate": {"cost": 0.5}}) == 0.5
     assert api_mod.cost_of({"credits": 3}) is None
+
+
+# -- the key never leaves api.higgsfield.ai (review #2 SF2) -----------------
+
+STATUS = "https://api.higgsfield.ai/requests/r1/status"
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://evil.example/steal",
+        "http://api.higgsfield.ai/requests/r1/status",  # right host, plain http
+        "https://api.higgsfield.ai.evil.example/requests/r1/status",
+        "https://api.higgsfield.ai:8443/requests/r1/status",
+    ],
+)
+def test_poll_refuses_to_send_the_key_off_host_or_over_http(url):
+    session = FakeSession([FakeResponse(200, {"status": "completed"})])
+    with pytest.raises(errors_mod.HiggsfieldError) as caught:
+        make_api(session).poll(url, timeout_s=10, kind="image")
+    assert caught.value.kind == "invalid_response"
+    assert session.calls == []  # nothing was sent, with or without the key
+
+
+def test_the_key_goes_only_to_https_on_the_base_host():
+    api = make_api(FakeSession())
+    assert api.is_trusted(STATUS)
+    assert api.is_trusted("https://API.higgsfield.ai:443/x")
+    assert not api.is_trusted("http://api.higgsfield.ai/x")
+    assert not api.is_trusted("https://cdn.higgsfield.ai/x")
+    assert not api.is_trusted("https://evil.example/x")
+
+
+def test_status_target_falls_back_to_the_request_id_on_the_base_host():
+    api = make_api(FakeSession())
+    assert api.status_target({"request_id": "r1", "status_url": STATUS}) == STATUS
+    assert api.status_target({"request_id": "r1", "status_url": "/requests/r1/status"}) == (
+        "/requests/r1/status"
+    )
+    for foreign in ("https://evil.example/steal", "http://api.higgsfield.ai/requests/r1/status"):
+        assert api.status_target({"request_id": "r1", "status_url": foreign}) == (
+            "requests/r1/status"
+        )
+    with pytest.raises(errors_mod.HiggsfieldError) as caught:
+        api.status_target({"status_url": "https://evil.example/steal"})
+    assert caught.value.kind == "invalid_response"

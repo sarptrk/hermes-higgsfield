@@ -20,7 +20,7 @@ First cut. The API route was run against the live Higgsfield service on 2026-11-
 - Results downloaded into the Hermes media cache, with the remote URL as fallback; job id, route, model and cost in `extra`.
 
 **Two routes, one setting**
-- `auth_mode: api`: Higgsfield Cloud on prepaid USD, key `key_id:key_secret`, `Authorization: Key ...` against `api.higgsfield.ai`, read only through `agent.secret_scope.get_secret()`.
+- `auth_mode: api`: Higgsfield Cloud on prepaid USD, key `key_id:key_secret`, `Authorization: Key ...` against `api.higgsfield.ai`, read only through `agent.secret_scope.get_secret()`. The key goes only to `https` on `api.higgsfield.ai`: a `status_url` on another host or over plain `http` is not followed, and the job is polled at `requests/<id>/status` on the API host instead.
 - `auth_mode: cli`: plan credits through the official `higgsfield` CLI as a subprocess (`generate create ... --wait --json`). The CLI owns its login; the plugin never reads its token file and never runs `higgsfield auth login`.
 - `auth_mode: auto`: offline resolution, API key first, then the CLI binary (`shutil.which` or `cli_path`). If Hermes' secret scope is unavailable (`UnscopedSecretError`), `auto` and `api` report the route unavailable instead of falling back to the CLI; forced `cli` still works.
 - `is_available()` stays offline, so a plugin with no credential loads and reports unavailable.

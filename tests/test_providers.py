@@ -55,7 +55,7 @@ def test_image_api_happy_path(monkeypatch, getter):
     session = patch_api(
         monkeypatch,
         [
-            FakeResponse(200, {"request_id": "r1", "status_url": "https://api/s/1"}),
+            FakeResponse(200, {"request_id": "r1", "status_url": "https://api.higgsfield.ai/requests/r1/status"}),
             FakeResponse(
                 200,
                 {
@@ -105,7 +105,7 @@ def test_nsfw_job_is_content_policy(monkeypatch, getter):
     patch_api(
         monkeypatch,
         [
-            FakeResponse(200, {"request_id": "r1", "status_url": "https://api/s/1"}),
+            FakeResponse(200, {"request_id": "r1", "status_url": "https://api.higgsfield.ai/requests/r1/status"}),
             FakeResponse(200, {"status": "nsfw"}),
         ],
     )
@@ -129,7 +129,7 @@ def test_cost_cap_lets_an_affordable_job_through(monkeypatch, getter):
         monkeypatch,
         [
             FakeResponse(200, {"usd": "0.05"}),
-            FakeResponse(200, {"request_id": "r1", "status_url": "https://api/s/1"}),
+            FakeResponse(200, {"request_id": "r1", "status_url": "https://api.higgsfield.ai/requests/r1/status"}),
             FakeResponse(200, {"status": "completed", "images": ["https://cdn/o.png"]}),
         ],
     )
@@ -140,6 +140,7 @@ def test_cost_cap_lets_an_affordable_job_through(monkeypatch, getter):
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
 PLACEHOLDER = "https://example.com/hermes-higgsfield-estimate.png"
+STATUS_URL = "https://api.higgsfield.ai/requests/r1/status"
 
 
 def test_cost_cap_refuses_a_local_reference_before_any_upload(monkeypatch, getter, tmp_path):
@@ -173,7 +174,7 @@ def test_cost_cap_prices_with_placeholders_then_uploads_and_submits(monkeypatch,
             FakeResponse(200, {"usd": "0.070"}),
             FakeResponse(200, {"upload_url": "https://s3/put", "public_url": "https://cdn/up.png"}),
             FakeResponse(200, {}),  # the presigned PUT
-            FakeResponse(200, {"request_id": "r1", "status_url": "https://api/s/1"}),
+            FakeResponse(200, {"request_id": "r1", "status_url": "https://api.higgsfield.ai/requests/r1/status"}),
             FakeResponse(200, {"status": "completed", "images": ["https://cdn/o.png"]}),
         ],
     )
@@ -206,6 +207,43 @@ def test_a_bad_local_reference_is_refused_before_the_price_check(monkeypatch, ge
     assert result["error_type"] == "invalid_input"
     assert session.calls == [] and session.puts == []
 
+@pytest.mark.parametrize(
+    "status_url",
+    ["https://evil.example/steal", "http://api.higgsfield.ai/requests/r1/status"],
+)
+def test_a_foreign_status_url_is_polled_on_the_base_host_instead(monkeypatch, getter, status_url):
+    """SF2: the key never follows a status_url off https://api.higgsfield.ai."""
+    session = patch_api(
+        monkeypatch,
+        [
+            FakeResponse(200, {"request_id": "r1", "status_url": status_url}),
+            FakeResponse(200, {"status": "completed", "images": ["https://cdn/o.png"]}),
+        ],
+    )
+    result = providers.HiggsfieldImageProvider(api_settings(getter)).generate("x")
+    assert result["success"] is True, result
+    poll = session.calls[1]
+    assert poll["url"] == "https://api.higgsfield.ai/requests/r1/status"
+    assert poll["headers"]["Authorization"] == "Key kid:secret"
+    assert all(call["url"] != status_url for call in session.calls)
+
+
+def test_the_result_download_never_carries_the_key(monkeypatch, getter):
+    patch_api(
+        monkeypatch,
+        [
+            FakeResponse(200, {"request_id": "r1", "status_url": STATUS_URL}),
+            FakeResponse(200, {"status": "completed", "video": {"url": "https://cdn/v.mp4"}}),
+        ],
+    )
+    seen = []
+    monkeypatch.setattr(
+        providers, "save_url_video", lambda url, **kwargs: seen.append((url, kwargs)) or "/c.mp4"
+    )
+    providers.HiggsfieldVideoProvider(api_settings(getter)).generate("waves")
+    assert seen == [("https://cdn/v.mp4", {"prefix": "higgsfield"})]  # no headers=
+
+
 def test_without_credentials_the_provider_is_unavailable(getter):
     get = getter({"auth_mode": "api"})
     provider = providers.HiggsfieldImageProvider(get)
@@ -219,7 +257,7 @@ def test_video_api_happy_path(monkeypatch, getter):
     session = patch_api(
         monkeypatch,
         [
-            FakeResponse(200, {"request_id": "r1", "status_url": "https://api/s/1"}),
+            FakeResponse(200, {"request_id": "r1", "status_url": "https://api.higgsfield.ai/requests/r1/status"}),
             FakeResponse(200, {"status": "completed", "video": {"url": "https://cdn/v.mp4"}}),
         ],
     )
@@ -241,7 +279,7 @@ def test_video_image_to_video_uploads_data_uris(monkeypatch, getter):
         [
             FakeResponse(200, {"upload_url": "https://s3/p", "public_url": "https://cdn/s.png"}),
             FakeResponse(200),
-            FakeResponse(200, {"request_id": "r1", "status_url": "https://api/s/1"}),
+            FakeResponse(200, {"request_id": "r1", "status_url": "https://api.higgsfield.ai/requests/r1/status"}),
             FakeResponse(200, {"status": "completed", "video": {"url": "https://cdn/v.mp4"}}),
         ],
     )
@@ -293,7 +331,7 @@ def test_unfetchable_result_falls_back_to_the_url(monkeypatch, getter):
     patch_api(
         monkeypatch,
         [
-            FakeResponse(200, {"request_id": "r1", "status_url": "https://api/s/1"}),
+            FakeResponse(200, {"request_id": "r1", "status_url": "https://api.higgsfield.ai/requests/r1/status"}),
             FakeResponse(200, {"status": "completed", "images": ["https://cdn/o.png"]}),
         ],
     )
@@ -421,7 +459,7 @@ def test_hermes_builds_an_image_to_video_schema_for_a_picked_i2v_model(monkeypat
     session = patch_api(
         monkeypatch,
         [
-            FakeResponse(200, {"request_id": "r1", "status_url": "https://api/s/1"}),
+            FakeResponse(200, {"request_id": "r1", "status_url": "https://api.higgsfield.ai/requests/r1/status"}),
             FakeResponse(200, {"status": "completed", "video": {"url": "https://cdn/v.mp4"}}),
         ],
     )
@@ -501,7 +539,7 @@ def test_capabilities_follow_the_host_model_like_generate_does(monkeypatch, gett
     session = patch_api(
         monkeypatch,
         [
-            FakeResponse(200, {"request_id": "r1", "status_url": "https://api/s/1"}),
+            FakeResponse(200, {"request_id": "r1", "status_url": "https://api.higgsfield.ai/requests/r1/status"}),
             FakeResponse(200, {"status": "completed", "video": {"url": "https://cdn/v.mp4"}}),
         ],
     )
@@ -528,7 +566,7 @@ def test_the_host_model_beats_the_plugin_setting_in_schema_and_run(monkeypatch, 
     session = patch_api(
         monkeypatch,
         [
-            FakeResponse(200, {"request_id": "r1", "status_url": "https://api/s/1"}),
+            FakeResponse(200, {"request_id": "r1", "status_url": "https://api.higgsfield.ai/requests/r1/status"}),
             FakeResponse(200, {"status": "completed", "video": {"url": "https://cdn/v.mp4"}}),
         ],
     )
@@ -549,7 +587,7 @@ def test_a_requested_model_of_ours_beats_host_and_plugin_setting(monkeypatch, ge
     session = patch_api(
         monkeypatch,
         [
-            FakeResponse(200, {"request_id": "r1", "status_url": "https://api/s/1"}),
+            FakeResponse(200, {"request_id": "r1", "status_url": "https://api.higgsfield.ai/requests/r1/status"}),
             FakeResponse(200, {"status": "completed", "video": {"url": "https://cdn/v.mp4"}}),
         ],
     )
@@ -566,7 +604,7 @@ def test_a_foreign_requested_model_falls_through_to_the_plugin_setting(monkeypat
     session = patch_api(
         monkeypatch,
         [
-            FakeResponse(200, {"request_id": "r1", "status_url": "https://api/s/1"}),
+            FakeResponse(200, {"request_id": "r1", "status_url": "https://api.higgsfield.ai/requests/r1/status"}),
             FakeResponse(200, {"status": "completed", "video": {"url": "https://cdn/v.mp4"}}),
         ],
     )
@@ -659,7 +697,7 @@ def test_uppercase_data_uri_is_uploaded_on_the_api_route(monkeypatch, getter):
         [
             FakeResponse(200, {"upload_url": "https://put/x", "public_url": "https://cdn/s.png"}),
             FakeResponse(200),
-            FakeResponse(200, {"request_id": "r1", "status_url": "https://api/s/1"}),
+            FakeResponse(200, {"request_id": "r1", "status_url": "https://api.higgsfield.ai/requests/r1/status"}),
             FakeResponse(200, {"status": "completed", "images": [{"url": "https://cdn/o.png"}]}),
         ],
     )
@@ -769,7 +807,7 @@ def test_tilde_and_unicode_paths_are_uploaded_on_the_api_route(monkeypatch, gett
         [
             FakeResponse(200, {"upload_url": "https://put/x", "public_url": "https://cdn/s.png"}),
             FakeResponse(200),
-            FakeResponse(200, {"request_id": "r1", "status_url": "https://api/s/1"}),
+            FakeResponse(200, {"request_id": "r1", "status_url": "https://api.higgsfield.ai/requests/r1/status"}),
             FakeResponse(200, {"status": "completed", "images": [{"url": "https://cdn/o.png"}]}),
         ],
     )

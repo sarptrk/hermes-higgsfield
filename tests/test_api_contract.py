@@ -322,7 +322,7 @@ def test_failed_status_carries_the_documented_error_string():
     body = {"status": "failed", "request_id": "r1", "error": "Generation failed"}
     with pytest.raises(errors_mod.HiggsfieldError) as caught:
         make_api(FakeSession([FakeResponse(200, body)])).poll(
-            "https://s", timeout_s=10, kind="video"
+            RECEIPT["status_url"], timeout_s=10, kind="video"
         )
     assert caught.value.kind == "provider_error"
     assert "Generation failed" in caught.value.message
@@ -332,7 +332,7 @@ def test_canceled_is_a_terminal_status():
     body = {"status": "canceled", "request_id": "r1"}
     with pytest.raises(errors_mod.HiggsfieldError) as caught:
         make_api(FakeSession([FakeResponse(200, body)])).poll(
-            "https://s", timeout_s=10, kind="image"
+            RECEIPT["status_url"], timeout_s=10, kind="image"
         )
     assert caught.value.kind == "canceled"
 
@@ -341,13 +341,17 @@ def test_status_404_stops_polling():
     """Docs (Polling): 404 -> stop and verify the request ID and account."""
     session = FakeSession([FakeResponse(404, {"detail": "not found"})])
     with pytest.raises(errors_mod.HiggsfieldError) as caught:
-        make_api(session).poll("https://s", timeout_s=10, kind="image")
+        make_api(session).poll(RECEIPT["status_url"], timeout_s=10, kind="image")
     # The request is unknown, not the model (live: GET /requests/<bad id>/status).
     assert caught.value.kind == "request_not_found" and len(session.calls) == 1
 
 
 def test_a_receipt_without_status_url_falls_back_to_the_documented_status_path():
-    assert providers._status_url({"request_id": "abc"}) == "/requests/abc/status"
+    api = make_api(FakeSession())
+    assert api.status_target({"request_id": "abc"}) == "requests/abc/status"
+    assert api._url(api.status_target({"request_id": "abc"})) == (
+        "https://api.higgsfield.ai/requests/abc/status"
+    )
 
 
 # -- request bodies per model (docs: each model page's Input schema) ------------
