@@ -180,11 +180,12 @@ hermes higgsfield status      # or /higgsfield status in a chat
 It prints, one line each:
 
 - **Route** the plugin would use (`api`, `cli` or `unavailable`) and why, plus the `auth_mode` setting.
-- **API key:** `(none)`, or the first characters of the key id only, never the secret half.
+- **API key:** `stored` or `not set`. The value is never printed, not even a mask — a mask over an empty value was how a fresh install used to look authenticated.
 - **CLI binary:** the resolved path (from `cli_path` or `PATH`), or `(not found on PATH)`.
 - **Image model** and **video model** that would run, **both cost caps** (`$N.NN (API), N credits (CLI) per generation`), any cap it had to ignore because it could not be read, and the three timeouts.
-- **CLI login**, only when the active route is `cli`: one free `higgsfield model list --json` probe, reported as `ready`, `not ready: log in / pick a workspace` with the fix commands, or `unknown`. It never generates and never spends.
+- **CLI login**, whenever a binary exists: one free `higgsfield model list --json` probe, reported as `ready`, `not logged in` or `not found`, with the probe's own explanation after a dash. It never generates and never spends.
 - The configured `image_gen.provider` and `video_gen.provider`.
+- Exactly one `Next: <command>` line last, chosen by what is actually missing: `hermes higgsfield setup` when nothing is configured, the CLI's login command when the binary is there but logged out, `hermes higgsfield models` when the install is ready. Never more than one.
 
 The API route is not probed on the network by `status`; a bad key shows up on the first generation as `auth_required`.
 
@@ -424,6 +425,7 @@ hermes higgsfield models video
 hermes higgsfield model image xai/grok-imagine-image-2.0
 hermes higgsfield mode cli
 hermes higgsfield setup
+hermes higgsfield doctor
 ```
 
 If `hermes higgsfield` is not a known command on your machine the plugin runs with `plugins.isolation: host`; use the `/higgsfield` verbs in a chat and `hermes plugins config higgsfield` for the settings screen.
@@ -431,6 +433,7 @@ If `hermes higgsfield` is not a known command on your machine the plugin runs wi
 | Command | What it does |
 |---|---|
 | `status` | See [Check readiness](#check-readiness) |
+| `doctor [--refresh]` | Preflight, one independent line per check with its fix: API key stored, CLI binary and version, CLI login, model-cache age, both cost caps, and whether each configured model exists in the active route's catalog. Exit 0 when no line is broken, 1 otherwise. Free by construction: the only subprocesses are the CLI's own `--version` and its cached `model list`; `--refresh` adds one more list call, off by default |
 | `models [image\|video] [--refresh]` | The ids the active route exposes, with name, speed and what each accepts. On the CLI route the source of each id is shown: `[curated]`, `[discovered (unverified)]`, or `[not listed by Higgsfield on <date>]`. `--refresh` asks the CLI for the current list once (see [Model discovery (CLI route)](#model-discovery-cli-route)) |
 | `model <image\|video> <id>` | Sets `image_model` / `video_model`. Rejects an id that is not in the active route's catalog. A discovered id is accepted once its schema is read (`higgsfield model get`), and an id whose schema cannot be driven is refused with the reason |
 | `mode <api\|cli\|auto>` | Sets `auth_mode` and prints the route it resolves to |
