@@ -113,7 +113,7 @@ def test_nsfw_job_is_content_policy(monkeypatch, getter):
 
 
 def test_cost_cap_refuses_before_submitting(monkeypatch, getter):
-    session = patch_api(monkeypatch, [FakeResponse(200, {"cost_usd": 0.9})])
+    session = patch_api(monkeypatch, [FakeResponse(200, {"usd": "0.9"})])
     provider = providers.HiggsfieldImageProvider(api_settings(getter, max_cost_usd=0.25))
     result = provider.generate("x")
     assert result["success"] is False
@@ -126,7 +126,7 @@ def test_cost_cap_lets_an_affordable_job_through(monkeypatch, getter):
     session = patch_api(
         monkeypatch,
         [
-            FakeResponse(200, {"cost_usd": 0.05}),
+            FakeResponse(200, {"usd": "0.05"}),
             FakeResponse(200, {"request_id": "r1", "status_url": "https://api/s/1"}),
             FakeResponse(200, {"status": "completed", "images": ["https://cdn/o.png"]}),
         ],
@@ -161,7 +161,8 @@ def test_video_api_happy_path(monkeypatch, getter):
     assert result["model"] == catalog.API_DEFAULT_VIDEO
     body = session.calls[0]["json"]
     assert body["duration"] == 10
-    assert body["aspect_ratio"] == "9:16"
+    # Kling 2.5 documents no aspect_ratio field, so none is sent (see test_api_contract).
+    assert "aspect_ratio" not in body
 
 
 def test_video_image_to_video_uploads_data_uris(monkeypatch, getter):

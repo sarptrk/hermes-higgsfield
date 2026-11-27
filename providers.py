@@ -154,6 +154,27 @@ def _guard_cost(settings: Settings, estimate: float | None, kind: str) -> None:
         )
 
 
+def _require_source(spec: ModelSpec, refs: list[str]) -> None:
+    """Image-only endpoints (edit, image-to-video) require a source in the schema."""
+    if refs or "text" in spec.modalities:
+        return
+    raise HiggsfieldError(
+        f"{spec.id} works on a source image and none was given.",
+        "invalid_input",
+        hint="Pass image_url, or pick a text-capable model.",
+    )
+
+
+def _attach_references(payload: dict[str, Any], spec: ModelSpec, urls: list[str]) -> None:
+    """Put source URLs under the field this model documents (``image_url`` or ``image_urls``)."""
+    if not urls:
+        return
+    if spec.reference_list:
+        payload[spec.reference_key] = list(urls)
+    else:
+        payload[spec.reference_key] = urls[0]
+
+
 def _status_url(job: dict[str, Any], model_path: str) -> str:
     for key in ("status_url", "statusUrl", "poll_url"):
         value = job.get(key)
@@ -264,19 +285,17 @@ class HiggsfieldImageProvider(_HiggsfieldBase, ImageGenProvider):
         resolution: str | None,
         sources: list[str],
     ) -> dict[str, Any]:
+        wanted = self._reference_values(spec, sources)
+        _require_source(spec, wanted)
         client = HiggsfieldAPI(settings.api_key)
         try:
-            payload: dict[str, Any] = {"prompt": prompt, "aspect_ratio": aspect}
+            payload: dict[str, Any] = {"prompt": prompt}
+            if spec.aspect_ratios:
+                payload["aspect_ratio"] = aspect
             if resolution:
                 payload["resolution"] = resolution
             payload.update(settings.extra_params(spec))
-            refs = [client.reference_url(value) for value in self._reference_values(spec, sources)]
-            if refs:
-                # The console's edit models take one source image plus extras; the
-                # exact list key is unverified against the live API (see SPEC).
-                payload["image_url"] = refs[0]
-                if len(refs) > 1:
-                    payload["reference_image_urls"] = refs[1:]
+            _attach_references(payload, spec, [client.reference_url(value) for value in wanted])
             _guard_cost(settings, client.estimate(spec.id, payload) if settings.max_cost_usd else None, IMAGE)
             job = client.submit(spec.id, payload)
             final = client.poll(_status_url(job, spec.id), timeout_s=settings.image_timeout_s, kind=IMAGE)
@@ -407,27 +426,26 @@ class HiggsfieldVideoProvider(_HiggsfieldBase, VideoGenProvider):
     def _api(
         self, settings: Settings, spec: ModelSpec, request: dict[str, Any]
     ) -> dict[str, Any]:
+        given = [request.get("image_url"), *(request.get("reference_image_urls") or [])]
+        wanted = self._reference_values(spec, [value for value in given if value])
+        _require_source(spec, wanted)
         client = HiggsfieldAPI(settings.api_key)
         try:
             payload: dict[str, Any] = {"prompt": request["prompt"]}
-            if request.get("aspect_ratio"):
+            # Only fields the endpoint documents: Kling 2.5 / Hailuo 2.3 have no
+            # aspect_ratio, and Hailuo Standard has no resolution.
+            if request.get("aspect_ratio") and spec.aspect_ratios:
                 payload["aspect_ratio"] = request["aspect_ratio"]
             if request.get("duration"):
                 payload["duration"] = request["duration"]
-            if request.get("resolution"):
+            if request.get("resolution") and spec.resolutions:
                 payload["resolution"] = request["resolution"]
             if request.get("negative_prompt") and spec.supports_negative_prompt:
                 payload["negative_prompt"] = request["negative_prompt"]
             if request.get("seed") is not None and spec.supports_seed:
                 payload["seed"] = request["seed"]
             payload.update(settings.extra_params(spec))
-            if request.get("image_url"):
-                refs = [request["image_url"], *(request.get("reference_image_urls") or [])]
-                payload["image_url"] = client.reference_url(refs[0])
-                if len(refs) > 1:
-                    payload["reference_image_urls"] = [
-                        client.reference_url(value) for value in refs[1:]
-                    ]
+            _attach_references(payload, spec, [client.reference_url(value) for value in wanted])
             _guard_cost(settings, client.estimate(spec.id, payload) if settings.max_cost_usd else None, VIDEO)
             job = client.submit(spec.id, payload)
             return client.poll(_status_url(job, spec.id), timeout_s=settings.video_timeout_s, kind=VIDEO)
