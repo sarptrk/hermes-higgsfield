@@ -40,7 +40,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.11", "3.14"]
+        python-version: ["3.14"]
     env:
       HERMES_TAG: v0.23.4
     steps:
@@ -48,9 +48,9 @@ jobs:
 
       - uses: actions/setup-python@v7
         with:
-          # Hermes supports >=3.11,<3.15. 3.14 is what it runs on and gates
-          # most of its dependencies on that marker; 3.11 is its declared
-          # floor, so both ends of the range are tested.
+          # Hermes declares >=3.11,<3.15 but gates its dependencies on 3.14
+          # (at v0.23.4 ruamel.yaml is declared only for >=3.14, so Hermes
+          # cannot start on 3.11). Test what Hermes actually installs on.
           python-version: ${{ matrix.python-version }}
 
       - name: Create the venv and install the tools

@@ -50,7 +50,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   means the login probe says logged in, not merely installed; the palette command reveals the
   pane through `host.revealPane` instead of closing the sidebar; the estimate prices the model
   that will actually run.
-- **Docs and packaging.** The README matches the behaviour above; CI runs Python 3.11 and 3.14
+- **Docs and packaging.** The README matches the behaviour above; CI runs Python 3.14 (Hermes v0.23.4 declares `ruamel.yaml` only for 3.14, so a 3.11 job cannot start Hermes)
   and installs the plugin's own dependency ranges; `AGENTS.md`, `STATUS.md`, `SPEC.md` and
   `catalog-entry-draft.yaml` are ignored.
 

@@ -4,7 +4,7 @@
 
 Higgsfield image and video generation as a native Hermes backend, through the Cloud API on prepaid USD or through the official Higgsfield CLI on your plan credits.
 
-MIT license · Python 3.11–3.14 · requires Hermes `>=0.23.4` · status: beta
+MIT license · Python 3.14 (tested) · requires Hermes `>=0.23.4` · status: beta
 
 ## At a glance
 
@@ -44,7 +44,7 @@ Text-to-image, image editing with a source image, text-to-video and image-to-vid
 | | Requirement | Notes |
 |---|---|---|
 | Hermes | **0.23.4 or newer** | `requires_hermes` in `plugin.yaml`. |
-| Python | **3.11–3.14** | Same range as Hermes (`requires-python` `>=3.11,<3.15` in `pyproject.toml`). The plugin imports `requests` and `httpx`; `pyproject.toml` declares them with ranges that include Hermes' own pins, so installing the plugin does not move them. |
+| Python | **3.14** (tested) | `pyproject.toml` declares Hermes' own range (`>=3.11,<3.15`) and the code stays 3.11-compatible (ruff `target-version`), but CI tests 3.14 only: at Hermes v0.23.4, `ruamel.yaml` is declared only for 3.14, so Hermes itself does not start on a fresh 3.11 install. The plugin imports `requests` and `httpx`; `pyproject.toml` declares them with ranges that include Hermes' own pins, so installing the plugin does not move them. |
 | Higgsfield account | One of the two routes | Cloud API key, or the CLI logged into a plan. |
 | Higgsfield CLI | **Only for CLI mode** | `npm install -g @higgsfield/cli`; binary `higgsfield`. The argv was checked against 1.2.2. |
 | Network | Outbound HTTPS | `api.higgsfield.ai` in API mode; the CLI's own endpoints in CLI mode. |
