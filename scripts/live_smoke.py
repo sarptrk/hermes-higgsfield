@@ -18,7 +18,9 @@ Examples::
     # price it (needs a login / key, spends nothing)
     python3 scripts/live_smoke.py --route api --kind video --estimate-only
 
-    # the real thing: API route, key taken from this process's environment
+    # the real thing: API route; the plugin finds the exported key itself
+    # (agent.secret_scope.get_secret falls through to the process environment
+    # when no profile scope is active). The script never reads the key.
     HIGGSFIELD_API_KEY=id:secret python3 scripts/live_smoke.py \\
         --route api --kind both --max-usd 0.25 --i-accept-spend
 
@@ -69,6 +71,10 @@ DEFAULTS: dict[tuple[str, str], tuple[str, int | None]] = {
 }
 IMAGE_PROMPT = "A small red paper boat on calm water, soft morning light"
 VIDEO_PROMPT = "A small red paper boat drifting on calm water, gentle ripples"
+
+
+#: Stand-in key for ``--dry-run`` only: nothing is sent, so no real key is needed.
+DRY_RUN_KEY = "dry-run:dry-run"
 
 
 class SpendAbort(Exception):
@@ -426,7 +432,12 @@ def run_one(plugin, args, rec: Recorder, route: str, kind: str, log_path: Path |
     print(f"\n=== {route} {kind}: model={model} route-resolved={settings.mode} "
           f"{'(DRY RUN)' if args.dry_run else ''}")
     if settings.mode != route:
+        # The plugin's own preflight: for the API route, "no key" means the
+        # plugin's secret lookup found none (the script never reads the key).
         print(f"refusing: the {route} route is not usable here: {settings.availability()[1]}")
+        if route == "api":
+            print("for a single-profile run, export HIGGSFIELD_API_KEY in this shell; "
+                  "the plugin reads it through agent.secret_scope.get_secret")
         return {"success": False, "error_type": "route_unavailable"}
 
     kwargs: dict[str, Any] = {"model": model}
@@ -533,14 +544,17 @@ def main(argv: list[str] | None = None) -> int:
         print(f"cannot find Hermes Agent: {how}; pass --hermes-src", file=sys.stderr)
         return 2
     plugin = load_plugin(str(hermes_src))
-    settings_mod = plugin.settings
-    # The key is read from this process's environment only (never a file), and only
-    # to hand to the plugin; it is not printed or logged. A dry run sends nothing,
-    # so a placeholder is enough to pick the API route.
-    key = os.environ.get("HIGGSFIELD_API_KEY", "").strip()
-    if args.dry_run and not key:
-        key = "dry-run:dry-run"
-    settings_mod.get_secret_str = lambda name, default="": key if name == "HIGGSFIELD_API_KEY" else default
+    # The script never reads the API key. A real run leaves the plugin's own
+    # lookup alone (``Settings`` -> ``agent.secret_scope.get_secret``, which falls
+    # through to the process environment when no profile scope is active, so a
+    # key exported in this shell works for a single-profile run). Whether a key is
+    # there is decided by the plugin's ``availability()`` in ``run_one``. Only a
+    # dry run, which sends nothing, swaps in a placeholder so the API route can be
+    # shown without any real key.
+    if args.dry_run:
+        plugin.settings.get_secret_str = (
+            lambda name, default="": DRY_RUN_KEY if name == plugin.settings.API_KEY_ENV else default
+        )
 
     rec = Recorder()
     install_api_hooks(plugin, rec, dry=args.dry_run, max_usd=args.max_usd,

@@ -6,6 +6,7 @@ scripted HTTP layer, never the real services.
 
 from __future__ import annotations
 
+import ast
 import importlib.util
 import json
 import os
@@ -39,7 +40,11 @@ def smoke(monkeypatch):
     for name in ("_send", "estimate", "submit", "upload_file"):
         monkeypatch.setattr(api, name, getattr(api, name))
     monkeypatch.setattr(PLUGIN.cli_runner.HiggsfieldCLI, "_exec", PLUGIN.cli_runner.HiggsfieldCLI._exec)
-    monkeypatch.setattr(PLUGIN.settings, "get_secret_str", PLUGIN.settings.get_secret_str)
+    # The plugin's real lookup (agent.secret_scope.get_secret_str): with no profile
+    # scope active it falls through to os.environ, which each test controls.
+    from agent.secret_scope import get_secret_str
+
+    monkeypatch.setattr(PLUGIN.settings, "get_secret_str", get_secret_str)
     monkeypatch.delenv("HIGGSFIELD_API_KEY", raising=False)
     return module
 
@@ -271,3 +276,41 @@ def test_api_paid_run_logs_estimate_request_id_and_url(smoke, tmp_path, monkeypa
     assert "id:secret" not in log.read_text()
     methods = [method for method, _ in net.calls]
     assert methods.index("POST") == 0 and "/estimate/" in net.calls[0][1]  # price before pay
+
+
+# -- the key is the plugin's business (review #2 SF8) ---------------------------
+
+
+def test_the_script_never_reads_the_api_key_itself():
+    """No ``os.environ[...]`` / ``getenv`` of HIGGSFIELD_API_KEY anywhere in the script."""
+    tree = ast.parse(SCRIPT.read_text(encoding="utf-8"))
+    exact = [node.lineno for node in ast.walk(tree)
+             if isinstance(node, ast.Constant) and node.value == "HIGGSFIELD_API_KEY"]
+    assert exact == []
+
+
+def test_a_real_run_goes_through_the_plugins_secret_lookup(smoke, tmp_path, monkeypatch):
+    """The script does not rebind get_secret_str for a real run; the plugin's lookup finds the key."""
+    asked = []
+
+    def lookup(name, default=""):
+        asked.append(name)
+        return "id:secret" if name == "HIGGSFIELD_API_KEY" else default
+
+    monkeypatch.setattr(PLUGIN.settings, "get_secret_str", lookup)
+    net = Net({"cost_usd": 0.12})
+    monkeypatch.setattr("requests.Session.request", net.install())
+    smoke.main(api_args(tmp_path, "--estimate-only"))
+    assert PLUGIN.settings.get_secret_str is lookup  # not rebound by the script
+    assert "HIGGSFIELD_API_KEY" in asked
+    assert [method for method, _ in net.calls] == ["POST"] and "/estimate/" in net.calls[0][1]
+
+
+def test_without_a_key_the_plugins_preflight_refuses(smoke, tmp_path, monkeypatch, capsys):
+    net = Net({"cost_usd": 0.12})
+    monkeypatch.setattr("requests.Session.request", net.install())
+    assert smoke.main(api_args(tmp_path, "--estimate-only")) == 1
+    out = capsys.readouterr().out
+    assert "route is not usable here" in out
+    assert "export HIGGSFIELD_API_KEY in this shell" in out
+    assert net.calls == []
