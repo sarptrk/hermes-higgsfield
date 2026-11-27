@@ -312,11 +312,13 @@ class _Staging:
     def materialise(self, value: str, index: int) -> str:
         if _UUID_RE.match(value):
             return value
-        if value.startswith("data:"):
+        if value[:5].lower() == "data:":
             return self._write_data_uri(value, index)
         if value.lower().startswith(("http://", "https://")):
             return self._download(value, index)
-        path = Path(value).expanduser()
+        # The CLI is not a shell (``~`` would stay literal) and runs in its own
+        # cwd: hand it the absolute, symlink-free path _guard_local_source checked.
+        path = Path(value).expanduser().resolve()
         if not path.is_file():
             raise HiggsfieldError(
                 f"Reference image not found: {value}",
@@ -424,7 +426,7 @@ def _guard_local_source(value: str) -> None:
     from agent.file_safety import raise_if_read_blocked
 
     try:
-        raise_if_read_blocked(str(Path(value).expanduser()))
+        raise_if_read_blocked(str(Path(value).expanduser().resolve()))
     except ValueError as exc:
         raise HiggsfieldError(
             f"Cannot use that reference image: {exc}",

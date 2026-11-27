@@ -41,9 +41,6 @@ from .settings import PROVIDER_NAME, Getter, Settings
 logger = logging.getLogger(__name__)
 
 DISPLAY_NAME = "Higgsfield"
-MAX_IMAGE_REFERENCES = 16  # gpt_image_2_5, the widest image model in the CLI
-API_MAX_VIDEO_SECONDS = 10
-CLI_MAX_VIDEO_SECONDS = 12
 
 # What the host's save helpers can raise when a result URL is not fetchable.
 # Falling back to the bare URL is better than failing a job that already ran.
@@ -388,14 +385,10 @@ class HiggsfieldVideoProvider(_HiggsfieldBase, VideoGenProvider):
     def capabilities(self) -> dict[str, Any]:
         spec = self._resolve(self.settings())
         durations = [value for value in spec.durations if value > 0]
-        low = spec.min_duration or (min(durations) if durations else 1)
-        high = max([spec.max_duration, *durations, low])
-        return {
+        caps: dict[str, Any] = {
             "modalities": list(spec.modalities),
             "aspect_ratios": list(spec.aspect_ratios),
             "resolutions": list(spec.resolutions),
-            "max_duration": high,
-            "min_duration": low,
             "supports_audio": spec.supports_audio,
             "supports_negative_prompt": spec.supports_negative_prompt,
             "supports_seed": spec.supports_seed,
@@ -403,6 +396,13 @@ class HiggsfieldVideoProvider(_HiggsfieldBase, VideoGenProvider):
             # Hermes counts these on top of image_url; the catalog counts all inputs.
             "max_reference_images": spec.extra_references,
         }
+        if durations or spec.min_duration or spec.max_duration:
+            low = spec.min_duration or (min(durations) if durations else 1)
+            caps["min_duration"] = low
+            caps["max_duration"] = max([spec.max_duration, *durations, low])
+        # Neither: the endpoint documents no duration, so advertise none rather
+        # than a made-up "1-1 seconds" bound (Hermes then sets no min/max).
+        return caps
 
     def generate(
         self,

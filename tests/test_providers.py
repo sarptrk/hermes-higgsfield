@@ -193,9 +193,6 @@ def test_cli_route_delegates_to_the_binary(monkeypatch, getter):
             calls["binary"] = binary
             calls["timeout"] = timeout_s
 
-        def cost(self, spec, prompt=""):
-            return 0.1
-
         def generate(self, spec, **kwargs):
             calls["spec"] = spec.id
             calls["kwargs"] = kwargs
@@ -209,6 +206,8 @@ def test_cli_route_delegates_to_the_binary(monkeypatch, getter):
     monkeypatch.setattr(
         providers, "save_url_image", lambda url, prefix="image": "/cache/cli.png"
     )
+    # Never depend on a real `higgsfield` on PATH.
+    monkeypatch.setattr(PLUGIN.settings.shutil, "which", lambda name: "/usr/bin/higgsfield")
     get = getter({"auth_mode": "cli", "cli_path": "", "image_model": "flux_2"})
     provider = providers.HiggsfieldImageProvider(get)
     result = provider.generate("a poster", "portrait")
@@ -497,3 +496,161 @@ def test_too_many_images_on_the_cli_route_are_refused_before_any_spawn(monkeypat
     result = provider.generate("pan", image_url=uuids[0], reference_image_urls=uuids[1:])
     assert result["error_type"] == "invalid_input"
     assert "at most 1 source image" in result["error"]
+
+
+# -- nits: durations, data: case, local paths through the providers ----------
+
+
+def test_a_video_model_without_duration_fields_advertises_no_bounds(monkeypatch, getter):
+    spec = catalog.ModelSpec(id="fake_nodur", display="No duration", kind="video")
+    monkeypatch.setitem(catalog.CLI_VIDEO_MODELS, spec.id, spec)
+    monkeypatch.setattr(PLUGIN.settings.shutil, "which", lambda name: "/usr/bin/higgsfield")
+    caps = providers.HiggsfieldVideoProvider(
+        getter({"auth_mode": "cli", "video_model": "fake_nodur"})
+    ).capabilities()
+    assert "min_duration" not in caps and "max_duration" not in caps
+
+
+def test_a_video_model_with_durations_still_advertises_them(getter):
+    caps = providers.HiggsfieldVideoProvider(api_settings(getter)).capabilities()
+    assert (caps["min_duration"], caps["max_duration"]) == (5, 10)
+
+
+def test_uppercase_data_uri_is_uploaded_on_the_api_route(monkeypatch, getter):
+    session = patch_api(
+        monkeypatch,
+        [
+            FakeResponse(200, {"upload_url": "https://put/x", "public_url": "https://cdn/s.png"}),
+            FakeResponse(200),
+            FakeResponse(200, {"request_id": "r1", "status_url": "https://api/s/1"}),
+            FakeResponse(200, {"status": "completed", "images": [{"url": "https://cdn/o.png"}]}),
+        ],
+    )
+    provider = providers.HiggsfieldImageProvider(
+        api_settings(getter, image_model="xai/grok-imagine-image-2.0")
+    )
+    result = provider.generate("edit", image_url="DATA:image/png;base64,cG5n")
+    assert result["success"] is True, result
+    submit = [c for c in session.calls if c["method"] == "POST"][-1]
+    assert submit["json"]["image_urls"] == ["https://cdn/s.png"]
+
+
+def test_uppercase_data_uri_is_staged_on_the_cli_route(tmp_path):
+    import json
+
+    from fakes import FakeCompleted
+    from test_cli_runner import Recorder, make_cli
+
+    recorder = Recorder(FakeCompleted(0, json.dumps({"status": "completed"})))
+    make_cli(recorder, temp_dir=str(tmp_path)).generate(
+        catalog.CLI_IMAGE_MODELS["nano_banana_2"],
+        prompt="x", aspect_ratio="1:1", image_url="Data:image/png;base64,cG5n",
+    )
+    argv = recorder.calls[0][0]
+    staged = argv[argv.index("--image") + 1]
+    assert staged.endswith(".png") and not staged.lower().startswith("data:")
+
+
+def _cli_provider(monkeypatch, getter, model="nano_banana_2"):
+    """A CLI-route image provider whose spawns are recorded, never run."""
+    import json
+
+    from fakes import FakeCompleted
+    from test_cli_runner import Recorder
+
+    recorder = Recorder(
+        FakeCompleted(0, json.dumps({"status": "completed", "images": [{"url": "https://cdn/o.png"}]}))
+    )
+    real = PLUGIN.cli_runner.HiggsfieldCLI
+    monkeypatch.setattr(
+        providers, "HiggsfieldCLI", lambda binary, timeout_s=1200: real(binary, runner=recorder)
+    )
+    monkeypatch.setattr(PLUGIN.settings.shutil, "which", lambda name: "/usr/bin/higgsfield")
+    monkeypatch.setattr(providers, "save_url_image", lambda url, prefix="image": "/cache/o.png")
+    provider = providers.HiggsfieldImageProvider(getter({"auth_mode": "cli", "image_model": model}))
+    return provider, recorder
+
+
+def _png(path):
+    from test_cli_runner import PNG
+
+    path.write_bytes(PNG)
+    return path
+
+
+@pytest.fixture
+def blocked_symlink(tmp_path):
+    """``innocent.png`` -> a project ``.env`` (a denied read in Hermes' file_safety)."""
+    secret = tmp_path / ".env"
+    secret.write_text("NOT_A_REAL_SECRET=1\n")
+    link = tmp_path / "innocent.png"
+    link.symlink_to(secret)
+    return link
+
+
+def test_a_symlink_to_a_denied_file_is_refused_on_the_cli_route(monkeypatch, getter, blocked_symlink):
+    provider, recorder = _cli_provider(monkeypatch, getter)
+    result = provider.generate("x", image_url=str(blocked_symlink))
+    assert result["error_type"] == "invalid_input"
+    assert "Cannot use that reference image" in result["error"]
+    assert recorder.calls == []
+
+
+def test_a_symlink_to_a_denied_file_is_refused_on_the_api_route(monkeypatch, getter, blocked_symlink):
+    session = patch_api(monkeypatch, [])
+    provider = providers.HiggsfieldImageProvider(
+        api_settings(getter, image_model="xai/grok-imagine-image-2.0")
+    )
+    result = provider.generate("x", image_url=str(blocked_symlink))
+    assert result["error_type"] == "invalid_input"
+    assert session.calls == [] and session.puts == []
+
+
+@pytest.mark.parametrize("name", ["pic.png", "ünïcødé 图 片.png"])
+def test_tilde_and_unicode_paths_reach_the_cli_absolute_and_resolved(monkeypatch, getter, tmp_path, name):
+    home = tmp_path / "home"
+    home.mkdir()
+    real = _png(home / name)
+    link = home / f"link-{name}"
+    link.symlink_to(real)
+    monkeypatch.setenv("HOME", str(home))
+    provider, recorder = _cli_provider(monkeypatch, getter)
+    result = provider.generate("x", image_url=f"~/link-{name}")
+    assert result["success"] is True, result
+    argv = recorder.calls[0][0]
+    assert argv[argv.index("--image") + 1] == str(real.resolve())
+
+
+@pytest.mark.parametrize("name", ["pic.png", "ünïcødé 图 片.png"])
+def test_tilde_and_unicode_paths_are_uploaded_on_the_api_route(monkeypatch, getter, tmp_path, name):
+    home = tmp_path / "home"
+    home.mkdir()
+    _png(home / name)
+    monkeypatch.setenv("HOME", str(home))
+    session = patch_api(
+        monkeypatch,
+        [
+            FakeResponse(200, {"upload_url": "https://put/x", "public_url": "https://cdn/s.png"}),
+            FakeResponse(200),
+            FakeResponse(200, {"request_id": "r1", "status_url": "https://api/s/1"}),
+            FakeResponse(200, {"status": "completed", "images": [{"url": "https://cdn/o.png"}]}),
+        ],
+    )
+    provider = providers.HiggsfieldImageProvider(
+        api_settings(getter, image_model="xai/grok-imagine-image-2.0")
+    )
+    result = provider.generate("x", image_url=f"~/{name}")
+    assert result["success"] is True, result
+    assert len(session.puts) == 1
+
+
+def test_the_cli_route_never_applies_max_cost_usd(monkeypatch, getter):
+    """max_cost_usd is an API-route cap: no estimate, no `generate cost`, no refusal."""
+    _, recorder = _cli_provider(monkeypatch, getter)
+    provider = providers.HiggsfieldImageProvider(
+        getter({"auth_mode": "cli", "image_model": "nano_banana_2", "max_cost_usd": 0.01})
+    )
+    result = provider.generate("x")
+    assert result["success"] is True, result
+    assert len(recorder.calls) == 1
+    assert recorder.calls[0][0][1:3] == ["generate", "create"]

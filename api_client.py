@@ -336,9 +336,9 @@ class HiggsfieldAPI:
         raw = (value or "").strip()
         if not raw:
             raise HiggsfieldError("Empty image reference.", "invalid_input")
-        if raw.startswith(("http://", "https://")):
+        if raw.lower().startswith(("http://", "https://")):
             return raw
-        if raw.startswith("data:"):
+        if raw[:5].lower() == "data:":
             header, _, encoded = raw.partition(",")
             media = header[5:].split(";", 1)[0] or "image/png"
             extension = mimetypes.guess_extension(media) or ".png"
@@ -349,7 +349,8 @@ class HiggsfieldAPI:
                     "Could not decode the inline image reference.", "invalid_input"
                 ) from exc
             return self.upload_file(blob, f"reference{extension}", media)
-        path = Path(raw).expanduser()
+        # Check and read the same absolute, symlink-free path.
+        path = Path(raw).expanduser().resolve()
         from agent.file_safety import raise_if_read_blocked
 
         try:
