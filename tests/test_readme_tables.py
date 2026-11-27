@@ -1,10 +1,10 @@
-"""The README's discovered-model tables must match what the plugin advertises.
+"""The models docs' discovered-model tables must match what the plugin advertises.
 
 Catalog rule 13 asks for accurate disclosure, and the fastest way to lose a
 review is a table that promises a control the capability report never sends.
-These tests compare the two discovered-model tables against
-:func:`discovery.advertised` and :func:`discovery.derive_spec` instead of
-trusting the prose: the tables are data, so they can be checked.
+These tests compare the two discovered-model tables in ``docs/models.md``
+against :func:`discovery.advertised` and :func:`discovery.derive_spec` instead
+of trusting the prose: the tables are data, so they can be checked.
 """
 
 from __future__ import annotations
@@ -26,7 +26,7 @@ SCHEMAS = {
 ENTRIES = {entry["job_type"]: entry for entry in LIST}
 CURATED_IDS = [*catalog.CLI_IMAGE_MODELS, *catalog.CLI_VIDEO_MODELS]
 ADVERTISED = discovery.advertised(LIST, SCHEMAS, CURATED_IDS)
-README = (ROOT / "README.md").read_text(encoding="utf-8")
+README = (ROOT / "docs" / "models.md").read_text(encoding="utf-8")
 
 
 def _tables() -> dict[str, tuple[int, list[list[str]]]]:

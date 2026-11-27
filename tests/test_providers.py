@@ -957,7 +957,7 @@ def _cli_provider(monkeypatch, getter, model="nano_banana_2"):
 
 
 def test_cli_timeout_s_bounds_the_cli_wait_and_the_subprocess(monkeypatch, getter):
-    """The configured cli_timeout_s is what the CLI run is bounded by (README: hard limit)."""
+    """The configured cli_timeout_s is what the CLI run is bounded by (docs: hard limit)."""
     import json
 
     from fakes import FakeCompleted

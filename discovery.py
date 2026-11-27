@@ -56,7 +56,7 @@ LIST_TIMEOUT_S = 25.0
 SCHEMA_TIMEOUT_S = 25.0
 VERSION_TIMEOUT_S = 10.0
 #: A schema that names ``image_references`` but states no cap on it: the plugin
-#: offers one reference image and says so in the README (its own assumption).
+#: offers one reference image and says so in the docs (its own assumption).
 ASSUMED_MAX_SOURCES = 1
 #: Model types that can become a Hermes image/video model at all.
 KINDS = (IMAGE, VIDEO)

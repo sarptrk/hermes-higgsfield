@@ -50,7 +50,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   means the login probe says logged in, not merely installed; the palette command reveals the
   pane through `host.revealPane` instead of closing the sidebar; the estimate prices the model
   that will actually run.
-- **Docs and packaging.** The README matches the behaviour above; CI runs Python 3.14 (Hermes v0.23.4 declares `ruamel.yaml` only for 3.14, so a 3.11 job cannot start Hermes)
+- **Docs and packaging.** The README and `docs/` match the behaviour above; CI runs Python 3.14 (Hermes v0.23.4 declares `ruamel.yaml` only for 3.14, so a 3.11 job cannot start Hermes)
   and installs the plugin's own dependency ranges; `AGENTS.md`, `STATUS.md`, `SPEC.md` and
   `catalog-entry-draft.yaml` are ignored.
 
@@ -149,7 +149,7 @@ Real key, four generations, $0.448 in total, all succeeded:
 
 ### Known limitations
 
-- **No paid CLI generation yet.** Parameter names and enums are checked against the live `model get` schemas, and `generate cost` priced all 14 models with the fixed argvs (2026-11-27, live estimates in the README). The one paid attempt was refused before any charge because the account was on a free trial, so the `--json` output shape of a completed CLI job is still unverified.
+- **No paid CLI generation yet.** Parameter names and enums are checked against the live `model get` schemas, and `generate cost` priced all 14 models with the fixed argvs (2026-11-27, live estimates in the docs). The one paid attempt was refused before any charge because the account was on a free trial, so the `--json` output shape of a completed CLI job is still unverified.
 - Minimax Hailuo on the CLI has no resolution control: its string enum of digits cannot be passed through CLI flags.
 - Not run live: `alibaba/qwen-image-3/edit`, the Kling 2.5 Turbo entries, Hailuo 2.3 text-to-video, the 26 models added in this branch (free estimate probes only, no paid generation) and every CLI model.
 - `max_cost_usd` is API-only and still refuses what it cannot price: token-priced descriptions, an unlisted resolution, no duration and multi-shot payloads.
