@@ -235,11 +235,13 @@ function HiggsfieldPane() {
     }
   }, [focusTick])
 
-  // Open on the model the plugin currently resolves rather than a guess.
+  // Open on the model that would actually run: the pin when there is one,
+  // otherwise the id the plugin resolves. Never a value it did not report.
   useEffect(() => {
     if (!catalogue) return
-    if (catalogue.image && catalogue.image.pinned) setImageModel(catalogue.image.pinned)
-    if (catalogue.video && catalogue.video.pinned) setVideoModel(catalogue.video.pinned)
+    const pick = (block) => (block && (block.pinned || block.active)) || ''
+    if (pick(catalogue.image)) setImageModel(pick(catalogue.image))
+    if (pick(catalogue.video)) setVideoModel(pick(catalogue.video))
   }, [catalogue])
 
   const rowsByKind = {

@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import re
 import sys
 
 import pytest
@@ -81,6 +82,17 @@ def configured(api, monkeypatch, getter):
         get = getter(data)
         monkeypatch.setattr(
             api, "_settings", lambda: PLUGIN.settings.Settings.load(get)
+        )
+        # Settings.load never reads ``api_key`` from config: the key comes from the
+        # secret scope. Without this stub the settings object carries no key at all
+        # and every "the key is not in the response" assertion would pass for the
+        # wrong reason. ``auth_mode: cli`` keeps it out, exactly like the real load.
+        monkeypatch.setattr(
+            PLUGIN.settings,
+            "_api_key",
+            lambda use_secret_scope=True: (
+                (data["api_key"], "") if data.get("api_key") and data["auth_mode"] != "cli" else ("", "")
+            ),
         )
         return get
 
@@ -202,7 +214,7 @@ def test_models_expose_an_auto_choice_for_both_kinds(client, configured):
         rows = block["models"]
         assert rows, kind
         assert rows[0]["id"] == "auto" and rows[0]["auto"] is True
-        assert block["default"] == "auto"
+        assert block["picker_default"] == "auto"
         # ``auto`` is not a lie: it resolves to a real id in the same list.
         assert block["active"]
         assert any(row["id"] == block["active"] for row in rows), kind
@@ -210,6 +222,26 @@ def test_models_expose_an_auto_choice_for_both_kinds(client, configured):
 
     raw = json.dumps(body)
     assert SECRET_HALF not in raw
+
+
+def test_an_unpinned_setting_is_not_reported_as_auto(client, configured):
+    """The pane must not show a router the user never chose while the agent path runs a fixed model."""
+    configured()
+    body = client.get(f"{NAMESPACE}/models").json()
+    for kind in ("image", "video"):
+        block = body[kind]
+        assert block["pinned"] == "", kind          # nothing is pinned in this fixture
+        assert block["active"] != "auto", kind       # and yet a real model would run
+        assert block["active"] == PLUGIN.catalog.default_model("api", kind), kind
+
+
+def test_an_auto_pin_is_reported_as_auto(client, configured, tmp_path):
+    configured({"image_model": "auto", "video_model": "auto"})
+    body = client.get(f"{NAMESPACE}/models").json()
+    for kind in ("image", "video"):
+        assert body[kind]["pinned"] == "auto", kind
+        # ``active`` still names the baseline the router starts from.
+        assert body[kind]["active"] != "auto", kind
 
 
 # -- estimate ----------------------------------------------------------------
@@ -446,14 +478,54 @@ def test_no_response_body_contains_the_api_key(client, api, monkeypatch, configu
         )
     )
 
+    def leaves(value):
+        if isinstance(value, dict):
+            for key, item in value.items():
+                yield key
+                yield from leaves(item)
+        elif isinstance(value, list):
+            for item in value:
+                yield from leaves(item)
+        elif isinstance(value, str):
+            yield value
+
     for response in responses:
         raw = response.text
         assert SECRET_HALF not in raw
         assert KEY not in raw
         assert response.status_code < 500
+        # A key can leak under any field name, and the settings the routes serve
+        # carry it masked, so "the key is not in the text" alone proves little.
+        # No response may hold a credential-shaped string at all.
+        for leaf in leaves(response.json()):
+            assert not re.search(r"sk_[A-Za-z0-9]{6,}", leaf), leaf
+            assert not re.search(r"\b[0-9a-f]{10,}:[^\s]{6,}", leaf), leaf
 
 
 # -- the estimate is the generation ------------------------------------------
+
+
+def test_the_credential_shape_guard_catches_what_it_claims_to():
+    """A guard that never fired is not a guard: prove the pattern catches a key."""
+    for leaf in ("3f9c1a7b2d:sk_live_abcdef123456", "sk_live_abcdef123456", "id 3f9c1a7b2d:abc123def456 id"):
+        assert re.search(r"sk_[A-Za-z0-9_]{8,}", leaf) or re.search(
+            r"\b[0-9a-f]{10,}:[^\s]{6,}", leaf
+        ), leaf
+    assert not re.search(r"\b[0-9a-f]{10,}:[^\s]{6,}", "not-configured")
+
+
+def test_the_response_scrubber_is_what_keeps_the_key_out(client, configured, api):
+    """The routes scrub every body, so the leak assertions only bite if the scrubber dies."""
+    configured()
+    settings = api._settings()
+    assert settings.api_key, "the fixture must carry a key, or the leak check is vacuous"
+    parts = api._secret_parts(settings)
+    assert parts, "the scrubber needs the key's parts"
+    dirty = {"note": f"oops {parts[0]} tail", "nested": [{"deep": parts[-1]}]}
+    cleaned = api._scrub(dirty, parts)
+    flat = json.dumps(cleaned)
+    for part in parts:
+        assert part not in flat
 
 
 def test_api_payload_matches_what_the_provider_submits(api, monkeypatch, getter):

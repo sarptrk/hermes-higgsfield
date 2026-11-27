@@ -648,9 +648,13 @@ def models_payload() -> tuple[int, dict[str, Any]]:
         )
         blocks[kind] = {
             "models": rows,
+            # What a generation would run right now, and what is actually pinned.
+            # ``pinned`` is never invented: an empty setting means "the route
+            # default", not "auto", or the pane would show a router the user
+            # never chose while the agent path ran a fixed model.
             "active": settings.resolve_model(kind, None).id,
-            "pinned": pinned or "auto",
-            "default": "auto",
+            "pinned": pinned,
+            "picker_default": "auto",
         }
     return 200, {
         "ok": True,
