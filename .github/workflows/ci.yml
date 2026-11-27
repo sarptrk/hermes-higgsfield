@@ -40,9 +40,9 @@ jobs:
     env:
       HERMES_TAG: v0.23.4
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           # Hermes runs on 3.14 and gates most of its dependencies on that
           # marker; an older interpreter installs a Hermes without them.
