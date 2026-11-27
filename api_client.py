@@ -29,6 +29,7 @@ from __future__ import annotations
 import base64
 import mimetypes
 import random
+import re
 import time
 import uuid
 from collections.abc import Callable
@@ -40,6 +41,7 @@ from urllib.parse import urlsplit
 import requests
 
 from . import errors
+from .catalog import API_VIDEO_MODELS, ModelSpec
 from .errors import HiggsfieldError
 
 BASE_URL = "https://api.higgsfield.ai"
@@ -326,7 +328,11 @@ class HiggsfieldAPI:
         Two answer shapes are live (2026-11): ``{"type": "estimate", "credits":
         "1.500", "usd": "0.094", ...}`` and, for per-second video pricing,
         ``{"type": "description", "pricing_description": "..."}`` with no
-        ``usd``. The full body is kept in ``last_estimate`` either way; when the
+        ``usd``. A description is priced from its own rate table and the payload
+        when it can be read unambiguously (see :func:`per_second_cost`); every
+        other shape, and every ambiguity, stays ``None`` so a cap refuses it.
+        The full body is kept in ``last_estimate`` either way, plus a
+        ``derivation`` when the per-second parse produced the figure; when the
         call itself fails it stays ``None``.
         """
         self.last_estimate = None
@@ -342,7 +348,16 @@ class HiggsfieldAPI:
                 raise
             return None
         self.last_estimate = body if isinstance(body, dict) else {}
-        return cost_of(self.last_estimate)
+        found = cost_of(self.last_estimate)
+        if found is None and isinstance(self.last_estimate, dict):
+            found, derivation = _per_second_price(
+                self.last_estimate,
+                payload if isinstance(payload, dict) else {},
+                _documented_spec(model_path),
+            )
+            if derivation is not None:
+                self.last_estimate = {**self.last_estimate, "derivation": derivation}
+        return found
 
     # -- files --------------------------------------------------------------
 
@@ -700,6 +715,119 @@ def cost_of(body: dict[str, Any]) -> float | None:
             if found is not None:
                 return found
     return None
+
+
+# -- per-second pricing (estimate ``type: description``) ---------------------
+#
+# Kling, Seedance and Wan answer ``POST /estimate/<path>`` with no ``usd``, only
+# a text table: "Standard self-serve rates in USD per video second: 720p:
+# $0.0839; 1080p: $0.1049. Total price = selected rate × output duration in
+# seconds." That is enough to apply ``max_cost_usd``, but only when the rate and
+# duration are unambiguous; anything else stays unknown so the cap refuses it.
+_PER_SECOND_RATES = re.compile(
+    r"rates? in USD per video second:\s*(?P<rates>.+?)\.\s*"
+    r"Total price = selected rate",
+    re.IGNORECASE | re.DOTALL,
+)
+_RATE_ENTRY = re.compile(r"^(?P<label>[A-Za-z0-9]+)\s*:\s*\$(?P<rate>\d+(?:\.\d+)?)$")
+
+
+def per_second_cost(
+    body: dict[str, Any], payload: dict[str, Any], spec: ModelSpec | None = None
+) -> float | None:
+    """USD for a per-second ``description`` estimate, or ``None`` (fail closed).
+
+    The rate is the one for the payload's ``resolution`` (case-insensitive). With
+    no resolution in the payload, the model's documented default is used when
+    its label is in the table, else the highest rate (conservative). The duration
+    comes from the payload, else the model's documented default. Token pricing,
+    unparseable text, an unknown resolution label, no duration and multi-shot
+    payloads all return ``None``: the cap then refuses instead of guessing.
+    """
+    if not isinstance(body, dict) or not isinstance(payload, dict):
+        return None
+    return _per_second_price(body, payload, spec)[0]
+
+
+def _per_second_price(
+    body: dict[str, Any], payload: dict[str, Any], spec: ModelSpec | None
+) -> tuple[float | None, dict[str, Any] | None]:
+    """``(usd, derivation)`` for a per-second description, ``(None, None)`` otherwise."""
+    if str(body.get("type") or "").strip().lower() != "description":
+        return None, None
+    # A multi-shot job's price is the sum of its shots; the top-level duration is
+    # not what is billed, so refuse to price it from one.
+    if payload.get("multi_shots") or payload.get("multi_prompt"):
+        return None, None
+    text = body.get("pricing_description")
+    if not isinstance(text, str) or not text.strip():
+        return None, None
+    table = _PER_SECOND_RATES.search(text)
+    if table is None:  # token pricing, or prose without a per-second rate table
+        return None, None
+    rates: dict[str, tuple[str, float]] = {}
+    for raw in table.group("rates").split(";"):
+        entry = _RATE_ENTRY.match(raw.strip())
+        if entry is None:
+            return None, None
+        label, amount = entry.group("label"), entry.group("rate")
+        try:
+            rate = float(amount)
+        except ValueError:  # the regex only admits digits and a dot; defensive
+            return None, None
+        if rate <= 0:
+            return None, None
+        rates[label.lower()] = (label, rate)
+    if not rates:
+        return None, None
+    requested = payload.get("resolution")
+    if isinstance(requested, str) and requested.strip():
+        found = rates.get(requested.strip().lower())
+        if found is None:  # the payload names a tier the table does not price
+            return None, None
+        label, rate = found
+        resolution_basis = "payload"
+    elif spec is not None and spec.default_resolution.lower() in rates:
+        label, rate = rates[spec.default_resolution.lower()]
+        resolution_basis = "documented default"
+    else:
+        label, rate = max(rates.values(), key=lambda pair: pair[1])
+        resolution_basis = "highest rate"
+    seconds = _payload_duration(payload)
+    duration_basis = "payload"
+    if seconds is None:
+        if spec is None or not spec.default_duration:
+            return None, None
+        seconds = float(spec.default_duration)
+        duration_basis = "documented default"
+    usd = round(rate * seconds, 6)
+    derivation = {
+        "type": "per_second",
+        "resolution": label,
+        "resolution_basis": resolution_basis,
+        "rate_usd": rate,
+        "duration_s": int(seconds) if seconds.is_integer() else seconds,
+        "duration_basis": duration_basis,
+        "usd": usd,
+    }
+    return usd, derivation
+
+
+def _payload_duration(payload: dict[str, Any]) -> float | None:
+    """A positive, finite ``duration`` from the payload, else ``None``."""
+    value = payload.get("duration")
+    if isinstance(value, bool) or value is None:
+        return None
+    try:
+        seconds = float(value)
+    except (TypeError, ValueError):
+        return None
+    return seconds if 0 < seconds < float("inf") else None
+
+
+def _documented_spec(model_path: str) -> ModelSpec | None:
+    """The catalog entry a model path names (used for documented pricing defaults)."""
+    return API_VIDEO_MODELS.get((model_path or "").strip().lstrip("/"))
 
 
 def extract_media(body: dict[str, Any], kind: str) -> str:

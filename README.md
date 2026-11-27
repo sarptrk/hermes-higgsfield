@@ -58,11 +58,11 @@ Real API key, real money, 2026-11-27, four generations, **$0.448** in total; eve
 - **Minimax Hailuo on the CLI has no resolution control.** Its `resolution` is a string enum of digits (`"512"`, `"768"`, `"1080"`) and the CLI parses a numeric-looking flag value as a number, so `--resolution 768` fails with "should be string, got number" and a quoted value is refused too. The plugin sends no resolution and the CLI default, 768, applies. The same holds for any string parameter whose value is all digits, including in `model_params`.
 - **`hermes higgsfield ...` depends on how Hermes loads plugins.** With `plugins.isolation: host` a plugin cannot add `hermes <name>` subcommands; use `/higgsfield ...` in a chat, or `hermes plugins config higgsfield` for the settings screen.
 - **One model per modality, chosen by you.** The agent cannot pick a model per request.
-- **`max_cost_usd` is API-only and fails closed.** It refuses models whose estimate carries no USD figure, for example Kling 2.5 Turbo Pro text-to-video (the other Kling entries were not probed). See [Costs](#costs).
+- **`max_cost_usd` is API-only and fails closed.** It refuses what it cannot price, for example a token-priced description, a resolution the rate table does not list or a missing duration. Per-second descriptions (Kling, Seedance, Wan) are now priced from their rate table. See [Costs](#costs).
 - **No MCP-only features.** Presets, Soul ID training, Marketing Studio, workflows, audio and 3D are not part of this plugin.
-- **Route-dependent capabilities.** Duration, resolution and audio support differ between the two catalogs. 4K appears only in CLI catalog entries; no API entry lists it.
+- **Route-dependent capabilities.** Duration, resolution and audio support differ between the two catalogs. 4K is offered by Seedance 2.0 and LTX-2.5 Fast on the API and by several CLI models.
 - **`model_params` is not validated.** Entries are sent as given. A flag the model does not accept is rejected by the service or the CLI.
-- **The API catalog is small on purpose.** Nine models, each checked against Higgsfield's per-model docs; four of them also run live.
+- **The API catalog is a checked subset.** 35 models, each checked against its page on Higgsfield's docs; the docs list more paths than this plugin exposes.
 
 ## Requirements
 
@@ -114,7 +114,7 @@ If Hermes' secret scope is unavailable (a multiplexed session without a profile 
 | Cost control | `POST /estimate/<model-path>` before submitting; `max_cost_usd` | None from the plugin; the CLI prices in credits |
 | Unlimited / free generations | Not applicable; every call is billed | **No.** Unlimited and free generations are web-only |
 | Needs a browser | No | Yes, once, for `higgsfield auth login` |
-| Models | Nine, listed below | Fourteen, the CLI's `job_set_type` ids |
+| Models | 35, listed below | Fourteen, the CLI's `job_set_type` ids |
 | Best for | Servers, cron, unattended agents, a hard USD budget | People already paying for a Higgsfield plan |
 
 ### API mode, prepaid USD
@@ -268,30 +268,58 @@ These ids are the CLI's `job_set_type` values. "up to N" is the total number of 
 
 ### Models, API route
 
-These are model **paths**, not interchangeable with the CLI ids. The published `openapi.json` lists nine paths; the console offers more, and the catalog here is deliberately small.
+These are model **paths**, not interchangeable with the CLI ids. All 35 entries were checked against their page in Higgsfield's per-model docs on 2026-11-27; the published `openapi.json` is not the full list, and the console offers paths this plugin still leaves out. Prices are the live free `POST /estimate` answers from the same day.
 
 **Image**
 
-| Path | Name | In | Resolution | Notes |
-|---|---|---|---|---|
-| `higgsfield-ai/soul/v2/standard` | Soul V2 Standard | text | 720p, 1080p | Absent from the published openapi; works live. Live-tested |
-| `higgsfield-ai/soul/standard` | Soul Standard | text | — | **Default.** Seven aspect ratios; no resolution is sent. Live-tested |
-| `xai/grok-imagine-image-2.0` | Grok Imagine Image 2.0 | text, image (up to 10) | 1k, 2k | Text-to-image, or edit via `image_urls`. Live-tested |
-| `alibaba/qwen-image-3/edit` | Qwen Image 3 (edit) | image only (1-3) | 1k, 2k | Instruction-based edit; source required; negative prompt and seed |
+| Path | Name | In | Resolution | Price | Notes |
+|---|---|---|---|---|---|
+| `higgsfield-ai/soul/v2/standard` | Soul V2 Standard | text | 720p, 1080p | $0.004 | Absent from the published openapi; works live. Live-tested |
+| `higgsfield-ai/soul/standard` | Soul Standard | text | — | $0.094 | **Default.** Seven aspect ratios; no resolution is sent. Live-tested |
+| `xai/grok-imagine-image-2.0` | Grok Imagine Image 2.0 | text, image (up to 10) | 1k, 2k | $0.080 text / $0.070 edit | Text-to-image, or edit via `image_urls`. Live-tested |
+| `alibaba/qwen-image-3/edit` | Qwen Image 3 (edit) | image only (1-3) | 1k, 2k | — | Instruction-based edit; source required; negative prompt and seed |
+| `alibaba/qwen-image-3/text-to-image` | Qwen Image 3 (t2i) | text | 1k, 2k | $0.040 | Prompt enhancement on by default |
+| `recraft/v4.1/text-to-image` | Recraft V4.1 (t2i) | text | 1k | $0.035 | Design and brand illustration; 1k only |
+| `recraft/v4.1/pro/text-to-image` | Recraft V4.1 Pro (t2i) | text | 2k | $0.21 | Higher-detail tier; 2k only |
+| `ideogram/v4.0` | Ideogram 4.0 | text | — | $0.060 | Typography and posters; 23 aspect ratios; text-to-image only here |
+| `z-image/turbo` | Z-Image Turbo | text | 1k, 2k | $0.015 | Cheapest image tier |
+| `higgsfield-ai/soul/cinema` | SOUL Cinema | text | 720p, 1080p | $0.004 | Fixed cinematic style; batch 1 or 4 |
 
 **Video**
 
-| Path | Name | In | Duration | Notes |
-|---|---|---|---|---|
-| `minimax/hailuo-2.3/standard/text-to-video` | Hailuo 2.3 (t2v) | text | 6 s, 10 s | **Default.** Fixed 768p; prompt optimizer on. USD-priced by the estimate endpoint |
-| `minimax/hailuo-2.3/standard/image-to-video` | Hailuo 2.3 (i2v) | image only (1) | 6 s, 10 s | Source required; fixed 768p. Live-tested |
-| `kling-video/v2.5-turbo/pro/text-to-video` | Kling 2.5 Turbo Pro (t2v) | text | 5 s, 10 s | Negative prompt. Estimate has no USD figure, so a cap refuses it |
-| `kling-video/v2.5-turbo/pro/image-to-video` | Kling 2.5 Turbo Pro (i2v) | image only (1) | 5 s, 10 s | Source required; negative prompt |
-| `kling-video/v2.5-turbo/standard/image-to-video` | Kling 2.5 Turbo Standard (i2v) | image only (1) | 5 s, 10 s | Source required; negative prompt |
+| Path | Name | In | Duration | Price | Notes |
+|---|---|---|---|---|---|
+| `minimax/hailuo-2.3/standard/text-to-video` | Hailuo 2.3 (t2v) | text | 6 s, 10 s | $0.28 (6 s) | **Default.** Fixed 768p; prompt optimizer on |
+| `minimax/hailuo-2.3/standard/image-to-video` | Hailuo 2.3 (i2v) | image only (1) | 6 s, 10 s | $0.28 (6 s) | Source required; fixed 768p. Live-tested |
+| `kling-video/v2.5-turbo/pro/text-to-video` | Kling 2.5 Turbo Pro (t2v) | text | 5 s, 10 s | $0.0525/s at 1080p | Negative prompt |
+| `kling-video/v2.5-turbo/pro/image-to-video` | Kling 2.5 Turbo Pro (i2v) | image only (1) | 5 s, 10 s | $0.0525/s at 1080p | Source required; negative prompt |
+| `kling-video/v2.5-turbo/standard/image-to-video` | Kling 2.5 Turbo Standard (i2v) | image only (1) | 5 s, 10 s | $0.0315/s at 720p | Source required; negative prompt |
+| `kling-video/v3.0/std/text-to-video` | Kling 3.0 Standard (t2v) | text | 3-15 s | $0.0714/s at 720p | Native sound on by default |
+| `kling-video/v3.0/std/image-to-video` | Kling 3.0 Standard (i2v) | image only (1) | 3-15 s | $0.0714/s at 720p | Source required; native sound on |
+| `kling-video/v3.0/pro/text-to-video` | Kling 3.0 Pro (t2v) | text | 3-15 s | $0.0962/s at 1080p | Kling's top 3.0 tier; native sound on |
+| `kling-video/v3.0/pro/image-to-video` | Kling 3.0 Pro (i2v) | image only (1) | 3-15 s | $0.0962/s at 1080p | Source required; native sound on |
+| `kling-video/v3.0-turbo/text-to-video` | Kling 3.0 Turbo (t2v) | text | 3-15 s | $0.0839/s at 720p; $0.1049/s at 1080p | Faster tier; no sound field |
+| `kling-video/v3.0-turbo/image-to-video` | Kling 3.0 Turbo (i2v) | image only (1) | 3-15 s | $0.0839/s at 720p; $0.1049/s at 1080p | Source required |
+| `bytedance/seedance-2.5/text-to-video` | Seedance 2.5 (t2v) | text | 4-30 s | $0.1177/s at 480p; $0.2647/s at 720p; $0.6518/s at 1080p | Native audio on by default |
+| `bytedance/seedance-2.5/image-to-video` | Seedance 2.5 (i2v) | image only (1) | 4-30 s | $0.1177/s at 480p; $0.2647/s at 720p; $0.6518/s at 1080p | Source required; native audio on |
+| `bytedance/seedance-2.0/text-to-video` | Seedance 2.0 (t2v) | text | 4-15 s | $0.0804/s at 480p; $0.1735/s at 720p; $0.4293/s at 1080p; $0.8907/s at 4K | Native audio; 4K tier |
+| `bytedance/seedance-2.0/image-to-video` | Seedance 2.0 (i2v) | image only (1) | 4-15 s | $0.0804/s at 480p; $0.1735/s at 720p; $0.4293/s at 1080p; $0.8907/s at 4K | Source required; native audio |
+| `minimax/h3/text-to-video` | MiniMax H3 (t2v) | text | 5-15 s | $0.65 (5 s) | Fixed 2K output |
+| `minimax/h3/image-to-video` | MiniMax H3 (i2v) | image only (1) | 5-15 s | $0.65 (5 s) | Source required; framing follows the image |
+| `pixverse/v6/text-to-video` | PixVerse V6 (t2v) | text | 1-15 s | $0.30 (5 s) | Negative prompt, seed; native audio |
+| `pixverse/v6/image-to-video` | PixVerse V6 (i2v) | image only (1) | 1-15 s | $0.30 (5 s) | Source required; negative prompt, seed |
+| `lightricks/ltx-2.5/text-to-video/fast` | LTX-2.5 Fast (t2v) | text | 6 s, 8 s, 10 s | $0.54 (6 s) | `duration` is required; 6 s sent by default |
+| `lightricks/ltx-2.5/image-to-video/fast` | LTX-2.5 Fast (i2v) | image only (1) | 6 s, 8 s, 10 s | $0.54 (6 s) | Source required; 6 s sent by default |
+| `alibaba/wan-3.0/text-to-video` | Wan 3.0 (t2v) | text | 2-30 s | $0.0375/s at 480p; $0.0750/s at 720p; $0.1500/s at 1080p | Seed; native audio; default 1080p |
+| `alibaba/wan-3.0/image-to-video` | Wan 3.0 (i2v) | image only (1) | 2-30 s | $0.0375/s at 480p; $0.0750/s at 720p; $0.1500/s at 1080p | Source required; default 1080p |
+| `wan/v2.7/text-to-video` | Wan 2.7 (t2v) | text | 2-15 s | $0.0750/s at 720p; $0.1125/s at 1080p | Negative prompt, seed |
+| `wan/v2.7/image-to-video` | Wan 2.7 (i2v) | image only (1) | 2-15 s | $0.0750/s at 720p; $0.1125/s at 1080p | Source required; negative prompt, seed |
+
+`—` means no live price was recorded for that row. Flat prices are for the shortest duration (Hailuo) or the documented default duration used by the free estimate (H3, PixVerse 5 s; LTX 6 s); per-second rows multiply the tier rate by the length. The full rate table, including tiers this plugin does not send, comes with every `type: description` estimate.
 
 Veo is CLI-only: Higgsfield's API docs list no Veo model, and the estimate endpoint answered `model_not_found` for `google/veo-3.1/text-to-video` and similar paths on 2026-11-27.
 
-No API video model offers audio, aspect ratio or a resolution parameter.
+Some API video models generate native audio by default: Kling 3.0 Standard and Pro, Seedance 2.0 and 2.5, PixVerse V6, LTX-2.5 Fast and Wan 3.0. The API route has no audio switch, so the endpoint default applies; `model_params` can override the documented field (`sound` for Kling, `generate_audio` for the others). Aspect ratio and resolution are sent only where the page documents them, so image-to-video usually takes its framing from the source image. LTX-2.5 is the exception that always needs a duration.
 
 ### Switching models in chat
 
@@ -334,7 +362,7 @@ Every key lives under `plugins.entries.higgsfield.settings.` in `config.yaml` an
 | `api_key` | secret (`HIGGSFIELD_API_KEY`) | — | Cloud API credential, `key_id:key_secret`. Read through Hermes' secret scope on every settings load. |
 | `image_model` | string | `""` | Image model id from the active route. Used when Hermes' `image_gen.model` is empty or not a Higgsfield model of this route; empty = the route default. |
 | `video_model` | string | `""` | Video model id from the active route. Used when Hermes' `video_gen.model` is empty or not a Higgsfield model of this route; empty = the route default. |
-| `max_cost_usd` | float | `0.0` | API route only. Refuse a generation whose estimate is above this, has no USD figure, or could not be fetched. `0` disables the check and the estimate call. |
+| `max_cost_usd` | float | `0.0` | API route only. Refuse a generation whose estimate is above this, cannot be priced, or could not be fetched. `0` disables the check and the estimate call. |
 | `image_timeout_s` | float | `300.0` | API: how long to poll one image, a hard limit (every status request and retry pause is capped by the time left). Minimum 30. |
 | `video_timeout_s` | float | `900.0` | API: how long to poll one video, a hard limit like `image_timeout_s`. Minimum 30. |
 | `cli_timeout_s` | float | `1200.0` | Hard limit for one `higgsfield generate create ... --wait` subprocess. Minimum 60. |
@@ -361,7 +389,9 @@ Every generation is billed: to the API wallet in API mode, to your plan credits 
 | `higgsfield-ai/soul/v2/standard` | 16:9 image | $0.004 (0.05 credits) |
 | `xai/grok-imagine-image-2.0` | text only / reference edit | $0.080 / $0.070 (1.12 credits) |
 | `minimax/hailuo-2.3/standard/text-to-video`, `minimax/hailuo-2.3/standard/image-to-video` | 6 s | $0.28 (4.48 credits) |
-| `kling-video/v2.5-turbo/pro/text-to-video` | any | no USD: `$0.0525 per video second at 1080p` |
+| `kling-video/v2.5-turbo/pro/text-to-video` | 5 s | $0.2625 ($0.0525 per video second at 1080p) |
+
+Kling, Seedance and Wan answer with a per-second rate table instead of a flat USD figure: the Video table above lists each rate, and `max_cost_usd` now prices those answers from the payload's resolution and duration.
 
 **CLI route, live estimates (2026-11-27).** `higgsfield generate cost` priced the plugin's own CLI calls in plan credits, free of charge: see the Credits column in [Models, CLI route](#models-cli-route). The cheapest image is `text2image_soul_v2` at 0.12 credits (`gpt_image_2_5`, the default, 0.25), the cheapest video `wan2_7` at 3 credits for 2 s. The default video, `veo3_1_lite`, costs 6 credits for 4 s; `seedance_2_5` is the most expensive at 28. The CLI route has no cost cap, so check `generate cost` before switching `video_model` to a pricier model.
 
@@ -372,12 +402,12 @@ Higgsfield's blog post of 2026-09-16 lists per-unit rates for Soul 2 ($0.0032 pe
 API route only. With a cap above `0`, before every submit the plugin sends `POST /estimate/<model-path>` with the request it is about to send. It **refuses the generation, with nothing uploaded, submitted or billed**, when:
 
 - the estimate is above the cap (`cost_limit`);
-- the estimate answers without a USD figure (`type: description`, as for Kling 2.5 Turbo: the error quotes the per-second pricing text); or
+- the estimate cannot be priced: token pricing, a resolution the rate table does not list, no duration to multiply by, or a multi-shot payload (the error quotes the pricing text); or
 - the estimate call itself fails. This fails closed: the message says to try again, or to set `max_cost_usd` to `0` to skip the price check.
 
 A `401` or `403` on the estimate (`auth_required`, `insufficient_balance`) stops the job with that error. With the cap at `0` no estimate call is made. The price check runs before any upload: a local or `data:` reference image is priced as the fixed stand-in URL `https://example.com/hermes-higgsfield-estimate.png` (remote URLs are priced as given) and is uploaded only once the job has passed the cap. The estimate needs some URL in `image_url` / `image_urls` but does not fetch it; on 2026-11-27 a placeholder and an unresolvable URL got the same price as a real image. The CLI route has no cap: it prices in credits and no USD-per-credit ratio is verified. The cap applies to one generation, not a session: five generations each under the cap still add up.
 
-The default API video model is `minimax/hailuo-2.3/standard/text-to-video` because the estimate endpoint prices it in USD. Kling 2.5 Turbo Pro text-to-video still works with `max_cost_usd` at `0`.
+The default API video model is `minimax/hailuo-2.3/standard/text-to-video`, a flat USD estimate for a 6 s clip. Kling 3.0, Seedance and Wan are per-second models, and they are cap-checked too: their estimate text is parsed into USD, with the derivation kept in `last_estimate`. (Kling 2.5's rate table parses the same way once a duration is sent.)
 
 ## Troubleshooting
 
@@ -475,7 +505,7 @@ The CLI route of the script has been tested only against a fake binary, never ag
 - **Live model discovery.** `higgsfield model list --json` cached with a TTL, so the CLI catalog tracks the service instead of this file.
 - **Marketing Studio, presets and Soul ID.** Need surfaces Hermes' tools do not have.
 - **Audio and 3D.** The CLI exposes these job types; Hermes' tools do not.
-- **More API models.** Each added only after it is checked against Higgsfield's docs, ideally live.
+- **An API audio switch.** Some API video models generate sound by default; the route exposes no toggle yet.
 
 ## Contributing
 
