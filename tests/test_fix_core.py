@@ -168,3 +168,26 @@ def test_timeouts_stay_finite(getter, raw):
     assert settings.video_timeout_s == 900.0
     assert settings.image_timeout_s == 300.0
     assert settings.cli_timeout_s == 1200.0
+
+
+# -- A13 / C10 (settings half): both cap errors are kept --------------------
+
+
+def test_both_cap_errors_are_kept_and_name_their_keys(getter):
+    settings = settings_mod.Settings.load(
+        getter({"max_cost_usd": "ten", "max_credits": "lots"})
+    )
+    error = settings.cap_error
+    assert error.startswith("max_cost_usd")
+    assert "; max_credits" in error  # joined with "; ", each naming its key
+    assert "'ten'" in error and "'lots'" in error
+
+
+def test_a_single_cap_error_names_only_its_own_key(getter):
+    only_credits = settings_mod.Settings.load(getter({"max_credits": "lots"}))
+    assert only_credits.cap_error.startswith("max_credits")
+    assert "max_cost_usd" not in only_credits.cap_error
+    only_usd = settings_mod.Settings.load(getter({"max_cost_usd": -1}))
+    assert only_usd.cap_error.startswith("max_cost_usd")
+    assert "max_credits" not in only_usd.cap_error
+    assert settings_mod.Settings.load(getter({})).cap_error == ""

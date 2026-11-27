@@ -154,7 +154,7 @@ class Settings:
             video_model=str(get("video_model", "") or "").strip(),
             max_cost_usd=max_cost_usd,
             max_credits=max_credits,
-            cap_error=cost_error or credit_error,
+            cap_error="; ".join(error for error in (cost_error, credit_error) if error),
             image_timeout_s=max(30.0, _as_float(get("image_timeout_s", 300.0), 300.0)),
             video_timeout_s=max(30.0, _as_float(get("video_timeout_s", 900.0), 900.0)),
             cli_timeout_s=max(60.0, _as_float(get("cli_timeout_s", 1200.0), 1200.0)),
