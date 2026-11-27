@@ -103,6 +103,7 @@ class _HiggsfieldBase:
                 models,
                 cap_credits=settings.max_credits,
                 cap_usd=settings.max_cost_usd,
+                quality=settings.auto_quality,
             )
             if choice.refused:
                 return (

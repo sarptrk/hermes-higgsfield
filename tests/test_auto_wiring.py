@@ -133,6 +133,42 @@ def test_image_model_auto_switches_to_an_editing_model_for_a_source_image(monkey
     assert result["modality"] == "image"
 
 
+def test_auto_quality_high_walks_the_ladder_from_the_other_end(monkeypatch, getter):
+    """`auto_quality` must reach the router, not just the explain command."""
+    patch_api(
+        monkeypatch,
+        [
+            FakeResponse(200, {"request_id": "r1", "status_url": "https://api/status"}),
+            image_job(),
+        ],
+    )
+    standard = providers.HiggsfieldImageProvider(api_settings(getter, image_model="auto")).generate(
+        "a poster", "landscape"
+    )
+    patch_api(
+        monkeypatch,
+        [
+            FakeResponse(200, {"request_id": "r2", "status_url": "https://api/status"}),
+            image_job(),
+        ],
+    )
+    best = providers.HiggsfieldImageProvider(
+        api_settings(getter, image_model="auto", auto_quality="high")
+    ).generate("a poster", "landscape")
+    assert standard["success"] and best["success"]
+    ladder = PLUGIN.auto.IMAGE_LADDER
+    assert standard["model"] != best["model"]
+    assert ladder.index(best["model"]) > ladder.index(standard["model"])
+
+
+def test_auto_quality_reads_only_known_values(getter):
+    assert settings_mod.Settings.load(getter({"auto_quality": "HIGH"})).auto_quality == "high"
+    assert settings_mod.Settings.load(getter({"auto_quality": "best"})).auto_quality == "high"
+    assert settings_mod.Settings.load(getter({})).auto_quality == "standard"
+    # a typo must not invert a spending ladder
+    assert settings_mod.Settings.load(getter({"auto_quality": "qualität"})).auto_quality == "standard"
+
+
 def test_an_explicit_id_behaves_exactly_as_before(monkeypatch, getter):
     """With no `auto` configured, a text-only model still refuses a source image."""
     patch_api(monkeypatch, [])

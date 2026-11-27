@@ -37,6 +37,16 @@ PROVIDER_NAME = "higgsfield"
 Getter = Callable[[str, Any], Any]
 
 
+def _as_quality(raw: Any) -> str:
+    """``standard`` or ``high``; anything else falls back to ``standard``.
+
+    A typo must not silently invert a spending ladder, so an unknown value is
+    read as the cheap-first walk rather than raising at request time.
+    """
+    value = str(raw or "").strip().lower()
+    return "high" if value in {"high", "best", "quality"} else "standard"
+
+
 def _as_float(value: Any, default: float) -> float:
     try:
         return float(value)
@@ -97,6 +107,9 @@ class Settings:
     #: Hours a cached ``higgsfield model list`` stays fresh; 0 turns CLI model
     #: discovery off (the curated catalog only).
     model_cache_ttl_hours: float = 24.0
+    #: Which way ``auto`` walks its quality ladder: ``standard`` from the cheap
+    #: end, ``high`` from the best end. Only read when a model is ``auto``.
+    auto_quality: str = "standard"
     model_params: Mapping[str, Any] = field(default_factory=dict)
     #: Set when the secret scope refused the key read (multiplexed gateway with no
     #: profile scope). The route is then unknown, never silently the CLI.
@@ -141,6 +154,7 @@ class Settings:
             model_cache_ttl_hours=max(
                 0.0, _as_float(get("model_cache_ttl_hours", 24.0), 24.0)
             ),
+            auto_quality=_as_quality(get("auto_quality", "standard")),
             model_params=raw_params,
             host_image_model=_host_model(IMAGE),
             host_video_model=_host_model(VIDEO),

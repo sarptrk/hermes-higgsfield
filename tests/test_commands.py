@@ -260,7 +260,8 @@ def test_model_warns_when_the_host_model_takes_precedence(monkeypatch):
 def test_the_wizard_model_step_warns_when_the_host_model_takes_precedence(monkeypatch):
     saved, switched = {}, []
     _stub_hermes_cli(
-        monkeypatch, choices=[1, 0, 0], yes_no=[False], answer="", saved=saved, switched=switched
+        # index 0 is now `auto`, so the explicit ids start at 1
+        monkeypatch, choices=[1, 1, 1], yes_no=[False], answer="", saved=saved, switched=switched
     )
     monkeypatch.setattr(commands, "_is_interactive", lambda: True)
     monkeypatch.setattr(PLUGIN.settings.shutil, "which", lambda name: "/usr/bin/higgsfield")
@@ -418,7 +419,7 @@ def test_setup_wizard_stores_the_key_models_and_provider(monkeypatch):
     saved, switched = {}, []
     _stub_hermes_cli(
         monkeypatch,
-        choices=[0, 1, 0],  # api route, second image model, first video model
+        choices=[0, 2, 1],  # api route, second image model (auto is 0), first video model
         yes_no=[True, True],
         answer="kid:secret",
         saved=saved,
@@ -442,7 +443,7 @@ def test_setup_wizard_cli_route_checks_the_binary(monkeypatch):
     saved, switched = {}, []
     _stub_hermes_cli(
         monkeypatch,
-        choices=[1, 0, 0],
+        choices=[1, 1, 1],
         yes_no=[False],
         answer="",
         saved=saved,
@@ -474,7 +475,7 @@ def test_setup_wizard_on_auto_offers_the_api_catalog_after_storing_a_key(monkeyp
     saved, switched = {}, []
     _stub_hermes_cli(
         monkeypatch,
-        choices=[2, 0, 0],  # auto, then the first image and video model
+        choices=[2, 1, 1],  # auto route, then the first image and video model
         yes_no=[True, False],  # store a key, decline the provider switch
         answer="kid:secret",
         saved=saved,
@@ -500,10 +501,58 @@ def test_setup_wizard_on_auto_offers_the_api_catalog_after_storing_a_key(monkeyp
     assert "kid:secret" not in text
 
 
+def test_status_says_auto_and_names_the_baseline_it_would_fall_back_to():
+    """A router setting must never look like a pinned model in `status`."""
+    ctx = make_ctx(auth_mode="api", key="kid:secret", image_model="auto", video_model="auto")
+    text = commands._status_text(commands.Settings.load(ctx.get_config))
+    flat = text.replace("\n", " ")
+    image_line = next(line for line in text.splitlines() if line.startswith("Image model:"))
+    assert "auto" in image_line
+    assert "baseline" in image_line
+    assert "auto explain" in flat
+    assert "Video model: auto" in flat
+    # an explicit pin still reads as the model, not as the router
+    pinned = make_ctx(auth_mode="api", key="kid:secret", image_model="higgsfield-ai/soul/v2/standard")
+    pinned_text = commands._status_text(commands.Settings.load(pinned.get_config))
+    assert "auto" not in next(
+        line for line in pinned_text.splitlines() if line.startswith("Image model:")
+    )
+
+
+def test_setup_wizard_offers_auto_first_and_stores_it_as_a_router_choice(monkeypatch):
+    """`auto` is its own entry beside the models, and it means the router, not a blank pin."""
+    saved, switched, seen = {}, [], []
+    _stub_hermes_cli(
+        monkeypatch, choices=[2, 0, 0], yes_no=[False, False], answer="",
+        saved=saved, switched=switched, seen=seen,
+    )
+    monkeypatch.setattr(commands, "_is_interactive", lambda: True)
+    monkeypatch.setattr(PLUGIN.settings.shutil, "which", lambda name: "/usr/bin/higgsfield")
+
+    class StubCLI:
+        def __init__(self, binary, timeout_s=1200):
+            self.binary = binary
+
+        def readiness(self):
+            return PLUGIN.cli_runner.Readiness("ready", "ok")
+
+    monkeypatch.setattr(commands, "HiggsfieldCLI", StubCLI)
+    ctx = make_ctx(auth_mode="auto")
+    text = run(["setup"], ctx=ctx, interactive=True)
+
+    model_choices = [options for options in seen if options and "auto" in options[0].lower()]
+    assert model_choices, "the model picker never offered auto"
+    assert all(options[0].startswith("auto") for options in model_choices)
+    assert ctx.writes["image_model"] == "auto"
+    assert ctx.writes["video_model"] == "auto"
+    assert "no pin" not in text
+    assert "auto explain" in text
+
+
 def test_setup_wizard_on_auto_without_a_key_uses_neither_the_cli_nor_its_catalog(monkeypatch):
     saved, switched = {}, []
     _stub_hermes_cli(
-        monkeypatch, choices=[2, 0, 0], yes_no=[False, False], answer="", saved=saved, switched=switched
+        monkeypatch, choices=[2, 1, 1], yes_no=[False, False], answer="", saved=saved, switched=switched
     )
     monkeypatch.setattr(commands, "_is_interactive", lambda: True)
     monkeypatch.setattr(PLUGIN.settings.shutil, "which", lambda name: "/usr/bin/higgsfield")
@@ -909,7 +958,7 @@ def test_the_model_picker_offers_auto_when_auto_py_exists(monkeypatch):
     line = commands._pick_model(auto_ctx, settings, "image", "api")
     assert seen[0][0].startswith("auto")  # beside the explicit ids, first
     assert len(seen[0]) == len(specs) + 1
-    assert auto_ctx.writes == {"image_model": ""}  # no pin: the route default runs
+    assert auto_ctx.writes == {"image_model": "auto"}  # the router, not a blank pin
     assert "auto" in line
     explicit_ctx = make_ctx(auth_mode="api")
     commands._pick_model(explicit_ctx, settings, "image", "api")  # index 1 = the first id

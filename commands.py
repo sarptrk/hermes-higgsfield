@@ -162,7 +162,15 @@ def _status_text(settings: Settings) -> str:
     lines.append(f"CLI binary: {settings.binary or '(not found on PATH)'}")
     for kind in (IMAGE, VIDEO):
         spec = settings.resolve_model(kind)
-        lines.append(f"{kind.title()} model: {spec.id} — {spec.display}")
+        if settings.wants_auto(kind):
+            baseline = spec.id if spec.id != auto.AUTO else settings.host_model(kind) or "(route default)"
+            lines.append(
+                f"{kind.title()} model: auto — picked per request from "
+                f"{len(settings.models(kind))} ids (baseline {baseline}); "
+                f"`hermes higgsfield auto explain {kind}` shows the reasoning"
+            )
+        else:
+            lines.append(f"{kind.title()} model: {spec.id} — {spec.display}")
     usd = f"${settings.max_cost_usd:.2f}" if settings.max_cost_usd else "off"
     credits = (
         f"{settings.max_credits:g} credits" if settings.max_credits else "off"
@@ -828,7 +836,7 @@ def _mode_text(settings: Settings, rest: Sequence[str], ctx: Any) -> str:
 #: today's explicit list of ids.
 _AUTO_MODULE = Path(__file__).with_name("auto.py")
 #: What the extra picker entry says, beside the explicit model ids.
-AUTO_LABEL = "auto — no pin: the route default runs"
+AUTO_LABEL = "auto — the plugin picks by need, then price (see `auto explain`)"
 
 
 def _auto_available() -> bool:
@@ -1021,7 +1029,8 @@ def _pick_model(ctx: Any, settings: Settings, kind: str, route: str | None = Non
     default = next((i for i, s in enumerate(specs) if s.id == current.id), 0)
     offers_auto = _auto_available()
     if offers_auto:
-        # `auto` sits beside the explicit ids: no pin, so this route's default runs.
+        # `auto` sits beside the explicit ids as its own selectable entry, and it
+        # means the router picks at request time, not "leave the pin empty".
         labels = [AUTO_LABEL, *labels]
         default += 1
     index = prompt_choice(
@@ -1031,8 +1040,11 @@ def _pick_model(ctx: Any, settings: Settings, kind: str, route: str | None = Non
         description=f"Route: {mode}. Change later with `/higgsfield model {kind} <id>`.",
     )
     if offers_auto and index == 0:
-        ctx.set_config(f"{kind}_model", "")
-        return f"• {kind} model = auto (no pin: the {mode} route default runs)"
+        ctx.set_config(f"{kind}_model", AUTO)
+        return (
+            f"• {kind} model = auto (request needs first, then price; "
+            f"`hermes higgsfield auto explain {kind}` shows why a pick was made)"
+        )
     chosen = specs[index - 1 if offers_auto else index]
     ctx.set_config(f"{kind}_model", chosen.id)
     line = f"✓ {kind} model = {chosen.id} ({chosen.display})"
