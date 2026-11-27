@@ -105,6 +105,11 @@ class HiggsfieldAPI:
         self._jitter = jitter or (lambda: random.uniform(0.0, 0.4))
         self._owned = session is None
         self.timeout = (_CONNECT_TIMEOUT, _READ_TIMEOUT)
+        #: The body of the last successful ``estimate()`` call, ``None`` when it
+        #: failed or never ran. ``estimate()`` keeps returning a bare USD float
+        #: (scripts/live_smoke.py wraps it), so the rest of the answer, such as
+        #: ``{"type": "description", "pricing_description": ...}``, lives here.
+        self.last_estimate: dict[str, Any] | None = None
 
     # -- plumbing -----------------------------------------------------------
 
@@ -166,8 +171,8 @@ class HiggsfieldAPI:
                 )
             else:
                 if response.status_code < 400:
-                    return _payload(response)
-                failure = _error_from_response(response)
+                    return _payload(response, method)
+                failure = _error_from_response(response, method)
                 if failure.kind in _NO_RETRY_KINDS:
                     raise failure
                 if response.status_code not in _RETRY_STATUSES or attempt == attempts - 1:
@@ -238,19 +243,28 @@ class HiggsfieldAPI:
             interval = min(interval * _POLL_GROWTH, _POLL_MAX_S)
 
     def estimate(self, model_path: str, payload: dict[str, Any]) -> float | None:
-        """Preflight cost in USD, or ``None`` when the endpoint does not price it."""
+        """Preflight cost in USD, or ``None`` when it is not known.
+
+        Two answer shapes are live (2026-11): ``{"type": "estimate", "credits":
+        "1.500", "usd": "0.094", ...}`` and, for per-second video pricing,
+        ``{"type": "description", "pricing_description": "..."}`` with no
+        ``usd``. The full body is kept in ``last_estimate`` either way; when the
+        call itself fails it stays ``None``.
+        """
+        self.last_estimate = None
         try:
             body = self._send(
                 "POST", f"estimate/{model_path.lstrip('/')}", body=payload, attempts=1
             )
         except HiggsfieldError as exc:
-            # A preflight is a courtesy, never a reason to lose a valid job:
-            # only an auth/balance problem stops the call, everything else
-            # (unpriced endpoint, transient 429/5xx) means "cost unknown".
+            # A failed preflight is not a price: only an auth/balance problem
+            # stops the call here; everything else (transient 429/5xx, network)
+            # leaves last_estimate None and the caller decides.
             if exc.kind in ("auth_required", "insufficient_balance"):
                 raise
             return None
-        return cost_of(body)
+        self.last_estimate = body if isinstance(body, dict) else {}
+        return cost_of(self.last_estimate)
 
     # -- files --------------------------------------------------------------
 
@@ -365,7 +379,7 @@ class HiggsfieldAPI:
 # -- response parsing -------------------------------------------------------
 
 
-def _payload(response: requests.Response) -> dict[str, Any]:
+def _payload(response: requests.Response, method: str = "") -> dict[str, Any]:
     """JSON body, ``{}`` for an empty 2xx, or an ``invalid_response`` error."""
     if not response.content:
         return {}
@@ -377,7 +391,7 @@ def _payload(response: requests.Response) -> dict[str, Any]:
             raise HiggsfieldError(
                 f"Higgsfield returned non-JSON ({text!r}).", "invalid_response"
             ) from exc
-        raise _error_from_text(response.status_code, text) from exc
+        raise _error_from_text(response.status_code, text, method=method) from exc
     if isinstance(body, dict):
         return body
     return {"result": body}
@@ -424,14 +438,17 @@ def _error_fields(body: Any) -> tuple[str, str, float | None]:
     return detail, code, retry_after
 
 
-def _error_from_response(response: requests.Response) -> HiggsfieldError:
+def _error_from_response(response: requests.Response, method: str = "") -> HiggsfieldError:
     """Map a 4xx/5xx to our error vocabulary, keeping ``Retry-After``."""
     try:
         body = response.json()
     except ValueError:
         body = None
     detail, code, body_retry = _error_fields(body)
-    failure = _error_from_text(response.status_code, detail, code=code)
+    if body is None and not detail:
+        # Not JSON (a proxy's HTML page, a truncated body): show a bounded slice.
+        detail = " ".join(str(getattr(response, "text", "") or "").split())[:300]
+    failure = _error_from_text(response.status_code, detail, code=code, method=method)
     # A 403 with ``Cache-Control: no-store`` is a disabled or expired API key, not a
     # low balance (docs: Headers → Response headers).
     cache_control = str(response.headers.get("Cache-Control") or "").lower()
@@ -448,7 +465,39 @@ def _error_from_response(response: requests.Response) -> HiggsfieldError:
     return failure
 
 
-def _error_from_text(status: int, detail: str, *, code: str = "") -> HiggsfieldError:
+def _error_from_text(
+    status: int, detail: str, *, code: str = "", method: str = ""
+) -> HiggsfieldError:
+    """Status + body → error. 404 and 405 depend on the method (live, 2026-11):
+
+    * ``POST /<model-path>`` or ``POST /estimate/<path>`` for an unknown model →
+      ``404 {"detail": "model_not_found"}``;
+    * ``GET /requests/<id>/status`` for an unknown id → ``404 {"detail": "Not found"}``
+      (the request is unknown, the model is not);
+    * ``GET`` on a path that only takes ``POST`` (e.g. a guessed
+      ``/<model-path>/requests/<id>``) → ``405 {"detail": "Method Not Allowed"}``:
+      a wrong endpoint, never a missing model.
+    """
+    text = detail.strip()
+    if status == 405:
+        return HiggsfieldError(
+            f"Higgsfield answered HTTP 405 ({text or 'Method Not Allowed'}) to a "
+            f"{method or 'request'} call: the plugin used an endpoint that does not "
+            "take this method. This is not a missing model.",
+            "api_error",
+            status=status,
+            hint="Update the plugin; if it persists, report the model id and route.",
+        )
+    if status == 404 and method.upper() == "GET":
+        return HiggsfieldError(
+            f"Higgsfield does not know this request ({text or 'Not found'}): the "
+            "request id or status URL is wrong or no longer kept.",
+            "request_not_found",
+            status=status,
+            hint="Check the job in the Higgsfield dashboard before submitting again.",
+        )
+    if status == 404 and text == "model_not_found":
+        detail = "Higgsfield has no model at this path (model_not_found)."
     if code in _CODE_KINDS:
         kind, hint = _CODE_KINDS[code]
         return HiggsfieldError(

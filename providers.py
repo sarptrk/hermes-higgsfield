@@ -159,11 +159,42 @@ def _text_only_message(mode: str, kind: str, spec: ModelSpec, modality: str) -> 
     return message
 
 
-def _guard_cost(settings: Settings, estimate: float | None, kind: str) -> None:
-    """Refuse a job priced above ``max_cost_usd`` (0 disables the check)."""
+def _guard_cost(
+    settings: Settings,
+    client: HiggsfieldAPI,
+    model_path: str,
+    payload: dict[str, Any],
+    kind: str,
+) -> None:
+    """Refuse a job priced above ``max_cost_usd`` (0 disables the check).
+
+    * a numeric ``usd`` above the cap → refuse;
+    * an answer without a numeric ``usd`` (``type: description``, per-second
+      pricing) → refuse too: the cap cannot be checked, and nothing has been
+      submitted yet, so nothing is billed;
+    * the estimate call itself failing (network, 429/5xx) → go ahead. A flaky
+      preflight must not block a valid job; auth and balance errors still stop it.
+    """
     cap = settings.max_cost_usd
-    if not cap or estimate is None:
+    if not cap:
         return
+    estimate = client.estimate(model_path, payload)
+    if estimate is None:
+        answer = client.last_estimate
+        if answer is None:
+            return  # the call failed: documented as "estimate fails open"
+        pricing = str(answer.get("pricing_description") or "").strip()
+        raise HiggsfieldError(
+            f"max_cost_usd is ${cap:.2f}, but Higgsfield gave no USD estimate for "
+            f"{model_path}"
+            + (f"; its pricing is: {pricing}" if pricing else ".")
+            + " Nothing was submitted or billed.",
+            "cost_limit",
+            hint=(
+                "Set max_cost_usd to 0 to turn the cap off for this model, or pick a "
+                "model the estimate endpoint prices in USD."
+            ),
+        )
     if estimate > cap:
         raise HiggsfieldError(
             f"Estimated {kind} cost ${estimate:.2f} is above max_cost_usd ${cap:.2f}.",
@@ -205,7 +236,7 @@ def _attach_references(payload: dict[str, Any], spec: ModelSpec, urls: list[str]
         payload[spec.reference_key] = urls[0]
 
 
-def _status_url(job: dict[str, Any], model_path: str) -> str:
+def _status_url(job: dict[str, Any]) -> str:
     for key in ("status_url", "statusUrl", "poll_url"):
         value = job.get(key)
         if isinstance(value, str) and value:
@@ -315,9 +346,9 @@ class HiggsfieldImageProvider(_HiggsfieldBase, ImageGenProvider):
                 payload["resolution"] = resolution
             payload.update(settings.extra_params(spec))
             _attach_references(payload, spec, [client.reference_url(value) for value in wanted])
-            _guard_cost(settings, client.estimate(spec.id, payload) if settings.max_cost_usd else None, IMAGE)
+            _guard_cost(settings, client, spec.id, payload, IMAGE)
             job = client.submit(spec.id, payload)
-            final = client.poll(_status_url(job, spec.id), timeout_s=settings.image_timeout_s, kind=IMAGE)
+            final = client.poll(_status_url(job), timeout_s=settings.image_timeout_s, kind=IMAGE)
             return {**final, "job_id": job_summary(job).get("job_id", "")}
         finally:
             client.close()
@@ -453,9 +484,9 @@ class HiggsfieldVideoProvider(_HiggsfieldBase, VideoGenProvider):
                 payload["seed"] = request["seed"]
             payload.update(settings.extra_params(spec))
             _attach_references(payload, spec, [client.reference_url(value) for value in wanted])
-            _guard_cost(settings, client.estimate(spec.id, payload) if settings.max_cost_usd else None, VIDEO)
+            _guard_cost(settings, client, spec.id, payload, VIDEO)
             job = client.submit(spec.id, payload)
-            return client.poll(_status_url(job, spec.id), timeout_s=settings.video_timeout_s, kind=VIDEO)
+            return client.poll(_status_url(job), timeout_s=settings.video_timeout_s, kind=VIDEO)
         finally:
             client.close()
 

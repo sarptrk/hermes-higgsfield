@@ -342,11 +342,12 @@ def test_status_404_stops_polling():
     session = FakeSession([FakeResponse(404, {"detail": "not found"})])
     with pytest.raises(errors_mod.HiggsfieldError) as caught:
         make_api(session).poll("https://s", timeout_s=10, kind="image")
-    assert caught.value.kind == "model_not_found" and len(session.calls) == 1
+    # The request is unknown, not the model (live: GET /requests/<bad id>/status).
+    assert caught.value.kind == "request_not_found" and len(session.calls) == 1
 
 
 def test_a_receipt_without_status_url_falls_back_to_the_documented_status_path():
-    assert providers._status_url({"request_id": "abc"}, "m") == "/requests/abc/status"
+    assert providers._status_url({"request_id": "abc"}) == "/requests/abc/status"
 
 
 # -- request bodies per model (docs: each model page's Input schema) ------------
