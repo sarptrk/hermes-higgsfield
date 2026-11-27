@@ -74,8 +74,10 @@ class _HiggsfieldBase:
         return settings.resolve_model(self.kind, requested)
 
     def default_model(self) -> str | None:
-        """The plugin's chosen model (setting, else route default).
+        """The model ``generate()`` runs when Hermes passes no model of ours.
 
+        Same order as ``generate()``: the host's ``<kind>_gen.model`` (when it is
+        in this route's catalog), else the plugin setting, else the route default.
         The host builds the tool schema from ``<kind>_gen.model or
         default_model()``; returning the bare route default here would describe
         a different model than the one ``generate()`` runs.

@@ -309,7 +309,7 @@ If `hermes higgsfield` is not a known command on your machine the plugin runs wi
 | `mode <api\|cli\|auto>` | Sets `auth_mode` and prints the route it resolves to |
 | `setup` | The wizard: route, credential, models, provider selection. Terminal only; `/higgsfield setup` points you to it |
 
-Precedence for a generation: the plugin's `image_model` / `video_model` if set and valid for the active route, then Hermes' `image_gen.model` / `video_gen.model` if that id is in the route's catalog, then the route default. The same order drives the capabilities and default model the plugin reports to Hermes, so a selected image-to-video model gets an `image_url` parameter in the tool schema. A foreign id (an OpenRouter slug in `image_gen.model`, say) is ignored rather than sent to Higgsfield. A model set for one route is not carried to the other, because the ids differ.
+Precedence for a generation, first hit wins, and each candidate counts only if it is in the active route's catalog: (1) the model Hermes passes to the provider, (2) Hermes' `image_gen.model` / `video_gen.model` (what `hermes tools` writes), (3) the plugin's `image_model` / `video_model`, (4) the route default. Hermes itself calls the provider with `<kind>_gen.model` and builds the tool schema from it, so the plugin follows the same order: the capabilities and default model it reports, and the model that runs, always agree, and a selected image-to-video model gets an `image_url` parameter in the tool schema. `/higgsfield model` and the setup wizard say so when `<kind>_gen.model` names a different Higgsfield model; the plugin never writes `<kind>_gen.model` itself. A foreign id (an OpenRouter slug in `image_gen.model`, say) is skipped rather than sent to Higgsfield. A model set for one route is not carried to the other, because the ids differ.
 
 ## Configuration
 
@@ -319,8 +319,8 @@ Every key lives under `plugins.entries.higgsfield.settings.` in `config.yaml` an
 |---|---|---|---|
 | `auth_mode` | `auto` \| `api` \| `cli` | `auto` | Which route to use. |
 | `api_key` | secret (`HIGGSFIELD_API_KEY`) | — | Cloud API credential, `key_id:key_secret`. Read through Hermes' secret scope on every settings load. |
-| `image_model` | string | `""` | Image model id from the active route. Empty = Hermes' `image_gen.model` if valid, else the route default. |
-| `video_model` | string | `""` | Video model id from the active route. Empty = Hermes' `video_gen.model` if valid, else the route default. |
+| `image_model` | string | `""` | Image model id from the active route. Used when Hermes' `image_gen.model` is empty or not a Higgsfield model of this route; empty = the route default. |
+| `video_model` | string | `""` | Video model id from the active route. Used when Hermes' `video_gen.model` is empty or not a Higgsfield model of this route; empty = the route default. |
 | `max_cost_usd` | float | `0.0` | API route only. Refuse a generation whose estimate is above this, has no USD figure, or could not be fetched. `0` disables the check and the estimate call. |
 | `image_timeout_s` | float | `300.0` | API: how long to poll one image. Minimum 30. |
 | `video_timeout_s` | float | `900.0` | API: how long to poll one video. Minimum 30. |
@@ -391,7 +391,7 @@ Every error the plugin raises carries a stable `error_type`; the one-line fix fo
 | `provider_error` / `canceled` | The job ended `failed` / `canceled` on Higgsfield's side | Retry, or try another model |
 | `missing_dependency` | The CLI binary could not be run | `npm install -g @higgsfield/cli`, or set `cli_path` to the absolute path |
 | Plugin installed but nothing changes | Not enabled, or Hermes not restarted | `hermes plugins enable higgsfield`, restart; `hermes plugins list` shows the state |
-| The wrong model runs | `image_gen.model` / `video_gen.model` holds a model from another backend, which is ignored | `/higgsfield model ...`, or clear the shared setting |
+| The wrong model runs | Hermes' `image_gen.model` / `video_gen.model` names another Higgsfield model, which beats the plugin setting (a model from another backend is ignored) | Pick the model in `hermes tools`, or `hermes config set video_gen.model <id>` |
 | A prompt that worked now fails with `invalid_input` | You switched model and the new one takes fewer parameters | `hermes higgsfield models` |
 
 `hermes plugins list`, `hermes higgsfield status` and `hermes logs --level WARNING | grep -i higgsfield` cover most of the rest.

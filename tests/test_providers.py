@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 import pytest
 from _bootstrap import PLUGIN
 from fakes import FakeResponse, FakeSession
@@ -339,17 +341,35 @@ def test_default_model_is_the_plugin_choice_not_the_route_default(getter):
 
 
 def test_hermes_builds_an_image_to_video_schema_for_a_picked_i2v_model(monkeypatch, getter):
-    """Hermes' real schema builder, with video_gen.model unset (the common case)."""
+    """Hermes' real schema builder and handler, with video_gen.model and the plugin
+    setting both set to different models of ours (any real install: `hermes tools`
+    writes the first, the plugin wizard the second)."""
     from tools import video_generation_tool as host
 
     i2v = "kling-video/v2.5-turbo/pro/image-to-video"
-    provider = providers.HiggsfieldVideoProvider(api_settings(getter, video_model=i2v))
-    monkeypatch.setattr(host, "_read_configured_video_model", lambda: None)
+    t2v = "minimax/hailuo-2.3/standard/text-to-video"
+    _host_models(monkeypatch, video=i2v)  # what Settings reads from config.yaml
+    monkeypatch.setattr(host, "_read_configured_video_model", lambda: i2v)  # what Hermes reads
+    session = patch_api(
+        monkeypatch,
+        [
+            FakeResponse(200, {"request_id": "r1", "status_url": "https://api/s/1"}),
+            FakeResponse(200, {"status": "completed", "video": {"url": "https://cdn/v.mp4"}}),
+        ],
+    )
+    provider = providers.HiggsfieldVideoProvider(api_settings(getter, video_model=t2v))
     monkeypatch.setattr(host, "_resolve_active_provider", lambda: provider)
     schema = host._build_dynamic_video_schema()
     assert "image_url" in schema["parameters"]["properties"]
     assert "text-to-video only" not in schema["description"]
     assert "image_url is REQUIRED" in schema["description"]
+    # ... and the call Hermes then makes runs that same model.
+    result = json.loads(
+        host._handle_video_generate({"prompt": "pan", "image_url": "https://cdn/a.png"})
+    )
+    assert result["success"] is True, result
+    assert result["model"] == i2v
+    assert session.calls[0]["url"].endswith("/" + i2v)
 
 
 def _fake_image_only_cli_model(monkeypatch):
@@ -433,13 +453,60 @@ def test_image_capabilities_follow_the_host_model(monkeypatch, getter):
     assert caps["modalities"] == ["text", "image"]
 
 
-def test_the_plugin_setting_still_beats_the_host_model(monkeypatch, getter):
-    _host_models(monkeypatch, video="kling-video/v2.5-turbo/pro/image-to-video")
+def test_the_host_model_beats_the_plugin_setting_in_schema_and_run(monkeypatch, getter):
+    """B1: both set and different -> capabilities, default_model and generate agree."""
+    i2v = "kling-video/v2.5-turbo/pro/image-to-video"
+    _host_models(monkeypatch, video=i2v)
+    session = patch_api(
+        monkeypatch,
+        [
+            FakeResponse(200, {"request_id": "r1", "status_url": "https://api/s/1"}),
+            FakeResponse(200, {"status": "completed", "video": {"url": "https://cdn/v.mp4"}}),
+        ],
+    )
     provider = providers.HiggsfieldVideoProvider(
         api_settings(getter, video_model="minimax/hailuo-2.3/standard/text-to-video")
     )
-    assert provider.capabilities()["modalities"] == ["text"]
-    assert provider.default_model() == "minimax/hailuo-2.3/standard/text-to-video"
+    assert provider.capabilities()["modalities"] == ["image"]
+    assert provider.default_model() == i2v
+    # Exactly what Hermes sends: model = video_gen.model or default_model().
+    result = provider.generate("pan", model=i2v, image_url="https://cdn/a.png")
+    assert result["success"] is True, result
+    assert result["model"] == i2v
+    assert session.calls[0]["url"].endswith("/" + i2v)
+
+
+def test_a_requested_model_of_ours_beats_host_and_plugin_setting(monkeypatch, getter):
+    _host_models(monkeypatch, video="kling-video/v2.5-turbo/pro/image-to-video")
+    session = patch_api(
+        monkeypatch,
+        [
+            FakeResponse(200, {"request_id": "r1", "status_url": "https://api/s/1"}),
+            FakeResponse(200, {"status": "completed", "video": {"url": "https://cdn/v.mp4"}}),
+        ],
+    )
+    provider = providers.HiggsfieldVideoProvider(
+        api_settings(getter, video_model="minimax/hailuo-2.3/standard/text-to-video")
+    )
+    t2v = "kling-video/v2.5-turbo/pro/text-to-video"
+    result = provider.generate("waves", model=t2v)
+    assert result["model"] == t2v
+    assert session.calls[0]["url"].endswith("/" + t2v)
+
+
+def test_a_foreign_requested_model_falls_through_to_the_plugin_setting(monkeypatch, getter):
+    session = patch_api(
+        monkeypatch,
+        [
+            FakeResponse(200, {"request_id": "r1", "status_url": "https://api/s/1"}),
+            FakeResponse(200, {"status": "completed", "video": {"url": "https://cdn/v.mp4"}}),
+        ],
+    )
+    hailuo = "minimax/hailuo-2.3/standard/text-to-video"
+    provider = providers.HiggsfieldVideoProvider(api_settings(getter, video_model=hailuo))
+    result = provider.generate("waves", model="fal-ai/veo3")
+    assert result["model"] == hailuo
+    assert session.calls[0]["url"].endswith("/" + hailuo)
 
 
 def test_a_foreign_host_model_is_ignored_by_capabilities(monkeypatch, getter):

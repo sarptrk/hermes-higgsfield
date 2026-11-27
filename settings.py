@@ -60,8 +60,8 @@ class Settings:
     #: Set when the secret scope refused the key read (multiplexed gateway with no
     #: profile scope). The route is then unknown, never silently the CLI.
     secret_error: str = ""
-    #: Hermes' own ``image_gen.model`` / ``video_gen.model``. Used only when the
-    #: plugin setting is empty and the id belongs to the active route's catalog.
+    #: Hermes' own ``image_gen.model`` / ``video_gen.model``. When the id belongs to
+    #: the active route's catalog it beats the plugin setting (see resolve_model).
     host_image_model: str = ""
     host_video_model: str = ""
 
@@ -145,20 +145,40 @@ class Settings:
     def resolve_model(
         self, kind: str, requested: str | None = None, *, route: str | None = None
     ) -> ModelSpec:
-        """Plugin setting > the tool's configured model (when it is ours) > default.
+        """The model a call runs. First hit wins, each only if it is in this route's catalog:
 
-        ``requested`` is what the host passed to ``generate()``; without one (in
-        ``capabilities()``, ``default_model()``, ``status``) the host's configured
-        ``<kind>_gen.model`` stands in, so the schema and the call agree.
+        1. ``requested``: the model Hermes passed to ``generate()``;
+        2. the host's ``<kind>_gen.model`` (what ``hermes tools`` writes);
+        3. the plugin setting ``<kind>_model``;
+        4. the route default.
+
+        Hermes calls ``generate(model=<kind>_gen.model or default_model())`` and
+        builds the tool schema from that same id, so the host's choice has to win
+        here too, or the schema would describe one model while another one runs.
+        Without ``requested`` (``capabilities()``, ``default_model()``, ``status``)
+        the same order applies from step 2, so all three agree. A foreign id (an
+        OpenRouter or FAL slug) is skipped, never sent.
         """
         mode = route or self.mode or "cli"
         models = catalog(mode, kind)
-        host = requested or (self.host_image_model if kind == IMAGE else self.host_video_model)
-        for candidate in (self._configured(kind), host):
+        for candidate in (requested, self.host_model(kind), self._configured(kind)):
             name = (candidate or "").strip()
             if name and name in models:
                 return models[name]
         return models[default_model(mode, kind)]
+
+    def host_model(self, kind: str) -> str:
+        """Hermes' ``<kind>_gen.model`` as read at load time (may be a foreign id)."""
+        return self.host_image_model if kind == IMAGE else self.host_video_model
+
+    def host_override(self, kind: str, *, route: str | None = None) -> str:
+        """The host's ``<kind>_gen.model`` when it is in this route's catalog, else ``""``.
+
+        Such an id takes precedence over the plugin's ``<kind>_model`` setting.
+        """
+        mode = route or self.mode or "cli"
+        name = self.host_model(kind).strip()
+        return name if name and name in catalog(mode, kind) else ""
 
     def _configured(self, kind: str) -> str:
         return self.image_model if kind == IMAGE else self.video_model

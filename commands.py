@@ -194,9 +194,28 @@ def _model_text(settings: Settings, rest: Sequence[str], ctx: Any) -> str:
         return f"✗ {model_id!r} is not a {mode} {kind} model. Known ids: {known}."
     ctx.set_config(f"{kind}_model", model_id)
     spec = models[model_id]
-    return (
+    text = (
         f"✓ {kind.title()} model set to {spec.id} — {spec.display} ({mode} route).\n"
         "Takes effect on the next generation; no restart needed."
+    )
+    note = _host_model_note(settings, kind, model_id, mode)
+    return f"{text}\n{note}" if note else text
+
+
+def _host_model_note(settings: Settings, kind: str, chosen: str, route: str) -> str:
+    """One line when Hermes' ``<kind>_gen.model`` names another model of ours.
+
+    That id wins over the plugin's ``<kind>_model`` (Hermes passes it to
+    ``generate()``), so the user must hear that their pick will not run. The
+    plugin never writes ``<kind>_gen.model`` itself.
+    """
+    host = settings.host_override(kind, route=route)
+    if not host or host == chosen:
+        return ""
+    return (
+        f"Note: Hermes' {kind}_gen.model is {host} (set via `hermes tools`) and takes "
+        f"precedence over this setting. To run {chosen}, pick it in `hermes tools` → "
+        f"{kind.title()} Generation, or run `hermes config set {kind}_gen.model {chosen}`."
     )
 
 
@@ -352,7 +371,9 @@ def _pick_model(ctx: Any, settings: Settings, kind: str, route: str | None = Non
     )
     chosen = specs[index]
     ctx.set_config(f"{kind}_model", chosen.id)
-    return f"✓ {kind} model = {chosen.id} ({chosen.display})"
+    line = f"✓ {kind} model = {chosen.id} ({chosen.display})"
+    note = _host_model_note(settings, kind, chosen.id, mode)
+    return f"{line}\n  {note}" if note else line
 
 
 def _offer_provider_switch() -> str:

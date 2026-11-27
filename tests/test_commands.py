@@ -21,6 +21,16 @@ def run(argv, ctx=None, interactive=False):
     return commands.dispatch(argv, ctx=ctx, get=ctx.get_config, interactive=interactive)
 
 
+class _ReadyCLI:
+    """A HiggsfieldCLI stand-in whose readiness probe says ready; never spawns."""
+
+    def __init__(self, binary, timeout_s=1200):
+        self.binary = binary
+
+    def readiness(self):
+        return PLUGIN.cli_runner.Readiness("ready", "ok")
+
+
 def test_register_wires_providers_and_both_command_surfaces():
     ctx = make_ctx()
     PLUGIN.register(ctx)
@@ -119,6 +129,42 @@ def test_model_sets_the_setting():
     text = run(["model", "image", "nano_banana_2"], ctx=ctx)
     assert "✓" in text
     assert ctx.writes["image_model"] == "nano_banana_2"
+    assert "takes precedence" not in text  # no host model set
+
+
+def test_model_warns_when_the_host_model_takes_precedence(monkeypatch):
+    hosts = {"image": "seedream_v4_5", "video": ""}
+    monkeypatch.setattr(PLUGIN.settings, "_host_model", lambda kind: hosts[kind])
+    ctx = make_ctx(auth_mode="cli")
+    text = run(["model", "image", "nano_banana_2"], ctx=ctx)
+    assert ctx.writes == {"image_model": "nano_banana_2"}  # never writes image_gen.model
+    note = text.splitlines()[-1]
+    assert "image_gen.model is seedream_v4_5" in note
+    assert "`hermes tools`" in note and "takes precedence" in note
+    assert "hermes config set image_gen.model nano_banana_2" in note
+    # Same model, or a foreign host id: nothing to warn about.
+    assert "takes precedence" not in run(["model", "image", "seedream_v4_5"], ctx=make_ctx(auth_mode="cli"))
+    hosts["image"] = "fal-ai/flux-2-pro"
+    assert "takes precedence" not in run(["model", "image", "nano_banana_2"], ctx=make_ctx(auth_mode="cli"))
+
+
+def test_the_wizard_model_step_warns_when_the_host_model_takes_precedence(monkeypatch):
+    saved, switched = {}, []
+    _stub_hermes_cli(
+        monkeypatch, choices=[1, 0, 0], yes_no=[False], answer="", saved=saved, switched=switched
+    )
+    monkeypatch.setattr(commands, "_is_interactive", lambda: True)
+    monkeypatch.setattr(PLUGIN.settings.shutil, "which", lambda name: "/usr/bin/higgsfield")
+    monkeypatch.setattr(
+        PLUGIN.settings, "_host_model", lambda kind: "kling3_0" if kind == "video" else ""
+    )
+    monkeypatch.setattr(commands, "HiggsfieldCLI", _ReadyCLI)
+    first_video = next(iter(catalog.CLI_VIDEO_MODELS))
+    assert first_video != "kling3_0"
+    # The picker's default follows resolve_model (the host model); index 0 is another one.
+    text = run(["setup"], ctx=make_ctx(auth_mode="cli"), interactive=True)
+    assert "video_gen.model is kling3_0" in text
+    assert "image_gen.model" not in text
 
 
 def test_model_rejects_a_foreign_id_and_lists_the_catalog():

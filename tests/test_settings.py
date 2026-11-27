@@ -69,18 +69,29 @@ def test_timeouts_are_floored_and_coerced(getter):
     assert settings.max_cost_usd == 0.0
 
 
-def test_plugin_setting_wins_over_the_tool_model(getter):
-    get = getter(
-        {
-            "auth_mode": "cli",
-            "cli_path": "",
-            "image_model": "nano_banana_2",
-            "video_model": "kling3_0",
-        }
+def _cli_settings(getter, monkeypatch, host_image="", **values):
+    monkeypatch.setattr(settings_mod, "_host_model", lambda kind: host_image if kind == "image" else "")
+    return settings_mod.Settings.load(getter({"auth_mode": "cli", **values}), use_secret_scope=False)
+
+
+def test_the_requested_model_beats_the_host_model_and_the_plugin_setting(getter, monkeypatch):
+    settings = _cli_settings(getter, monkeypatch, host_image="seedream_v4_5", image_model="nano_banana_2")
+    assert settings.resolve_model("image", "gpt_image_2_5").id == "gpt_image_2_5"
+
+
+def test_the_host_model_beats_the_plugin_setting(getter, monkeypatch):
+    # B1: Hermes passes `<kind>_gen.model` to generate() and builds the schema from it.
+    settings = _cli_settings(getter, monkeypatch, host_image="seedream_v4_5", image_model="nano_banana_2")
+    assert settings.resolve_model("image").id == "seedream_v4_5"
+    assert settings.host_override("image") == "seedream_v4_5"
+
+
+def test_foreign_requested_and_host_ids_fall_through_to_the_plugin_setting(getter, monkeypatch):
+    settings = _cli_settings(
+        getter, monkeypatch, host_image="fal-ai/flux-2-pro", image_model="nano_banana_2"
     )
-    settings = settings_mod.Settings.load(get, use_secret_scope=False)
-    assert settings.resolve_model("image", "gpt_image_2_5").id == "nano_banana_2"
-    assert settings.resolve_model("video", "seedance_2_5").id == "kling3_0"
+    assert settings.resolve_model("image", "google/gemini-2.5-flash-image").id == "nano_banana_2"
+    assert settings.host_override("image") == ""  # a foreign host id never overrides
 
 
 def test_tool_model_used_only_when_empty_setting(getter):

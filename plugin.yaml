@@ -23,12 +23,12 @@ config_schema:
     type: str
     default: ""
     label: "Image model"
-    description: "Model id from the active route's catalog. Empty = Hermes image_gen.model if it is in the catalog, else the route default. `hermes higgsfield models image` lists the ids."
+    description: "Model id from the active route's catalog. Hermes image_gen.model wins when it names a model of this route; empty = the route default. `hermes higgsfield models image` lists the ids."
   video_model:
     type: str
     default: ""
     label: "Video model"
-    description: "Model id from the active route's catalog. Empty = Hermes video_gen.model if it is in the catalog, else the route default. `hermes higgsfield models video` lists the ids."
+    description: "Model id from the active route's catalog. Hermes video_gen.model wins when it names a model of this route; empty = the route default. `hermes higgsfield models video` lists the ids."
   max_cost_usd:
     type: float
     default: 0.0
