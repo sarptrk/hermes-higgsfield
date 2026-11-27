@@ -421,7 +421,7 @@ def _guard_local_source(value: str) -> None:
 
     URLs and inline ``data:`` URIs pass through. A local path is checked with the
     same guard the bundled providers use, so a prompt-injected
-    ``image_url="/root/.hermes/.env"`` cannot be read or uploaded.
+    ``image_url="~/.hermes/.env"`` cannot be read or uploaded.
     """
     if value.lower().startswith(_REMOTE_PREFIXES):
         return

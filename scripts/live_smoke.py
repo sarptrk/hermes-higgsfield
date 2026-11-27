@@ -59,7 +59,6 @@ from pathlib import Path
 from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_HERMES_SRC = "/root/.hermes/hermes-agent"
 
 # (route, kind) -> (model id, shortest sensible duration or None)
 DEFAULTS: dict[tuple[str, str], tuple[str, int | None]] = {
@@ -81,6 +80,19 @@ class DryRun(Exception):
 
 
 # -- plugin loading ---------------------------------------------------------
+
+
+def find_hermes_src(explicit: str = "") -> tuple[Path | None, str]:
+    """``--hermes-src``, else ``$HERMES_SRC``, else the installed ``hermes_cli`` (``_hermes_src.py``)."""
+    spec = importlib.util.spec_from_file_location(
+        "hermes_higgsfield_src_finder", Path(__file__).resolve().parent / "_hermes_src.py"
+    )
+    if spec is None or spec.loader is None:
+        return None, "scripts/_hermes_src.py is missing"
+    finder = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(finder)
+    environ = {**os.environ, "HERMES_SRC": explicit} if explicit else None
+    return finder.find_hermes_src(environ)
 
 
 def load_plugin(hermes_src: str):
@@ -377,7 +389,8 @@ def build_parser() -> argparse.ArgumentParser:
                         help="required for any run that can generate")
     parser.add_argument("--hermes-home", default=os.environ.get("HERMES_HOME", ""),
                         help="Hermes home whose config.yaml holds the plugin settings")
-    parser.add_argument("--hermes-src", default=DEFAULT_HERMES_SRC)
+    parser.add_argument("--hermes-src", default="",
+                        help="Hermes Agent checkout (default: $HERMES_SRC, else the installed hermes_cli)")
     return parser
 
 
@@ -515,7 +528,11 @@ def main(argv: list[str] | None = None) -> int:
         print("--model needs a single --kind (image or video)", file=sys.stderr)
         return 2
 
-    plugin = load_plugin(args.hermes_src)
+    hermes_src, how = find_hermes_src(args.hermes_src)
+    if hermes_src is None:
+        print(f"cannot find Hermes Agent: {how}; pass --hermes-src", file=sys.stderr)
+        return 2
+    plugin = load_plugin(str(hermes_src))
     settings_mod = plugin.settings
     # The key is read from this process's environment only (never a file), and only
     # to hand to the plugin; it is not printed or logged. A dry run sends nothing,

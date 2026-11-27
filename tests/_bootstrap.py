@@ -3,7 +3,8 @@
 The directory name (``hermes-higgsfield``) is not a valid module name, so the
 package is loaded under ``hermes_higgsfield`` with its own path on the search
 list; that keeps the relative imports inside the plugin intact. The provider
-ABCs come from a Hermes checkout when Hermes itself is not installed.
+ABCs come from Hermes: ``$HERMES_SRC`` or the installed package; without
+either, every test module is skipped with the reason.
 """
 
 from __future__ import annotations
@@ -12,17 +13,44 @@ import importlib.util
 import sys
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
-#: A Hermes checkout to import ``agent.*`` from when Hermes is not installed.
-HERMES_SRC = Path("/root/.hermes/hermes-agent")
 
 
-def _ensure_hermes_importable() -> None:
+def _load_finder():
+    """``scripts/_hermes_src.py``: one finder for the suite and the scripts."""
+    spec = importlib.util.spec_from_file_location(
+        "hermes_higgsfield_src_finder", ROOT / "scripts" / "_hermes_src.py"
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+find_hermes_src = _load_finder().find_hermes_src
+
+
+def _ensure_hermes_importable() -> Path:
+    """Put Hermes on ``sys.path`` or skip every test module with the reason.
+
+    ``$HERMES_SRC`` first, then the installed ``hermes_cli`` package; no
+    hard-coded path, so the suite skips cleanly on a machine without Hermes
+    instead of erroring.
+    """
+    src, how = find_hermes_src()
+    if src is None:
+        pytest.skip(f"hermes-higgsfield tests need Hermes Agent: {how}", allow_module_level=True)
+    if str(src) not in sys.path:
+        sys.path.insert(0, str(src))
     try:
         import agent.image_gen_provider  # noqa: F401
-    except ModuleNotFoundError:
-        if HERMES_SRC.is_dir() and str(HERMES_SRC) not in sys.path:
-            sys.path.insert(0, str(HERMES_SRC))
+    except ImportError as exc:
+        pytest.skip(
+            f"hermes-higgsfield tests need Hermes Agent: {how}, but importing it failed ({exc})",
+            allow_module_level=True,
+        )
+    return src
 
 
 def load_plugin():
@@ -42,7 +70,8 @@ def load_plugin():
     return module
 
 
-_ensure_hermes_importable()
+#: The Hermes source tree the suite runs against (also handed to the scripts).
+HERMES_SRC = _ensure_hermes_importable()
 PLUGIN = load_plugin()
 
 # Import every module once so ``PLUGIN.settings`` and friends resolve as attributes.

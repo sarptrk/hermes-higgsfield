@@ -246,7 +246,7 @@ def test_https_reference_passes_through_untouched():
 def test_a_credential_path_is_refused_before_it_is_read():
     session = FakeSession([])
     with pytest.raises(errors_mod.HiggsfieldError) as caught:
-        make_api(session).reference_url("/root/.hermes/.env")
+        make_api(session).reference_url("~/.hermes/.env")
     assert caught.value.kind == "invalid_input"
     assert session.calls == []
 

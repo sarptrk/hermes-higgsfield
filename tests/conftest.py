@@ -5,7 +5,19 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
-from _bootstrap import PLUGIN
+
+try:
+    from _bootstrap import PLUGIN
+except pytest.skip.Exception:
+    # Hermes Agent is not available: every test module imports ``_bootstrap``
+    # itself and is skipped with the reason, so the fixtures below never run.
+    PLUGIN = None
+
+
+def pytest_sessionfinish(session, exitstatus):
+    """Without Hermes every module is skipped; that is a clean skip, not "no tests" (5)."""
+    if PLUGIN is None and exitstatus == pytest.ExitCode.NO_TESTS_COLLECTED:
+        session.exitstatus = pytest.ExitCode.OK
 
 
 @pytest.fixture(scope="session")

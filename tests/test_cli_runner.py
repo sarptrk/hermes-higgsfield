@@ -178,7 +178,7 @@ def test_a_credential_path_never_reaches_the_cli():
     recorder = Recorder(FakeCompleted(0, "{}"))
     with pytest.raises(errors_mod.HiggsfieldError) as caught:
         make_cli(recorder).generate(
-            image_spec(), prompt="x", aspect_ratio="1:1", image_url="/root/.hermes/.env"
+            image_spec(), prompt="x", aspect_ratio="1:1", image_url="~/.hermes/.env"
         )
     assert caught.value.kind == "invalid_input"
     assert recorder.calls == []

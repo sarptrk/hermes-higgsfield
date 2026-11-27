@@ -14,11 +14,13 @@ import subprocess
 import sys
 
 import pytest
+from _bootstrap import HERMES_SRC as _HERMES_SRC
 from _bootstrap import PLUGIN, ROOT
 from fakes import FakeResponse
 
 SCRIPT = ROOT / "scripts" / "live_smoke.py"
-HERMES_SRC = "/root/.hermes/hermes-agent"
+#: The Hermes tree the suite found (``$HERMES_SRC`` or the installed package).
+HERMES_SRC = str(_HERMES_SRC)
 
 
 def load_script():
@@ -73,10 +75,10 @@ def hermes_home(tmp_path, **settings):
     return home
 
 
-def run_script(*args, env_extra=None):
+def run_script(*args, env_extra=None, hermes_src=None):
     env = {"PATH": os.environ["PATH"], "HOME": os.environ.get("TMPDIR", "/tmp"), **(env_extra or {})}
     return subprocess.run(
-        [sys.executable, str(SCRIPT), "--hermes-src", HERMES_SRC, *args],
+        [sys.executable, str(SCRIPT), "--hermes-src", hermes_src or HERMES_SRC, *args],
         capture_output=True, text=True, env=env, timeout=60,
     )
 
@@ -95,6 +97,16 @@ def test_refuses_to_spend_without_the_acceptance_flag(tmp_path, route):
     assert not calls.exists()  # the binary was never started
     assert not (home / "higgsfield-live-smoke.jsonl").exists()
     assert "id:secret" not in done.stdout + done.stderr
+
+
+def test_exits_2_when_hermes_cannot_be_found(tmp_path):
+    """No hard-coded Hermes path: a missing checkout is a clear exit 2 (review #2 SF7)."""
+    home = hermes_home(tmp_path)
+    done = run_script("--hermes-home", str(home), "--route", "api", "--dry-run",
+                      hermes_src=str(tmp_path / "no-hermes-here"))
+    assert done.returncode == 2, done.stdout + done.stderr
+    assert "cannot find Hermes Agent" in done.stderr
+    assert "is not a Hermes Agent checkout" in done.stderr
 
 
 def test_cli_dry_run_prints_the_argv_and_starts_nothing(tmp_path):
