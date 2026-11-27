@@ -58,6 +58,26 @@ def test_idempotency_key_is_stable_when_passed():
     assert session.calls[0]["headers"]["Idempotency-Key"] == "fixed-key"
 
 
+def test_the_user_agent_is_the_hermes_identity():
+    """Built by Hermes where the request is built, not a fabricated version (C8)."""
+    from hermes_cli.version_info import hermes_user_agent
+
+    api = api_mod.HiggsfieldAPI("kid:secret")
+    headers = api._headers("https://api.higgsfield.ai/higgsfield-ai/soul/standard", None)
+    assert headers["User-Agent"] == hermes_user_agent("higgsfield")
+
+
+def test_the_user_agent_falls_back_on_a_hermes_without_the_helper(monkeypatch):
+    """The plugin must keep working when ``hermes_cli.version_info`` is absent (C8)."""
+    import sys
+
+    monkeypatch.setitem(sys.modules, "hermes_cli.version_info", None)
+    api = api_mod.HiggsfieldAPI("kid:secret")
+    user_agent = api._headers("https://api.higgsfield.ai/x", None)["User-Agent"]
+    assert user_agent.startswith("Hermes-Agent")
+    assert "higgsfield" in user_agent
+
+
 def test_poll_backs_off_until_completed():
     clock = Clock()
     session = FakeSession(

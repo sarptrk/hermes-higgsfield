@@ -45,7 +45,8 @@ from .catalog import API_VIDEO_MODELS, ModelSpec
 from .errors import HiggsfieldError
 
 BASE_URL = "https://api.higgsfield.ai"
-USER_AGENT = "Hermes-Agent/1.0 (higgsfield-plugin)"
+#: Used only when the running Hermes predates ``hermes_cli.version_info``.
+_FALLBACK_USER_AGENT = "Hermes-Agent (higgsfield-plugin)"
 
 _CONNECT_TIMEOUT = 10.0
 _READ_TIMEOUT = 90.0
@@ -123,7 +124,7 @@ class HiggsfieldAPI:
             self.session.close()
 
     def _headers(self, url: str, idempotency_key: str | None) -> dict[str, str]:
-        headers = {"Accept": "application/json", "User-Agent": USER_AGENT}
+        headers = {"Accept": "application/json", "User-Agent": _user_agent()}
         # Defence in depth: _url() already refuses anything else, but the key is
         # attached only to https on the base host, never to a URL a response named.
         if self.is_trusted(url):
@@ -419,6 +420,20 @@ class HiggsfieldAPI:
         if isinstance(reference, PendingUpload):
             return self.upload_file(reference.blob, reference.filename, reference.content_type)
         return reference
+
+
+def _user_agent() -> str:
+    """The canonical Hermes identity, read where the request is built.
+
+    ``hermes_user_agent`` resolves the running release (a git walk on an
+    unstamped checkout), so it must not run at import time. A Hermes without
+    the helper still gets a truthful, non-versioned User-Agent.
+    """
+    try:
+        from hermes_cli.version_info import hermes_user_agent
+    except ImportError:
+        return _FALLBACK_USER_AGENT
+    return hermes_user_agent("higgsfield")
 
 
 #: What a local or ``data:`` reference is priced as. ``POST /estimate/<path>`` only
