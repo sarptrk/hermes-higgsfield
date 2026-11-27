@@ -14,7 +14,7 @@ providers = PLUGIN.providers
 catalog = PLUGIN.catalog
 
 #: The real probe function, captured before the autouse fixture replaces it.
-_REAL_READINESS_LINE = commands._cli_readiness_line
+_REAL_CLI_READINESS = commands._cli_readiness
 
 
 def make_ctx(**values):
@@ -51,8 +51,8 @@ def test_status_shows_route_models_and_cap(monkeypatch):
     monkeypatch.setattr(PLUGIN.settings, "get_secret_str", lambda name: "abcdef12:secret")
     text = run(["status"], ctx=make_ctx(auth_mode="api"))
     assert "Route: api" in text
-    assert "API key: abcd…12" in text
-    assert "secret" not in text
+    assert "API key: stored" in text
+    assert "abcdef12" not in text and "abcd…12" not in text  # never the key, not even a mask
     assert "Cost cap: off" in text
     assert "Image model: higgsfield-ai/soul/standard" in text
 
@@ -94,7 +94,7 @@ def test_status_says_not_ready_for_a_cli_that_was_never_logged_in(monkeypatch, t
         4,
         "Error: No workspace selected.\nHint: Run: hf workspace set <workspace_id>\n",
     )
-    assert "CLI login: not ready: log in / pick a workspace" in text
+    assert "CLI login: not logged in" in text
     assert "higgsfield auth login" in text
     assert "higgsfield workspace set <id>" in text
     assert "Traceback" not in text and "Error:" not in text
@@ -107,7 +107,7 @@ def test_status_says_ready_when_the_probe_succeeds(monkeypatch, tmp_path):
 
 
 def _counting_readiness(monkeypatch, result=None, error=None):
-    """Point the real status line at a counted fake CLI; return (settings, calls)."""
+    """Point the real probe at a counted fake CLI; return (settings, calls)."""
     calls = []
 
     class CountingCLI:
@@ -121,7 +121,7 @@ def _counting_readiness(monkeypatch, result=None, error=None):
             return result
 
     monkeypatch.setattr(commands, "HiggsfieldCLI", CountingCLI)
-    monkeypatch.setattr(commands, "_cli_readiness_line", _REAL_READINESS_LINE)
+    monkeypatch.setattr(commands, "_cli_readiness", _REAL_CLI_READINESS)
     monkeypatch.setattr(PLUGIN.settings.shutil, "which", lambda name: "/usr/bin/higgsfield")
     settings = commands.Settings.load(
         lambda key, default=None: {"auth_mode": "cli"}.get(key, default),
@@ -133,36 +133,39 @@ def _counting_readiness(monkeypatch, result=None, error=None):
 def test_status_probes_the_cli_once_and_caches_the_answer(monkeypatch):
     state = PLUGIN.cli_runner.Readiness("ready", "logged in")
     settings, calls = _counting_readiness(monkeypatch, result=state)
-    first = commands._cli_readiness_line(settings)
-    second = commands._cli_readiness_line(settings)
-    assert first == second == "ready — logged in"
+    first = commands._cli_readiness(settings)
+    second = commands._cli_readiness(settings)
+    assert first == second == state
     assert len(calls) == 1  # the second status call reused the cache (C15)
 
 
 def test_a_failed_readiness_probe_is_unknown_not_an_exception(monkeypatch):
-    """Status is a read; a probe that raises must still print a line (C15)."""
+    """Status is a read; a probe that raises must still answer (C15)."""
     settings, _ = _counting_readiness(monkeypatch, error=RuntimeError("probe exploded"))
-    assert commands._cli_readiness_line(settings) == "unknown — probe failed: probe exploded"
+    state = commands._cli_readiness(settings)
+    assert state == PLUGIN.cli_runner.Readiness("unknown", "probe failed: probe exploded")
+    # One of the three words status may print, with the probe's own detail.
+    assert commands._login_line(state) == "CLI login: not logged in — could not verify: probe failed: probe exploded"
 
 
 def test_a_stale_readiness_cache_is_probed_again(monkeypatch):
     state = PLUGIN.cli_runner.Readiness("ready", "logged in")
     settings, calls = _counting_readiness(monkeypatch, result=state)
-    commands._cli_readiness_line(settings)
+    commands._cli_readiness(settings)
     cache = PLUGIN.discovery.cache_path().parent / "cli-readiness.json"
     document = json.loads(cache.read_text(encoding="utf-8"))
     document["checked_at"] = 1.0  # older than any TTL
     cache.write_text(json.dumps(document), encoding="utf-8")
-    commands._cli_readiness_line(settings)
+    commands._cli_readiness(settings)
     assert len(calls) == 2
 
 
 def test_the_readiness_cache_is_per_hermes_home(monkeypatch, tmp_path):
     state = PLUGIN.cli_runner.Readiness("ready", "logged in")
     settings, calls = _counting_readiness(monkeypatch, result=state)
-    commands._cli_readiness_line(settings)
+    commands._cli_readiness(settings)
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / "another-home"))
-    commands._cli_readiness_line(settings)
+    commands._cli_readiness(settings)
     assert len(calls) == 2
 
 
@@ -175,7 +178,7 @@ def test_status_does_not_probe_the_cli_on_the_api_route(monkeypatch):
 def test_status_on_auto_without_a_key_does_not_use_or_probe_the_cli(monkeypatch):
     monkeypatch.setattr(PLUGIN.settings.shutil, "which", lambda name: "/usr/bin/higgsfield")
     monkeypatch.setattr(
-        commands, "_cli_readiness_line", lambda settings: pytest.fail("probed the CLI")
+        commands, "_cli_readiness", lambda settings: pytest.fail("probed the CLI")
     )
     text = run(["status"], ctx=make_ctx(auth_mode="auto"))
     assert "Route: unavailable" in text
@@ -373,8 +376,11 @@ def test_slash_handler_defaults_to_status():
 # -- the wizard, with the prompts stubbed ----------------------------------
 
 
-def _stub_hermes_cli(monkeypatch, *, choices, yes_no, answer, saved, switched):
-    """Replace the three public helpers the wizard prompts through."""
+def _stub_hermes_cli(monkeypatch, *, choices, yes_no, answer, saved, switched, seen=None):
+    """Replace the three public helpers the wizard prompts through.
+
+    ``seen`` collects every options list the pickers were given, in order.
+    """
     import sys
     import types
 
@@ -386,6 +392,8 @@ def _stub_hermes_cli(monkeypatch, *, choices, yes_no, answer, saved, switched):
     choice_iter, yes_iter = iter(choices), iter(yes_no)
 
     def prompt_choice(question, options, default=0, description=None):
+        if seen is not None:
+            seen.append(list(options))
         picked = next(choice_iter)
         assert 0 <= picked < len(options)
         return picked
@@ -546,7 +554,10 @@ def test_the_wizard_masks_the_key_like_status_does():
     assert PLUGIN.settings.mask_key("abc:secret") == "ab…"
 def test_status_shows_the_credit_cap_too(monkeypatch):
     monkeypatch.setattr(PLUGIN.settings.shutil, "which", lambda name: "/usr/bin/higgsfield")
-    monkeypatch.setattr(commands, "_cli_readiness_line", lambda settings: "ready")
+    monkeypatch.setattr(
+        commands, "_cli_readiness",
+        lambda settings: PLUGIN.cli_runner.Readiness("ready", "ok"),
+    )
     text = run(["status"], ctx=make_ctx(auth_mode="cli", max_credits=50))
     assert "50 credits (CLI)" in text
     assert "off (API)" in text
@@ -555,3 +566,122 @@ def test_status_shows_the_credit_cap_too(monkeypatch):
 def test_status_names_a_cap_it_cannot_read(monkeypatch):
     text = run(["status"], ctx=make_ctx(auth_mode="api", max_cost_usd="ten"))
     assert "Cost cap ignored: max_cost_usd is not a number" in text
+
+
+# -- status: readable in the first five minutes ----------------------------
+#
+# The three things a new install must be able to answer without reading the docs:
+# is a key stored, can the CLI generate, and what do I run next.
+
+
+def _script_cli(
+    monkeypatch,
+    *,
+    state=("ready", "ok"),
+    version="1.2.2",
+    binary="/usr/bin/higgsfield",
+):
+    """Script the CLI's free reads; ``binary=None`` is an uninstalled CLI."""
+    monkeypatch.setattr(PLUGIN.settings.shutil, "which", lambda name: binary)
+    monkeypatch.setattr(
+        commands,
+        "_cli_readiness",
+        lambda settings: (
+            None if not binary or state is None else PLUGIN.cli_runner.Readiness(*state)
+        ),
+    )
+    monkeypatch.setattr(commands, "_cli_version", lambda path: version, raising=False)
+
+
+def test_status_says_not_set_for_a_missing_key():
+    text = commands.dispatch(
+        ["status"], ctx=make_ctx(), get=make_ctx().get_config, interactive=False
+    )
+    assert "API key: not set" in text
+    assert "API key: stored" not in text
+
+
+def test_status_never_prints_the_key_even_masked(monkeypatch):
+    """The masked form was the bug: `***` reads as "maybe authenticated"."""
+    monkeypatch.setattr(PLUGIN.settings, "get_secret_str", lambda name: "abcdefghij:supersecret")
+    text = run(["status"], ctx=make_ctx(auth_mode="api"))
+    assert "API key: stored" in text
+    for fragment in ("abcdefghij", "abcd…ij", "supersecret", settings_mask()):
+        assert fragment not in text
+
+
+def settings_mask() -> str:
+    """What the old line printed; it must not come back."""
+    return PLUGIN.settings.mask_key("abcdefghij:supersecret")
+
+
+def test_status_cli_login_is_not_found_without_a_binary(monkeypatch):
+    _script_cli(monkeypatch, binary=None)
+    text = run(["status"], ctx=make_ctx())
+    assert "CLI login: not found" in text
+
+
+def test_status_cli_login_speaks_only_the_three_words(monkeypatch):
+    """`ready`, `not logged in`, `not found` — no `unknown`, no `not ready:`."""
+    _script_cli(monkeypatch, state=("not_ready", "log in with `higgsfield auth login`"))
+    not_logged_in = run(["status"], ctx=make_ctx(auth_mode="cli"))
+    _script_cli(monkeypatch, state=("unknown", "the probe timed out"))
+    unknown = run(["status"], ctx=make_ctx(auth_mode="cli"))
+    _script_cli(monkeypatch, state=("ready", "ok"))
+    ready = run(["status"], ctx=make_ctx(auth_mode="cli"))
+    for text, word in (
+        (not_logged_in, "not logged in"),
+        (unknown, "not logged in"),
+        (ready, "ready"),
+    ):
+        line = next(row for row in text.splitlines() if row.startswith("CLI login:"))
+        assert line.split(": ", 1)[1].startswith(word)
+    assert "not ready:" not in not_logged_in
+
+
+#: values, key, binary, readiness, the one `Next:` command each case earns.
+_NEXT_CASES = [
+    ({"auth_mode": "auto"}, "", None, None, "hermes higgsfield setup"),
+    ({"auth_mode": "auto"}, "", "/usr/bin/higgsfield", None, "hermes higgsfield setup"),
+    ({"auth_mode": "api"}, "kid:secret", None, None, "hermes higgsfield models"),
+    ({"auth_mode": "cli"}, "", None, None, "npm install -g @higgsfield/cli"),
+    (
+        {"auth_mode": "cli"},
+        "",
+        "/usr/bin/higgsfield",
+        ("not_ready", "no session"),
+        "higgsfield auth login",
+    ),
+    ({"auth_mode": "cli"}, "", "/usr/bin/higgsfield", ("ready", "ok"),
+     "hermes higgsfield models"),
+]
+
+
+@pytest.mark.parametrize(("values", "key", "binary", "state", "expected"), _NEXT_CASES)
+def test_status_ends_with_exactly_one_next_line(
+    monkeypatch, values, key, binary, state, expected
+):
+    _script_cli(monkeypatch, state=state, binary=binary)
+    monkeypatch.setattr(PLUGIN.settings, "get_secret_str", lambda name: key)
+    text = run(["status"], ctx=make_ctx(**values))
+    nexts = [row for row in text.splitlines() if row.startswith("Next:")]
+    assert nexts == [f"Next: {expected}"]
+    assert text.splitlines()[-1] == f"Next: {expected}"
+
+
+@pytest.mark.parametrize(("values", "key", "binary", "state", "expected"), _NEXT_CASES)
+def test_status_lines_stay_under_100_columns(
+    monkeypatch, values, key, binary, state, expected
+):
+    _script_cli(monkeypatch, state=state, binary=binary)
+    monkeypatch.setattr(PLUGIN.settings, "get_secret_str", lambda name: key)
+    text = run(["status"], ctx=make_ctx(**values))
+    long = [row for row in text.splitlines() if len(row) >= 100]
+    assert long == []
+
+
+def test_the_fold_never_splits_a_command_in_two():
+    line = "Route: unavailable — " + "word " * 30 + "run `hermes higgsfield setup`."
+    folded = commands._wrap(line)
+    assert all(len(row) < 100 for row in folded.splitlines())
+    assert "`hermes higgsfield setup`" in folded

@@ -6,13 +6,15 @@ gateway or cron session has no one to answer (``/higgsfield setup`` therefore
 points at the terminal command instead of blocking a bot).
 
 Nothing here reads a secret: the key is written through Hermes' own env writer
-and afterwards only ever shown masked.
+and afterwards only ever reported as stored or not set.
 """
 
 from __future__ import annotations
 
 import json
+import re
 import sys
+import textwrap
 import time
 from collections.abc import Callable, Sequence
 from pathlib import Path
@@ -127,7 +129,7 @@ def _status_text(settings: Settings) -> str:
     lines = ["Higgsfield", ""]
     lines.append(f"Route: {mode or 'unavailable'} — {reason}")
     lines.append(f"Mode setting: {settings.auth_mode}")
-    lines.append(f"API key: {settings.masked_key()}")
+    lines.append(f"API key: {_key_state(settings)}")
     lines.append(f"CLI binary: {settings.binary or '(not found on PATH)'}")
     for kind in (IMAGE, VIDEO):
         spec = settings.resolve_model(kind)
@@ -143,9 +145,13 @@ def _status_text(settings: Settings) -> str:
         f"Timeouts: image {int(settings.image_timeout_s)}s, "
         f"video {int(settings.video_timeout_s)}s, CLI {int(settings.cli_timeout_s)}s"
     )
-    if mode == "cli":
-        lines.append(f"CLI login: {_cli_readiness_line(settings)}")
-        lines += ["", DISCLAIMER, CLI_LOGIN_SCOPE]
+    # Only where the CLI route is in play, or when there is no CLI at all: a probe
+    # spawns a process, and the api route never uses the login (SF4).
+    readiness = _cli_readiness(settings) if (mode == "cli" or not settings.binary) else None
+    if mode == "cli" or not settings.binary:
+        lines.append(_login_line(readiness))
+        if mode == "cli":
+            lines += ["", DISCLAIMER, CLI_LOGIN_SCOPE]
     configured = _configured_providers()
     if configured:
         lines += [
@@ -153,7 +159,79 @@ def _status_text(settings: Settings) -> str:
             f"image_gen.provider: {configured.get('image') or '(unset)'}",
             f"video_gen.provider: {configured.get('video') or '(unset)'}",
         ]
-    return "\n".join(lines)
+    lines += ["", _next_line(settings, mode, readiness)]
+    return "\n".join(_wrap(line) for line in lines)
+
+
+def _key_state(settings: Settings) -> str:
+    """``stored`` or ``not set``: never the key, not even a mask (first-run clarity)."""
+    if settings.has_key:
+        return "stored"
+    if settings.secret_error:
+        return f"unavailable — {settings.secret_error}"
+    return "not set"
+
+
+def _login_line(readiness: Readiness | None) -> str:
+    """``CLI login: ready`` / ``not logged in`` / ``not found``, then the why.
+
+    One of three words always comes first, so the state is readable at a glance;
+    a probe that could not answer counts as not logged in, because nothing can
+    generate through that CLI either way, and its detail follows the dash.
+    """
+    if readiness is None:
+        return "CLI login: not found"
+    detail = readiness.detail.strip()
+    if readiness.state == "ready":
+        return "CLI login: ready"
+    if readiness.state == "not_ready":
+        return f"CLI login: not logged in — {detail}" if detail else "CLI login: not logged in"
+    note = f"could not verify: {detail}" if detail else "could not verify"
+    return f"CLI login: not logged in — {note}"
+
+
+def _next_line(settings: Settings, mode: str | None, readiness: Readiness | None) -> str:
+    """The one line that tells a new install what to run: exactly one command."""
+    return f"Next: {_next_step(settings, mode, readiness)}"
+
+
+def _next_step(settings: Settings, mode: str | None, readiness: Readiness | None) -> str:
+    """The single command that moves this install forward, by what is missing."""
+    if mode == "cli":
+        if readiness is not None and readiness.state == "not_ready":
+            return "higgsfield auth login"
+        return "hermes higgsfield models"
+    if mode == "api":
+        return "hermes higgsfield models"
+    if settings.auth_mode == "cli":
+        # Forced CLI route with no binary: nothing else can work before this.
+        return "npm install -g @higgsfield/cli"
+    # Nothing configured (no key, no binary), or auto with a CLI but no key.
+    return "hermes higgsfield setup"
+
+
+#: Room for a terminal and a chat bubble alike; a status line stays one glance.
+WRAP_COLUMNS = 96
+#: Stands in for a space inside a backticked command while a line is folded, so a
+#: command is never split across two lines.
+_COMMAND_SPACE = "\x00"
+
+
+def _wrap(line: str, *, indent: str = "  ") -> str:
+    """Fold one status/doctor line to :data:`WRAP_COLUMNS`, keeping commands whole."""
+    if len(line) <= WRAP_COLUMNS:
+        return line
+    atoms = re.sub(r"`[^`]*`", lambda m: m.group(0).replace(" ", _COMMAND_SPACE), line)
+    # Keep `— fix:` glued to the command that follows it, never dangling at a break.
+    atoms = atoms.replace(" — fix: ", f" —{_COMMAND_SPACE}fix:{_COMMAND_SPACE}")
+    folded = textwrap.wrap(
+        atoms,
+        width=WRAP_COLUMNS,
+        subsequent_indent=indent,
+        break_long_words=False,
+        break_on_hyphens=False,
+    )
+    return "\n".join(part.replace(_COMMAND_SPACE, " ") for part in folded)
 
 
 def _models_text(settings: Settings, args: Sequence[str]) -> str:
@@ -382,7 +460,6 @@ def _mode_text(settings: Settings, rest: Sequence[str], ctx: Any) -> str:
 
 # -- wizard -----------------------------------------------------------------
 
-
 def _setup_text(ctx: Any, get: Getter) -> str:
     """Interactive wizard. Terminal only; every step is skippable."""
     if not _is_interactive():
@@ -539,10 +616,14 @@ def _write_readiness_cache(path: Path, binary: str, state: Readiness) -> None:
         pass
 
 
-def _cli_readiness_line(settings: Settings) -> str:
-    """One status line from a free, cached ``model list`` probe; never a trace, never a spend."""
+def _cli_readiness(settings: Settings) -> Readiness | None:
+    """The free, cached ``model list`` probe; ``None`` when no binary is installed.
+
+    Status, doctor and the ``Next`` line share it, so one probe answers all of
+    them inside the window and a failed probe stays a value, never an exception.
+    """
     if not settings.binary:
-        return "unknown — binary not found"
+        return None
     path = _readiness_cache_path()
     state = _read_readiness_cache(path, settings.binary)
     if state is None:
@@ -551,11 +632,7 @@ def _cli_readiness_line(settings: Settings) -> str:
         except Exception as exc:  # noqa: BLE001 - a status read must never fail the turn
             state = Readiness("unknown", f"probe failed: {exc}")
         _write_readiness_cache(path, settings.binary, state)
-    if state.state == "ready":
-        return f"ready — {state.detail}"
-    if state.state == "not_ready":
-        return f"not ready: log in / pick a workspace — {state.detail}"
-    return f"unknown — {state.detail}"
+    return state
 
 
 def _pick_model(ctx: Any, settings: Settings, kind: str, route: str | None = None) -> str:
