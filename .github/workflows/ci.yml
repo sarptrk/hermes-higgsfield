@@ -19,7 +19,7 @@
 #      the same override, which is exactly what resolves.
 # Verified with these commands in a throwaway venv: install, then
 # `hermes plugins validate .` (Validation passed) and `pytest tests`
-# (992 passed) against the clone.
+# (the full suite) against the clone.
 name: ci
 
 on:
@@ -76,6 +76,6 @@ jobs:
           HERMES_SRC: ${{ runner.temp }}/hermes-agent
 
       - name: Validate the plugin (hermes plugins validate)
-        run: hermes plugins validate .
+        run: hermes plugins validate . --install-deps
         env:
           HERMES_HOME: ${{ runner.temp }}/hermes-home
