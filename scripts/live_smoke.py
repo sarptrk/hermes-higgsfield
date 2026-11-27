@@ -367,6 +367,8 @@ def build_parser() -> argparse.ArgumentParser:
                         help="CLI route: skip the `generate cost` pre-check")
     parser.add_argument("--log", help="JSONL file, one line per paid call")
     parser.add_argument("--start-image", help="local image for image-to-video / edit tests")
+    parser.add_argument("--prompt", help="override the built-in test prompt")
+    parser.add_argument("--aspect-ratio", help="override the aspect ratio (image default square, video 16:9)")
     parser.add_argument("--dry-run", action="store_true",
                         help="print what would be sent; no subprocess, no HTTP")
     parser.add_argument("--estimate-only", action="store_true",
@@ -416,13 +418,13 @@ def run_one(plugin, args, rec: Recorder, route: str, kind: str, log_path: Path |
 
     kwargs: dict[str, Any] = {"model": model}
     if kind == "image":
-        kwargs["aspect_ratio"] = "square"
-        prompt = IMAGE_PROMPT
+        kwargs["aspect_ratio"] = args.aspect_ratio or "square"
+        prompt = args.prompt or IMAGE_PROMPT
         if args.start_image:
             kwargs["image_url"] = args.start_image
     else:
-        prompt = VIDEO_PROMPT
-        kwargs.update(aspect_ratio="16:9", resolution="720p")
+        prompt = args.prompt or VIDEO_PROMPT
+        kwargs.update(aspect_ratio=args.aspect_ratio or "16:9", resolution="720p")
         if duration:
             kwargs["duration"] = duration
         if args.start_image:
