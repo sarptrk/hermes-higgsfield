@@ -55,6 +55,43 @@ class ModelSpec:
     reference_key: str = "image_url"
     reference_list: bool = False
 
+    @property
+    def max_sources(self) -> int:
+        """Total source images one call may carry: ``image_url`` + references.
+
+        ``max_reference_images`` in this catalog is the endpoint's own cap on
+        all inputs, as the CLI help and the API docs state it.
+        """
+        if "image" not in self.modalities:
+            return 0
+        return max(1, self.max_reference_images)
+
+    @property
+    def extra_references(self) -> int:
+        """What Hermes calls ``max_reference_images``: references on top of ``image_url``.
+
+        The host's tool schemas offer ``image_url`` plus up to this many
+        ``reference_image_urls`` (``image_generation_tool`` / ``video_generation_tool``).
+        """
+        return max(0, self.max_sources - 1)
+
+    def source_count_problem(self, count: int) -> str:
+        """Why ``count`` source images are too many for this model (``""`` when fine)."""
+        limit = self.max_sources
+        if count <= limit or limit == 0:
+            return ""
+        extra = limit - 1
+        shape = (
+            "image_url only, no reference_image_urls"
+            if extra == 0
+            else f"image_url plus up to {extra} reference_image_urls"
+        )
+        return (
+            f"{self.id} takes at most {limit} source image"
+            f"{'s' if limit != 1 else ''} ({shape}); {count} were given. "
+            "Nothing was sent: drop some images or pick a model that takes more."
+        )
+
     def row(self) -> dict[str, Any]:
         """Picker row. Keys mirror what the in-tree providers publish."""
         row: dict[str, Any] = {"id": self.id, "display": self.display}

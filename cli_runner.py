@@ -276,11 +276,13 @@ class HiggsfieldCLI:
         sources = [value for value in (image_url, *(reference_image_urls or [])) if value]
         if not sources:
             return []
+        too_many = spec.source_count_problem(len(sources))
+        if too_many:
+            raise HiggsfieldError(too_many, "invalid_input")
         for source in sources:
             _guard_local_source(source)
-        limit = max(1, spec.max_reference_images)
         flags: list[str] = []
-        for index, source in enumerate(sources[:limit]):
+        for index, source in enumerate(sources):
             local = staging.materialise(source, index)
             if spec.kind == IMAGE:
                 flags += ["--image", local]

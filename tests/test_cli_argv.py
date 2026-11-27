@@ -20,6 +20,7 @@ from test_cli_runner import PNG, Recorder, make_cli
 errors_mod = PLUGIN.errors
 catalog = PLUGIN.catalog
 cli_mod = PLUGIN.cli_runner
+HiggsfieldError = errors_mod.HiggsfieldError
 
 UUID = "3f2a9c1e-5b7d-4e8a-9c0f-1a2b3c4d5e6f"
 
@@ -62,14 +63,17 @@ def test_video_i2v_is_start_image_and_extra_references_repeat_image_references(p
 
 
 def test_single_reference_video_model_gets_only_a_start_image(pngs):
-    argv = argv_of("kling3_0", "video", image_url=pngs[0], reference_image_urls=pngs[1:])
+    argv = argv_of("kling3_0", "video", image_url=pngs[0])
     assert values_after(argv, "--start-image") == [pngs[0]]
     assert "--image-references" not in argv
 
 
-def test_extra_references_beyond_the_model_limit_are_dropped(pngs):
-    argv = argv_of("text2image_soul_v2", image_url=pngs[0], reference_image_urls=pngs[1:])
-    assert values_after(argv, "--image") == [pngs[0]]
+@pytest.mark.parametrize(("model", "kind"), [("kling3_0", "video"), ("text2image_soul_v2", "image")])
+def test_references_beyond_the_model_limit_are_refused_not_dropped(pngs, model, kind):
+    with pytest.raises(HiggsfieldError) as caught:
+        argv_of(model, kind, image_url=pngs[0], reference_image_urls=pngs[1:])
+    assert caught.value.kind == "invalid_input"
+    assert "at most 1 source image" in str(caught.value)
 
 
 def test_an_upload_or_job_uuid_passes_through_untouched():

@@ -240,7 +240,7 @@ def test_unfetchable_result_falls_back_to_the_url(monkeypatch, getter):
 def test_image_capabilities_are_honest(getter):
     caps = providers.HiggsfieldImageProvider(getter({})).capabilities()
     assert caps["modalities"] == ["text", "image"]
-    assert caps["max_reference_images"] == 16
+    assert caps["max_reference_images"] == 15  # on top of image_url: 16 in total
     assert caps["creative_controls"] == ["resolution"]
 
 
@@ -261,7 +261,7 @@ def test_video_capabilities_come_from_the_selected_model(getter):
     cli_spec = catalog.catalog("cli", "video")[catalog.CLI_DEFAULT_VIDEO]
     assert cli_caps["max_duration"] == 12
     assert cli_caps["supports_audio"] == cli_spec.supports_audio is True
-    assert cli_caps["max_reference_images"] == cli_spec.max_reference_images
+    assert cli_caps["max_reference_images"] == cli_spec.max_reference_images - 1
     assert cli_caps["supports_upscale"] is False
 
 
@@ -467,3 +467,33 @@ def test_host_model_is_read_from_hermes_config(monkeypatch):
 
     fake.load_config_readonly = broken
     assert PLUGIN.settings._host_model("video") == ""
+
+
+# -- reference counts: Hermes' max_reference_images is on top of image_url (S3) --
+
+
+@pytest.mark.parametrize("route", ["api", "cli"])
+def test_advertised_references_plus_image_url_is_what_the_model_accepts(getter, route):
+    for kind, cls in (("image", providers.HiggsfieldImageProvider), ("video", providers.HiggsfieldVideoProvider)):
+        for spec in catalog.catalog(route, kind).values():
+            values = {"auth_mode": route, f"{kind}_model": spec.id}
+            if route == "api":
+                values["api_key"] = "k:s"
+            caps = cls(getter(values)).capabilities()
+            if "image" in spec.modalities:
+                assert caps["max_reference_images"] + 1 == spec.max_sources, spec.id
+            else:
+                assert caps["max_reference_images"] == 0, spec.id
+
+
+def test_too_many_images_on_the_cli_route_are_refused_before_any_spawn(monkeypatch, getter):
+    monkeypatch.setattr(PLUGIN.settings.shutil, "which", lambda name: "/usr/bin/higgsfield")
+    monkeypatch.setattr(
+        PLUGIN.cli_runner.subprocess, "run",
+        lambda *a, **k: (_ for _ in ()).throw(AssertionError("spawned")),
+    )
+    provider = providers.HiggsfieldVideoProvider(getter({"auth_mode": "cli", "video_model": "kling3_0"}))
+    uuids = ["3f2a9c1e-5b7d-4e8a-9c0f-1a2b3c4d5e6f", "4f2a9c1e-5b7d-4e8a-9c0f-1a2b3c4d5e6f"]
+    result = provider.generate("pan", image_url=uuids[0], reference_image_urls=uuids[1:])
+    assert result["error_type"] == "invalid_input"
+    assert "at most 1 source image" in result["error"]

@@ -392,9 +392,8 @@ def test_image_to_video_sends_one_image_url_and_no_reference_list(monkeypatch, g
     provider = providers.HiggsfieldVideoProvider(
         api_settings(getter, video_model="kling-video/v2.5-turbo/standard/image-to-video")
     )
-    provider.generate(
-        "pan", image_url="https://cdn/a.png", reference_image_urls=["https://cdn/b.png"]
-    )
+    assert provider.capabilities()["max_reference_images"] == 0  # image_url only
+    provider.generate("pan", image_url="https://cdn/a.png")
     body = session.calls[0]["json"]
     assert body["image_url"] == "https://cdn/a.png"
     assert "reference_image_urls" not in body and "image_urls" not in body
@@ -485,13 +484,25 @@ def test_grok_text_to_image_omits_image_urls(monkeypatch, getter):
     assert "image_url" not in session.calls[0]["json"]
 
 
-def test_grok_caps_references_at_ten(monkeypatch, getter):
+def test_grok_takes_ten_sources_and_refuses_more(monkeypatch, getter):
     session = patch_api(monkeypatch, [FakeResponse(200, RECEIPT), done_image()])
     provider = providers.HiggsfieldImageProvider(
         api_settings(getter, image_model="xai/grok-imagine-image-2.0")
     )
-    provider.generate("x", reference_image_urls=[f"https://cdn/{i}.png" for i in range(12)])
+    assert provider.capabilities()["max_reference_images"] == 9  # + image_url = 10
+    provider.generate(
+        "x",
+        image_url="https://cdn/0.png",
+        reference_image_urls=[f"https://cdn/{i}.png" for i in range(1, 10)],
+    )
     assert len(session.calls[0]["json"]["image_urls"]) == 10
+    session = patch_api(monkeypatch, [])
+    result = provider.generate(
+        "x", reference_image_urls=[f"https://cdn/{i}.png" for i in range(12)]
+    )
+    assert result["error_type"] == "invalid_input"
+    assert "at most 10 source images" in result["error"]
+    assert session.calls == [] and session.puts == []
 
 
 def test_qwen_edit_requires_a_source_and_caps_at_three(monkeypatch, getter):
@@ -506,9 +517,17 @@ def test_qwen_edit_requires_a_source_and_caps_at_three(monkeypatch, getter):
     provider.generate(
         "make it blue",
         image_url="https://cdn/0.png",
-        reference_image_urls=[f"https://cdn/{i}.png" for i in range(1, 6)],
+        reference_image_urls=[f"https://cdn/{i}.png" for i in range(1, 3)],
     )
     assert session.calls[0]["json"]["image_urls"] == [f"https://cdn/{i}.png" for i in range(3)]
+    session = patch_api(monkeypatch, [])
+    result = provider.generate(
+        "make it blue",
+        image_url="https://cdn/0.png",
+        reference_image_urls=[f"https://cdn/{i}.png" for i in range(1, 6)],
+    )
+    assert result["error_type"] == "invalid_input"
+    assert session.calls == []
 
 
 def test_a_text_only_api_image_model_points_at_an_editing_model(monkeypatch, getter):

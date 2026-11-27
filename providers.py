@@ -120,10 +120,6 @@ class _HiggsfieldBase:
         reason = self.settings().availability()[1]
         return _error(kind, reason, "auth_required", prompt, aspect, "")
 
-    def _reference_values(self, spec: ModelSpec, sources: list[str]) -> list[str]:
-        limit = spec.max_reference_images
-        return sources[:limit] if limit > 0 else []
-
 
 def _error(
     kind: str, message: str, error_type: str, prompt: str, aspect: str, model: str
@@ -184,6 +180,9 @@ def _source_problem(mode: str, kind: str, spec: ModelSpec, sources: list[str]) -
     """
     if sources and "image" not in spec.modalities:
         return _text_only_message(mode, kind, spec, "image")
+    too_many = spec.source_count_problem(len(sources))
+    if too_many:
+        return too_many
     if not sources and "text" not in spec.modalities:
         alternative = next(
             (c.id for c in catalog(mode, kind).values() if "text" in c.modalities), ""
@@ -250,7 +249,8 @@ class HiggsfieldImageProvider(_HiggsfieldBase, ImageGenProvider):
         spec = self._resolve(self.settings())
         return {
             "modalities": list(spec.modalities),
-            "max_reference_images": spec.max_reference_images,
+            # Hermes counts these on top of image_url; the catalog counts all inputs.
+            "max_reference_images": spec.extra_references,
             "creative_controls": ["resolution"],
         }
 
@@ -304,7 +304,8 @@ class HiggsfieldImageProvider(_HiggsfieldBase, ImageGenProvider):
         resolution: str | None,
         sources: list[str],
     ) -> dict[str, Any]:
-        wanted = self._reference_values(spec, sources)
+        # generate() already refused more sources than the model takes.
+        wanted = sources[: spec.max_sources]
         client = HiggsfieldAPI(settings.api_key)
         try:
             payload: dict[str, Any] = {"prompt": prompt}
@@ -368,7 +369,8 @@ class HiggsfieldVideoProvider(_HiggsfieldBase, VideoGenProvider):
             "supports_negative_prompt": spec.supports_negative_prompt,
             "supports_seed": spec.supports_seed,
             "supports_upscale": False,
-            "max_reference_images": spec.max_reference_images,
+            # Hermes counts these on top of image_url; the catalog counts all inputs.
+            "max_reference_images": spec.extra_references,
         }
 
     def generate(
@@ -433,7 +435,7 @@ class HiggsfieldVideoProvider(_HiggsfieldBase, VideoGenProvider):
         self, settings: Settings, spec: ModelSpec, request: dict[str, Any]
     ) -> dict[str, Any]:
         given = [request.get("image_url"), *(request.get("reference_image_urls") or [])]
-        wanted = self._reference_values(spec, [value for value in given if value])
+        wanted = [value for value in given if value][: spec.max_sources]
         client = HiggsfieldAPI(settings.api_key)
         try:
             payload: dict[str, Any] = {"prompt": request["prompt"]}
