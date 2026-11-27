@@ -251,6 +251,13 @@ def _refuse_unreadable_cap(settings: Settings) -> None:
         )
 
 
+def _usd(value: float) -> str:
+    """Dollar amount for messages; keeps sub-cent digits so $0.004 never reads as $0.00."""
+    if value and abs(value) < 0.01:
+        return f"${value:.3f}"
+    return f"${value:.2f}"
+
+
 def _guard_cost(
     settings: Settings,
     client: HiggsfieldAPI,
@@ -278,14 +285,14 @@ def _guard_cost(
         answer = client.last_estimate
         if answer is None:
             raise HiggsfieldError(
-                f"max_cost_usd is ${cap:.2f}, but the price check for {model_path} "
+                f"max_cost_usd is {_usd(cap)}, but the price check for {model_path} "
                 "failed, so the cap cannot be applied. Nothing was submitted, uploaded or billed.",
                 "cost_limit",
                 hint="Try again in a moment, or set max_cost_usd to 0 to skip the price check.",
             )
         pricing = str(answer.get("pricing_description") or "").strip()
         raise HiggsfieldError(
-            f"max_cost_usd is ${cap:.2f}, but Higgsfield gave no USD estimate for "
+            f"max_cost_usd is {_usd(cap)}, but Higgsfield gave no USD estimate for "
             f"{model_path}"
             + (f"; its pricing is: {pricing}" if pricing else ".")
             + " Nothing was submitted, uploaded or billed.",
@@ -297,7 +304,7 @@ def _guard_cost(
         )
     if estimate > cap:
         raise HiggsfieldError(
-            f"Estimated {kind} cost ${estimate:.2f} is above max_cost_usd ${cap:.2f}. "
+            f"Estimated {kind} cost {_usd(estimate)} is above max_cost_usd {_usd(cap)}. "
             "Nothing was submitted, uploaded or billed.",
             "cost_limit",
             hint="Raise max_cost_usd in settings, or pick a cheaper model.",

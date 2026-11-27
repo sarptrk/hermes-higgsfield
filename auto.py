@@ -307,7 +307,7 @@ class Requirements:
             else:
                 parts = ["a source image"]
         else:
-            parts = ["text-to-image"]
+            parts = ["text-to-video" if kind == VIDEO else "text-to-image"]
         if kind == VIDEO:
             parts.append("audio" if self.wants_audio else "no audio")
         if self.aspect:

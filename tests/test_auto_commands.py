@@ -134,7 +134,7 @@ def test_explain_reference_changes_the_pick():
 
 def test_explain_aspect_and_duration_filter():
     text = explain("video", "--aspect", "9:16", "--duration", "9")
-    assert "Request: text-to-image · no audio · 9:16 framing · 9 s" in text
+    assert "Request: text-to-video · no audio · 9:16 framing · 9 s" in text
     # Kling 2.5 only runs 5 or 10 s.
     assert "does not run 9 s" in text
 
