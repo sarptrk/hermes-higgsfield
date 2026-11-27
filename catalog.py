@@ -21,7 +21,6 @@ from typing import Any
 
 # Hermes' three abstract image ratios. Anything else the tool sends is treated
 # as an explicit ratio and kept when the model documents it.
-HERMES_ASPECTS = ("landscape", "square", "portrait")
 ASPECT_TO_RATIO = {"landscape": "16:9", "square": "1:1", "portrait": "9:16"}
 
 IMAGE = "image"

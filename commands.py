@@ -25,7 +25,6 @@ DISCLAIMER = (
     "Unlimited and free generations apply only on higgsfield.ai web. "
     "Higgsfield Developer Terms apply; you are responsible for what the agent generates."
 )
-_VERBS = ("setup", "status", "models", "model", "mode", "help")
 _CONSOLE_URL = "https://console.higgsfield.ai"
 
 
