@@ -206,9 +206,9 @@ def _check_argv(argv: list[str], spec, params: dict[str, dict]) -> None:
         )
         name = FLAG_PARAM.get(flag, flag.lstrip("-"))
         assert name in schema_names, f"{spec.id}: {flag} is not a schema param"
-        assert name in FIRST_CLASS | MEDIA_PARAMS | set(AUDIO_PARAMS), (
-            f"{spec.id}: {flag} is not a control the plugin fills"
-        )
+        assert name in FIRST_CLASS | MEDIA_PARAMS | set(AUDIO_PARAMS) | set(
+            getattr(spec, "reference_params", {})
+        ), f"{spec.id}: {flag} is not a control the plugin fills"
     # 2. Enum values are the schema's, and a digit-only one is never sent.
     for flag, name in (("--aspect_ratio", "aspect_ratio"), ("--resolution", "resolution")):
         for value in sent.get(flag, []):

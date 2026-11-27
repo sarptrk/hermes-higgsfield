@@ -206,6 +206,28 @@ def _audio_switch(params: Mapping[str, Mapping[str, Any]]) -> tuple[str, str, st
     return "", "", ""
 
 
+#: ``aspect_ratio: auto`` is refused unless the call carries a reference, so a
+#: discovered model never offers it (live check, 2026-11-27).
+_AUTO_ASPECT = "auto"
+#: The ``mode`` values that let a model take reference media, most specific
+#: first. Only the schema's own enum decides which one a model gets.
+_REFERENCE_MODES = ("omni_reference", "image-to-video")
+
+
+def _reference_mode(params: Mapping[str, Any]) -> dict[str, Any]:
+    """``{"mode": <value>}`` when the schema names a reference-capable mode.
+
+    Sent only when the call carries source images (``ModelSpec.reference_params``),
+    because the text-only default refuses them: ``mode 't2v' does not accept
+    reference media``.
+    """
+    values = [str(value) for value in _enum(params.get("mode"))]
+    for candidate in _REFERENCE_MODES:
+        if candidate in values:
+            return {"mode": candidate}
+    return {}
+
+
 def derive_spec(model_id: str, entry: Mapping[str, Any], schema: Mapping[str, Any]) -> DiscoveredSpec:
     """A :class:`ModelSpec` from one ``model get`` schema, and nothing else.
 
@@ -241,7 +263,9 @@ def derive_spec(model_id: str, entry: Mapping[str, Any], schema: Mapping[str, An
         id=model_id,
         display=str(entry.get("display_name") or model_id),
         kind=kind if kind in KINDS else IMAGE,
-        aspect_ratios=_enum(params.get("aspect_ratio")),
+        aspect_ratios=tuple(
+            value for value in _enum(params.get("aspect_ratio")) if value != _AUTO_ASPECT
+        ),
         modalities=("text", "image") if sources else ("text",),
         max_reference_images=sources,
         resolutions=resolutions,
@@ -250,6 +274,7 @@ def derive_spec(model_id: str, entry: Mapping[str, Any], schema: Mapping[str, An
         supports_seed="integer" in _types(params.get("seed") or {}),
         supports_negative_prompt="string" in _types(params.get("negative_prompt") or {}),
         params={flag: off} if flag else {},
+        reference_params=_reference_mode(params),
         strengths=(
             "Discovered from the CLI model list; parameters from "
             "`higgsfield model get`, not verified by the plugin."

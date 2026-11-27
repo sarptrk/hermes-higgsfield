@@ -203,8 +203,50 @@ def test_a_required_parameter_with_a_default_is_fine():
 def test_aspect_and_resolution_come_from_the_schema_enums():
     spec = spec_for("gpt_image_2_6")
     params = {param["name"]: param for param in SCHEMAS["gpt_image_2_6"]["params"]}
-    assert spec.aspect_ratios == tuple(params["aspect_ratio"]["enum"])
+    # ``auto`` is dropped from every discovered spec (needs a reference image).
+    assert spec.aspect_ratios == tuple(
+        value for value in params["aspect_ratio"]["enum"] if value != "auto"
+    )
     assert spec.resolutions == tuple(params["resolution"]["enum"])
+
+
+def test_auto_aspect_is_not_advertised_for_a_discovered_model():
+    # Live 2026-11-27: ``aspect_ratio 'auto' requires at least one image
+    # reference`` — a text-only call with ``auto`` is refused, so it is never
+    # offered. A hand-checked curated spec keeps its own list.
+    schema = {
+        "type": "image",
+        "params": [
+            {"name": "prompt", "type": "string"},
+            {"name": "aspect_ratio", "type": "string", "enum": ["auto", "1:1", "16:9"]},
+        ],
+        "rules": [],
+    }
+    spec = discovery.derive_spec("x", {"type": "image"}, schema)
+    assert spec.aspect_ratios == ("1:1", "16:9")
+    offered = discovery.advertised(LIST, SCHEMAS, CURATED_IDS)
+    assert all(
+        "auto" not in discovery.derive_spec(item["id"], ENTRIES[item["id"]], SCHEMAS[item["id"]]).aspect_ratios
+        for item in offered
+    )
+
+
+def test_a_mode_param_switches_to_the_reference_mode_when_sources_are_sent():
+    # Live 2026-11-27: ``mode 't2v' does not accept reference media`` and
+    # ``Text-to-video does not accept reference inputs``. The schema names the
+    # mode that does take references; it is sent only when sources go with it.
+    assert discovery.derive_spec("x", {"type": "video"}, SCHEMAS["ad_multiplier"]).reference_params == {
+        "mode": "omni_reference"
+    }
+    assert discovery.derive_spec("x", {"type": "video"}, SCHEMAS["kling4_0"]).reference_params == {
+        "mode": "image-to-video"
+    }
+    text_only = {
+        "type": "video",
+        "params": [{"name": "prompt", "type": "string"}],
+        "rules": [],
+    }
+    assert discovery.derive_spec("x", {"type": "video"}, text_only).reference_params == {}
 
 
 def test_a_digit_only_resolution_is_never_advertised():
