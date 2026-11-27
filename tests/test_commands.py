@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 
 import pytest
 from _bootstrap import PLUGIN
@@ -11,6 +12,9 @@ from fakes import FakeCompleted, FakeCtx
 commands = PLUGIN.commands
 providers = PLUGIN.providers
 catalog = PLUGIN.catalog
+
+#: The real probe function, captured before the autouse fixture replaces it.
+_REAL_READINESS_LINE = commands._cli_readiness_line
 
 
 def make_ctx(**values):
@@ -60,9 +64,11 @@ def test_status_warns_about_credits_on_the_cli_route(monkeypatch):
     assert "deducts plan credits" in text
 
 
-def _status_with_cli_output(monkeypatch, code, stderr):
+def _status_with_cli_output(monkeypatch, tmp_path, code, stderr):
     """`status` through the real probe, with a fake subprocess behind the CLI wrapper."""
     monkeypatch.undo()  # drop the conftest stub that skips the probe
+    # undo() also dropped the isolated HERMES_HOME; keep the probe cache out of the real home.
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes-home"))
     monkeypatch.setattr(PLUGIN.settings, "get_secret_str", lambda name: "")
     monkeypatch.setattr(PLUGIN.settings, "_host_model", lambda kind: "")
     monkeypatch.setattr(PLUGIN.settings.shutil, "which", lambda name: "/usr/bin/higgsfield")
@@ -81,9 +87,12 @@ def _status_with_cli_output(monkeypatch, code, stderr):
     return run(["status"], ctx=make_ctx(auth_mode="cli")), calls
 
 
-def test_status_says_not_ready_for_a_cli_that_was_never_logged_in(monkeypatch):
+def test_status_says_not_ready_for_a_cli_that_was_never_logged_in(monkeypatch, tmp_path):
     text, calls = _status_with_cli_output(
-        monkeypatch, 4, "Error: No workspace selected.\nHint: Run: hf workspace set <workspace_id>\n"
+        monkeypatch,
+        tmp_path,
+        4,
+        "Error: No workspace selected.\nHint: Run: hf workspace set <workspace_id>\n",
     )
     assert "CLI login: not ready: log in / pick a workspace" in text
     assert "higgsfield auth login" in text
@@ -92,9 +101,69 @@ def test_status_says_not_ready_for_a_cli_that_was_never_logged_in(monkeypatch):
     assert [call[1:] for call in calls] == [["model", "list", "--json"]]  # free probe only
 
 
-def test_status_says_ready_when_the_probe_succeeds(monkeypatch):
-    text, _ = _status_with_cli_output(monkeypatch, 0, "")
+def test_status_says_ready_when_the_probe_succeeds(monkeypatch, tmp_path):
+    text, _ = _status_with_cli_output(monkeypatch, tmp_path, 0, "")
     assert "CLI login: ready" in text
+
+
+def _counting_readiness(monkeypatch, result=None, error=None):
+    """Point the real status line at a counted fake CLI; return (settings, calls)."""
+    calls = []
+
+    class CountingCLI:
+        def __init__(self, binary, timeout_s=1200):
+            self.binary = binary
+
+        def readiness(self):
+            calls.append(self.binary)
+            if error is not None:
+                raise error
+            return result
+
+    monkeypatch.setattr(commands, "HiggsfieldCLI", CountingCLI)
+    monkeypatch.setattr(commands, "_cli_readiness_line", _REAL_READINESS_LINE)
+    monkeypatch.setattr(PLUGIN.settings.shutil, "which", lambda name: "/usr/bin/higgsfield")
+    settings = commands.Settings.load(
+        lambda key, default=None: {"auth_mode": "cli"}.get(key, default),
+        use_secret_scope=False,
+    )
+    return settings, calls
+
+
+def test_status_probes_the_cli_once_and_caches_the_answer(monkeypatch):
+    state = PLUGIN.cli_runner.Readiness("ready", "logged in")
+    settings, calls = _counting_readiness(monkeypatch, result=state)
+    first = commands._cli_readiness_line(settings)
+    second = commands._cli_readiness_line(settings)
+    assert first == second == "ready — logged in"
+    assert len(calls) == 1  # the second status call reused the cache (C15)
+
+
+def test_a_failed_readiness_probe_is_unknown_not_an_exception(monkeypatch):
+    """Status is a read; a probe that raises must still print a line (C15)."""
+    settings, _ = _counting_readiness(monkeypatch, error=RuntimeError("probe exploded"))
+    assert commands._cli_readiness_line(settings) == "unknown — probe failed: probe exploded"
+
+
+def test_a_stale_readiness_cache_is_probed_again(monkeypatch):
+    state = PLUGIN.cli_runner.Readiness("ready", "logged in")
+    settings, calls = _counting_readiness(monkeypatch, result=state)
+    commands._cli_readiness_line(settings)
+    cache = PLUGIN.discovery.cache_path().parent / "cli-readiness.json"
+    document = json.loads(cache.read_text(encoding="utf-8"))
+    document["checked_at"] = 1.0  # older than any TTL
+    cache.write_text(json.dumps(document), encoding="utf-8")
+    commands._cli_readiness_line(settings)
+    assert len(calls) == 2
+
+
+def test_the_readiness_cache_is_per_hermes_home(monkeypatch, tmp_path):
+    state = PLUGIN.cli_runner.Readiness("ready", "logged in")
+    settings, calls = _counting_readiness(monkeypatch, result=state)
+    commands._cli_readiness_line(settings)
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "another-home"))
+    commands._cli_readiness_line(settings)
+    assert len(calls) == 2
 
 
 def test_status_does_not_probe_the_cli_on_the_api_route(monkeypatch):

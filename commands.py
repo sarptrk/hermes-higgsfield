@@ -11,13 +11,16 @@ and afterwards only ever shown masked.
 
 from __future__ import annotations
 
+import json
 import sys
+import time
 from collections.abc import Callable, Sequence
+from pathlib import Path
 from typing import Any
 
 from . import discovery
 from .catalog import IMAGE, VIDEO, ModelSpec, catalog
-from .cli_runner import HiggsfieldCLI
+from .cli_runner import HiggsfieldCLI, Readiness
 from .settings import API_KEY_ENV, CLI_LOGIN_SCOPE, MODES, Getter, Settings, mask_key
 
 PLUGIN_KEY = "higgsfield"
@@ -485,11 +488,64 @@ def _cli_check(settings: Settings) -> str:
     )
 
 
+#: How long a readiness answer is reused. Status can be asked every turn (chat,
+#: cron, gateway) while a probe spawns the CLI with a 25 s bound, so one free
+#: ``model list --json`` per home per window is enough. A failed probe is cached
+#: as "unknown" for the same window and never raised.
+READINESS_TTL_S = 300.0
+_READINESS_CACHE_NAME = "cli-readiness.json"
+
+
+def _readiness_cache_path() -> Path:
+    return discovery.cache_path().parent / _READINESS_CACHE_NAME
+
+
+def _read_readiness_cache(path: Path, binary: str) -> Readiness | None:
+    """A cached answer for this exact binary, or ``None`` when stale/unreadable."""
+    try:
+        document = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(document, dict) or document.get("binary") != binary:
+        return None
+    checked_at = document.get("checked_at")
+    if not isinstance(checked_at, (int, float)) or isinstance(checked_at, bool):
+        return None
+    if not 0 <= time.time() - checked_at < READINESS_TTL_S:
+        return None
+    state, detail = document.get("state"), document.get("detail")
+    if state not in ("ready", "not_ready", "unknown"):
+        return None
+    return Readiness(str(state), str(detail or "")[:300])
+
+
+def _write_readiness_cache(path: Path, binary: str, state: Readiness) -> None:
+    """Best effort: an unwritable cache changes what status prints, nothing else."""
+    document = {
+        "checked_at": time.time(),
+        "binary": binary,
+        "state": state.state,
+        "detail": state.detail[:300],
+    }
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(document) + "\n", encoding="utf-8")
+    except OSError:
+        pass
+
+
 def _cli_readiness_line(settings: Settings) -> str:
-    """One status line from a free ``model list`` probe; never a trace, never a spend."""
+    """One status line from a free, cached ``model list`` probe; never a trace, never a spend."""
     if not settings.binary:
         return "unknown — binary not found"
-    state = HiggsfieldCLI(settings.binary).readiness()
+    path = _readiness_cache_path()
+    state = _read_readiness_cache(path, settings.binary)
+    if state is None:
+        try:
+            state = HiggsfieldCLI(settings.binary).readiness()
+        except Exception as exc:  # noqa: BLE001 - a status read must never fail the turn
+            state = Readiness("unknown", f"probe failed: {exc}")
+        _write_readiness_cache(path, settings.binary, state)
     if state.state == "ready":
         return f"ready — {state.detail}"
     if state.state == "not_ready":
