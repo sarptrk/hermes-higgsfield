@@ -1,0 +1,307 @@
+"""JavaScript regression tests for the pane fixes (desktop audit D4/D5/D6/D8).
+
+The plugin ships as plain ESM with no build step, so the tests run the real
+``desktop/plugin.js`` in Node against tiny shims for ``@hermes/plugin-sdk`` and
+``react``. A temporary copy of the module gains one ``export { ... }`` line so
+the module-private helpers can be called directly; the shipped file is never
+rewritten.
+
+Every test here fails on 7b511c8 for the bug it names.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+from _bootstrap import ROOT
+
+PLUGIN = ROOT / "desktop" / "plugin.js"
+NODE = shutil.which("node")
+
+pytestmark = pytest.mark.skipif(
+    NODE is None, reason="these tests exercise desktop/plugin.js in node"
+)
+
+SDK = """
+export const host = globalThis.__host
+export const atom = value => ({
+  get: () => value,
+  set: next => {
+    value = next
+  },
+})
+export const useQuery = () => globalThis.__query
+export const useValue = value =>
+  value && typeof value.get === 'function' ? value.get() : value
+export const PANES_AREA = 'panes'
+export const PALETTE_AREA = 'palette'
+export const STATUSBAR_AREAS = { right: 'statusbar.right' }
+"""
+
+REACT = """
+export const useEffect = () => {}
+export const useRef = value => ({ current: value })
+export const useState = initial => [
+  typeof initial === 'function' ? initial() : initial,
+  () => {},
+]
+"""
+
+JSX_RUNTIME = """
+function withKey(props, key) {
+  return key === undefined ? props : { ...props, key }
+}
+export function jsx(type, props, key) {
+  return { type, props: withKey(props || {}, key) }
+}
+export const jsxs = jsx
+"""
+
+RUNNER = """
+const args = JSON.parse(process.env.ARGS || '{}')
+const which = process.env.CASE
+
+if (which === 'error') {
+  globalThis.__host = {}
+  const mod = await import('./plugin.mjs')
+  const out = args.messages.map(message => mod.errorText(new Error(message)))
+  console.log(JSON.stringify(out))
+}
+
+if (which === 'readiness') {
+  globalThis.__host = {}
+  const mod = await import('./plugin.mjs')
+  const out = args.statuses.map(status => {
+    const info = mod.readinessInfo(status)
+    return { label: info.label, detail: info.detail, ready: info.ready }
+  })
+  console.log(JSON.stringify(out))
+}
+
+if (which === 'chip') {
+  globalThis.__host = {}
+  globalThis.__query = { data: args.status, isError: false, isLoading: false }
+  const mod = await import('./plugin.mjs')
+  const chip = mod.HiggsfieldChip()
+  console.log(JSON.stringify({ text: chip.props.children, title: chip.props.title }))
+}
+
+if (which === 'reveal') {
+  const calls = []
+  const actions = []
+  globalThis.__host = {
+    paneVisibility: () => ({ get: () => args.visible === true }),
+    revealPane: id => calls.push(id),
+  }
+  const mod = await import('./plugin.mjs')
+  mod.revealPane({ runAction: action => actions.push(action) })
+  console.log(JSON.stringify({ calls, actions }))
+}
+
+if (which === 'not-configured') {
+  globalThis.__host = {}
+  const mod = await import('./plugin.mjs')
+  const element = mod.NotConfigured({ commands: args.commands })
+  const children = element.props.children
+  const strings = children.filter(child => typeof child === 'string')
+  const spans = children
+    .filter(child => child && child.type === 'span')
+    .map(child => child.props.children)
+  console.log(JSON.stringify({ strings, spans }))
+}
+"""
+
+
+def _harness(tmp_path: Path, exports: list[str]) -> Path:
+    root = tmp_path / "js-harness"
+    sdk = root / "node_modules" / "@hermes" / "plugin-sdk"
+    sdk.mkdir(parents=True)
+    (sdk / "package.json").write_text(
+        json.dumps({"name": "@hermes/plugin-sdk", "type": "module", "main": "index.js"})
+    )
+    (sdk / "index.js").write_text(SDK)
+    react = root / "node_modules" / "react"
+    react.mkdir(parents=True)
+    (react / "package.json").write_text(
+        json.dumps(
+            {
+                "name": "react",
+                "type": "module",
+                "exports": {".": "./index.js", "./jsx-runtime": "./jsx-runtime.js"},
+            }
+        )
+    )
+    (react / "index.js").write_text(REACT)
+    (react / "jsx-runtime.js").write_text(JSX_RUNTIME)
+    source = PLUGIN.read_text()
+    source += "\nexport { " + ", ".join(exports) + " }\n"
+    (root / "plugin.mjs").write_text(source)
+    (root / "runner.mjs").write_text(RUNNER)
+    return root
+
+
+def _run(tmp_path: Path, case: str, args: dict, exports: list[str]):
+    assert NODE is not None
+    root = _harness(tmp_path, exports)
+    env = {**os.environ, "CASE": case, "ARGS": json.dumps(args)}
+    result = subprocess.run(
+        [NODE, str(root / "runner.mjs")],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        env=env,
+        cwd=root,
+    )
+    assert result.returncode == 0, result.stderr
+    return json.loads(result.stdout)
+
+
+def test_a_logged_out_cli_is_never_called_ready(tmp_path):
+    infos = _run(
+        tmp_path,
+        "readiness",
+        {
+            "statuses": [
+                {
+                    "ok": True,
+                    "ready": True,
+                    "route": "cli",
+                    "cli_logged_in": True,
+                    "cli_detail": "",
+                },
+                {
+                    "ok": True,
+                    "ready": False,
+                    "route": "cli",
+                    "cli_logged_in": False,
+                    "cli_detail": "The CLI probe said: not logged in.",
+                },
+                {"ok": True, "ready": True, "route": "api", "cli_logged_in": None},
+            ]
+        },
+        ["readinessInfo"],
+    )
+    assert [info["label"] for info in infos] == [
+        "CLI ready",
+        "CLI installed, not logged in",
+        "API key stored",
+    ]
+    assert infos[1]["detail"] == "The CLI probe said: not logged in."
+    assert infos[1]["ready"] is False
+
+
+def test_the_chip_shows_a_logged_out_cli_as_installed_not_ready(tmp_path):
+    chip = _run(
+        tmp_path,
+        "chip",
+        {
+            "status": {
+                "ok": True,
+                "ready": False,
+                "route": "cli",
+                "cli_found": True,
+                "cli_logged_in": False,
+                "cli_detail": "Run `higgsfield auth login`.",
+                "detail": "CLI route selected.",
+            }
+        },
+        ["HiggsfieldChip"],
+    )
+    assert chip["text"] == "higgsfield \u00b7 CLI installed, not logged in"
+    assert chip["title"] == "Run `higgsfield auth login`."
+
+
+def test_a_host_http_error_shows_its_message(tmp_path):
+    body = json.dumps(
+        {
+            "ok": False,
+            "error": {
+                "type": "cost_limit",
+                "message": "This request costs 0.4 USD, above max_cost_usd 0.1.",
+                "hint": "Raise the cap or pick a cheaper model.",
+            },
+        }
+    )
+    messages = _run(
+        tmp_path,
+        "error",
+        {"messages": [f"409: {body}", f"500: {body}"]},
+        ["errorText"],
+    )
+    expected = (
+        "This request costs 0.4 USD, above max_cost_usd 0.1. "
+        "Raise the cap or pick a cheaper model."
+    )
+    assert messages == [expected, expected]
+
+
+def test_a_renderer_wrapped_host_error_shows_its_message(tmp_path):
+    body = json.dumps(
+        {
+            "ok": False,
+            "error": {
+                "type": "estimate_stale",
+                "message": "The price changed; estimate again.",
+                "hint": "",
+            },
+        }
+    )
+    wrapped = (
+        "Error invoking remote method 'hermes:api': "
+        f"Error: 409: {body}"
+    )
+    messages = _run(tmp_path, "error", {"messages": [wrapped]}, ["errorText"])
+    assert messages == ["The price changed; estimate again."]
+    assert '{"ok"' not in messages[0]
+
+
+def test_a_generate_refusal_never_renders_raw_json(tmp_path):
+    body = json.dumps(
+        {
+            "ok": False,
+            "error": {
+                "type": "invalid_input",
+                "message": "prompt is required",
+                "hint": "",
+            },
+        }
+    )
+    messages = _run(
+        tmp_path, "error", {"messages": [f"400: {body}", "connection reset"]},
+        ["errorText"],
+    )
+    assert messages[0] == "prompt is required"
+    assert messages[1] == "connection reset"
+
+
+def test_a_detail_body_still_reads_as_text(tmp_path):
+    body = json.dumps({"ok": False, "detail": "the estimate expired"})
+    messages = _run(tmp_path, "error", {"messages": [f"409: {body}"]}, ["errorText"])
+    assert messages == ["the estimate expired"]
+
+
+def test_the_palette_command_reveals_the_pane_without_touching_the_sidebar(tmp_path):
+    calls = _run(
+        tmp_path,
+        "reveal",
+        {"visible": False},
+        ["revealPane"],
+    )
+    assert calls == {"calls": ["higgsfield:pane"], "actions": []}
+    assert "runAction('view.toggleRightSidebar')" not in PLUGIN.read_text()
+
+
+def test_not_configured_renders_no_literal_key(tmp_path):
+    rendered = _run(
+        tmp_path,
+        "not-configured",
+        {"commands": [{"label": "Configure a route:", "command": "hermes x"}]},
+        ["NotConfigured"],
+    )
+    assert not [text for text in rendered["strings"] if text.startswith("label-")]
+    assert rendered["spans"] == ["Configure a route:"]
