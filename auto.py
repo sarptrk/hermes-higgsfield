@@ -182,13 +182,17 @@ class Price:
 
     ``value`` is the number a cap is checked against: the upper bound of a
     documented range, so a cap is never talked past by a range's cheap end.
-    ``value is None`` means *not known for this exact request* (no price at all,
-    or a clip price that only covers a different duration) — never zero.
+    ``low`` is the range's lower bound (equal to ``value`` for a flat price);
+    the API route uses it to drop only models whose *floor* is over the cap and
+    leaves the rest to the live estimate. ``value is None`` means *not known
+    for this exact request* (no price at all, or a clip price that only covers
+    a different duration) — never zero.
     """
 
     value: float | None
     currency: str  # "credits", "usd", or "" when unknown
     text: str
+    low: float | None = None
 
     @property
     def known(self) -> bool:
@@ -237,7 +241,7 @@ def price_of(spec: ModelSpec, duration_s: int | None = None) -> Price:
     credits = _CREDITS_RE.search(raw)
     if credits:
         value = float(credits.group(1))
-        return Price(value, "credits", _credits(value))
+        return Price(value, "credits", _credits(value), low=value)
 
     clip = _USD_CLIP_RE.search(raw)
     if clip:
@@ -246,7 +250,7 @@ def price_of(spec: ModelSpec, duration_s: int | None = None) -> Price:
         per_clip = f"{_money(high)} per {clip_seconds} s"
         if duration_s and int(duration_s) != clip_seconds:
             return Price(None, "usd", f"{per_clip} only; {int(duration_s)} s is not priced")
-        return Price(high, "usd", per_clip)
+        return Price(high, "usd", per_clip, low=high)
 
     per_second = _USD_PER_S_RE.search(raw)
     if per_second:
@@ -267,13 +271,14 @@ def price_of(spec: ModelSpec, duration_s: int | None = None) -> Price:
             high * seconds,
             "usd",
             f"{total} at {rate_text}/s for {int(seconds)} s",
+            low=low * seconds,
         )
 
     amounts = [float(value) for value in _USD_RE.findall(raw)]
     if amounts:
         # ``$0.080 text / $0.070 edit``: the dearer of the documented modes is
         # what a cap has to cover.
-        return Price(max(amounts), "usd", raw)
+        return Price(max(amounts), "usd", raw, low=min(amounts))
 
     return Price(None, "", f"no documented price ({raw})")
 
@@ -289,10 +294,20 @@ class Requirements:
     wants_audio: bool = False
     aspect: str = ""
     duration_s: int | None = None
+    #: How many source images the call carries (``image_url`` included). 0
+    #: applies no count requirement; a non-zero count drops a model that takes
+    #: fewer, so the router never picks one the provider must then refuse.
+    reference_count: int = 0
 
     def summary(self, kind: str) -> str:
         """One line for `auto explain`: the requirements actually applied."""
-        parts = ["a source image" if self.needs_reference else "text-to-image"]
+        if self.needs_reference:
+            if self.reference_count > 1:
+                parts = [f"{self.reference_count} source images"]
+            else:
+                parts = ["a source image"]
+        else:
+            parts = ["text-to-image"]
         if kind == VIDEO:
             parts.append("audio" if self.wants_audio else "no audio")
         if self.aspect:
@@ -315,6 +330,8 @@ def coerce_requirements(value: Requirements | Mapping[str, Any] | None) -> Requi
     }
     duration = value.get("duration_s")
     fields["duration_s"] = int(duration) if duration else None
+    count = value.get("reference_count")
+    fields["reference_count"] = max(0, int(count)) if count else 0
     return Requirements(**fields)
 
 
@@ -369,14 +386,24 @@ def _drop_reason(spec: ModelSpec, kind: str, req: Requirements) -> str:
         # refused later by the provider, so it is dropped here with the reason.
         return "it needs a source image (image editing / image-to-video only)"
 
+    if req.needs_reference and req.reference_count > spec.max_sources:
+        limit = spec.max_sources
+        return (
+            f"takes at most {limit} source image{'s' if limit != 1 else ''}; "
+            f"{req.reference_count} were given"
+        )
+
     if kind == VIDEO and req.wants_audio and not spec.supports_audio:
         return "no audio switch: the video would be silent"
 
     if req.aspect:
         wanted = _aspect_wanted(spec, req.aspect)
         if not spec.aspect_ratios:
-            return "no aspect_ratio field: the framing comes from the source image"
-        if wanted not in spec.aspect_ratios:
+            # An image-to-video endpoint takes its framing from the source image
+            # and documents no aspect_ratio field; that is not a mismatch.
+            if not req.needs_reference:
+                return "no aspect_ratio field: the framing comes from the source image"
+        elif wanted not in spec.aspect_ratios:
             return f"no {wanted} framing; it offers {', '.join(spec.aspect_ratios)}"
 
     if kind == VIDEO and req.duration_s:
@@ -391,7 +418,20 @@ def _drop_reason(spec: ModelSpec, kind: str, req: Requirements) -> str:
     return ""
 
 
-def _nothing_qualifies(kind: str, req: Requirements, total: int) -> str:
+def _nothing_qualifies(
+    kind: str, req: Requirements, total: int, max_sources: int | None = None
+) -> str:
+    if (
+        req.needs_reference
+        and req.reference_count
+        and max_sources is not None
+        and req.reference_count > max_sources
+    ):
+        return (
+            f"No {kind} model on this route takes {req.reference_count} source images; "
+            f"the limit is {max_sources}. Nothing was sent: drop some images or pick "
+            "another model."
+        )
     wanted: list[str] = []
     if req.needs_reference:
         wanted.append("a source image")
@@ -428,6 +468,80 @@ def _cheapest_alternative(
     return sentence
 
 
+def _inferred_route(specs: list[ModelSpec]) -> str:
+    """``cli``/``api`` from the catalog's own price unit; ``""`` when it has none."""
+    currencies = {price_of(spec).currency for spec in specs}
+    if "credits" in currencies:
+        return "cli"
+    if "usd" in currencies:
+        return "api"
+    return ""
+
+
+def _walking_order(
+    specs: list[ModelSpec],
+    req: Requirements,
+    rank_of: Mapping[str, int],
+    ladder_len: int,
+    quality: str,
+) -> list[ModelSpec]:
+    """The pick order: cheapest documented price for ``standard``, ladder end for ``high``.
+
+    ``standard`` walks by the same price basis the cap check uses (D-CAP-5), so
+    a range is ranked by its cheap end; an unknown price sorts last. ``high``
+    walks the curated ladder backward, then the unranked ids.
+    """
+    if quality == "standard":
+        def key(spec: ModelSpec) -> tuple[float, int, str]:
+            price = price_of(spec, req.duration_s)
+            basis = price.low if price.low is not None else (
+                price.value if price.value is not None else float("inf")
+            )
+            return (basis, rank_of.get(spec.id, ladder_len), spec.id)
+
+        return sorted(specs, key=key)
+    ranked = [spec for spec in specs if spec.id in rank_of]
+    unranked = [spec for spec in specs if spec.id not in rank_of]
+    return list(reversed(ranked)) + unranked
+
+
+def _cap_drop_reason(
+    spec: ModelSpec, req: Requirements, route: str, cap_name: str, cap: float
+) -> str:
+    """Why ``spec`` cannot be stood behind under the route's cap (``""`` when it can).
+
+    D-CAP-3 (CLI): a known credit price above ``max_credits``, or an unknown
+    price, is dropped. D-CAP-4 (API): only a known USD floor above
+    ``max_cost_usd`` is dropped; unknown and range-spanning prices stay for the
+    provider's live ``/estimate`` guard. A cap in the other currency is ignored.
+    """
+    if not cap_name:
+        return ""
+    price = price_of(spec, req.duration_s)
+    if route == "cli" or (not route and cap_name == "max_credits"):
+        if not price.known or price.currency != "credits":
+            return (
+                f"its price is not documented in credits for this request "
+                f"({price.text}), so {cap_name} {cap:g} cannot be verified"
+            )
+        if price.value > cap:
+            return f"costs {price.text}, over {cap_name} {cap:g}"
+        return ""
+    if price.currency == "usd" and price.known and price.low is not None:
+        if price.low > cap:
+            return (
+                f"its lowest documented price {_money(price.low)} is over "
+                f"{cap_name} {cap:g}"
+            )
+        return ""
+    if not price.known and route != "api":
+        return (
+            f"its price is not documented for this request ({price.text}), "
+            f"so {cap_name} {cap:g} cannot be verified"
+        )
+    return ""
+
+
 def choose(
     kind: str,
     requirements: Requirements | Mapping[str, Any] | None,
@@ -435,13 +549,15 @@ def choose(
     cap_credits: float | None = None,
     cap_usd: float | None = None,
     quality: str = "standard",
+    route: str = "",
 ) -> Choice:
     """Pick one model, or refuse with a reason. Deterministic in every argument.
 
     ``candidates`` is the active route's catalog (``{id: ModelSpec}``); its dict
     order is never used. ``cap_credits`` / ``cap_usd`` are the plugin's spending
-    caps (``0``/``None`` mean off) and are compared only against a price in the
-    same currency — plan credits on the CLI route, USD on the API route.
+    caps (``0``/``None`` mean off) and only the active route's cap applies
+    (``route``: ``"cli"`` → ``max_credits``, ``"api"`` → ``max_cost_usd``; when
+    it is empty the catalog's price unit decides).
     """
     if kind not in LADDERS:
         raise ValueError(f"unknown kind {kind!r}; expected 'image' or 'video'")
@@ -472,48 +588,89 @@ def choose(
             kept.append(spec)
 
     if not kept:
-        reason = _nothing_qualifies(kind, req, len(ordered))
+        limit = max((spec.max_sources for spec in specs), default=0)
+        reason = _nothing_qualifies(kind, req, len(ordered), limit)
         return Choice("", reason, tuple(rows), refused=reason, refused_kind="invalid_input")
 
-    ranked = [spec for spec in kept if spec.id in rank_of]
-    unranked = [spec for spec in kept if spec.id not in rank_of]
-    # Curated rungs always beat an unranked (discovered) model; the direction
-    # of the walk flips on quality, the curated-first rule does not.
-    walking = (ranked if quality == "standard" else list(reversed(ranked))) + unranked
-    pick = walking[0]
-    price = price_of(pick, req.duration_s)
+    # D-CAP-1: only the active route's cap applies. Direct callers that name no
+    # route get it inferred from the catalog's own currency.
+    route = (route or _inferred_route(specs)).lower()
+    cap_name, cap = "", 0.0
+    if route == "cli" and cap_credits:
+        cap_name, cap = "max_credits", float(cap_credits)
+    elif route == "api" and cap_usd:
+        cap_name, cap = "max_cost_usd", float(cap_usd)
+    elif not route and (cap_usd or cap_credits):
+        cap_name = "max_cost_usd" if cap_usd else "max_credits"
+        cap = float(cap_usd or cap_credits or 0.0)
+
+    # D-CAP-3 / D-CAP-4: a candidate the cap cannot stand behind is dropped
+    # with its reason; the walk then continues over what remains. The CLI route
+    # drops an unknown credit price too; the API route keeps unknown and
+    # range-spanning prices for the provider's live /estimate guard.
+    cap_reasons = {
+        spec.id: why
+        for spec in kept
+        if (why := _cap_drop_reason(spec, req, route, cap_name, cap))
+    }
+    if cap_reasons:
+        rows = [
+            Candidate(row.model_id, row.rank, "", cap_reasons[row.model_id])
+            if row.model_id in cap_reasons
+            else row
+            for row in rows
+        ]
+    affordable = [spec for spec in kept if spec.id not in cap_reasons]
     word = "cheapest" if quality == "standard" else "best"
+
+    if not affordable:
+        # Every qualifying model is over the cap (or unpriced on the CLI):
+        # refuse, naming the model the walk would have picked and the cap.
+        pick = _walking_order(kept, req, rank_of, len(ladder), quality)[0]
+        price = price_of(pick, req.duration_s)
+        wanted_currency = "usd" if cap_name == "max_cost_usd" else "credits"
+        if price.known and price.currency == wanted_currency:
+            alternative = _cheapest_alternative(pick.id, price, cap_name, cap, kept, req)
+            refused = (
+                f"{pick.id} costs {price.text}, over {cap_name} {cap:g}; {alternative}. "
+                "Nothing was sent: raise the cap or pin a model."
+            )
+        else:
+            refused = (
+                f"{pick.id} is the {word} qualifying model, but its price for this "
+                f"request is not documented ({price.text}), so {cap_name} {cap:g} "
+                "cannot be verified; nothing was sent. Pin an explicit model to override."
+            )
+        return Choice("", refused, tuple(rows), refused=refused, refused_kind="cost_limit")
+
+    pick = _walking_order(affordable, req, rank_of, len(ladder), quality)[0]
+    price = price_of(pick, req.duration_s)
     unranked = "" if pick.id in rank_of else " (not on the quality ladder)"
     reason = (
-        f"{pick.id} is the {word} of {len(kept)} qualifying {kind} model"
-        f"{'s' if len(kept) != 1 else ''}{unranked} ({price.text})"
+        f"{pick.id} is the {word} of {len(affordable)} qualifying {kind} model"
+        f"{'s' if len(affordable) != 1 else ''}{unranked} ({price.text})"
     )
 
     if price.value is None:
-        if price.currency == "" and (cap_credits or cap_usd):
-            cap_name = "max_credits" if cap_credits else "max_cost_usd"
-            cap = float(cap_credits or cap_usd or 0.0)
-            refused = (
-                f"{pick.id} is the {word} qualifying model, but its price is not "
-                f"documented, so {cap_name} {cap:g} cannot be verified; nothing was sent. "
-                "Pin an explicit model to override."
+        if cap_name:
+            # API route (D-CAP-4): the provider's live estimate decides.
+            reason += (
+                f"; its price is unknown, so the live estimate checks it against "
+                f"{cap_name} {cap:g}"
             )
-            return Choice("", refused, tuple(rows), refused=refused, refused_kind="cost_limit")
-        # No cap to check: keep the pick, but say plainly that its price is unknown.
-        return Choice(pick.id, reason + "; its price is unknown, so the total is not", tuple(rows))
+        else:
+            # No cap to check: keep the pick, but say plainly that its price is unknown.
+            reason += "; its price is unknown, so the total is not"
+        return Choice(pick.id, reason, tuple(rows))
 
-    cap_name, cap = "", 0.0
-    if price.currency == "credits" and cap_credits:
-        cap_name, cap = "max_credits", float(cap_credits)
-    elif price.currency == "usd" and cap_usd:
-        cap_name, cap = "max_cost_usd", float(cap_usd)
-    if cap_name and price.value > cap:
-        alternative = _cheapest_alternative(pick.id, price, cap_name, cap, kept, req)
-        refused = (
-            f"{pick.id} costs {price.text}, over {cap_name} {cap:g}; {alternative}. "
-            "Nothing was sent: raise the cap or pin a model."
-        )
-        return Choice("", refused, tuple(rows), refused=refused, refused_kind="cost_limit")
-    if cap_name:
-        reason += f", under {cap_name} {cap:g}"
+    if cap_name and price.currency == ("usd" if cap_name == "max_cost_usd" else "credits"):
+        if price.value is not None and price.value > cap and price.low is not None:
+            # Only an API range-spanning price can get here: its floor fits,
+            # its ceiling does not, and /estimate has the final word.
+            reason += (
+                f"; its lowest documented price {_money(price.low)} is under "
+                f"{cap_name} {cap:g}, so the live estimate decides"
+            )
+        else:
+            reason += f", under {cap_name} {cap:g}"
     return Choice(pick.id, reason, tuple(rows))

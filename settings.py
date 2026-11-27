@@ -48,10 +48,12 @@ def _as_quality(raw: Any) -> str:
 
 
 def _as_float(value: Any, default: float) -> float:
+    """``value`` as a finite float, else ``default``: ``inf``/``nan`` never become a deadline."""
     try:
-        return float(value)
+        number = float(value)
     except (TypeError, ValueError):
         return default
+    return number if math.isfinite(number) else default
 
 
 def _as_cap(value: Any, name: str) -> tuple[float, str]:
@@ -62,6 +64,12 @@ def _as_cap(value: Any, name: str) -> tuple[float, str]:
     paid paths refuse on, so the misconfiguration is visible instead of
     quietly free.
     """
+    if isinstance(value, bool):
+        # ``true`` is an int to Python and would silently become a $1 cap.
+        return 0.0, (
+            f"{name} must be a number, not {value!r}; use a plain number, "
+            "or 0 to turn the cap off"
+        )
     if value is None or value == "" or value == 0:
         return 0.0, ""
     try:
@@ -146,7 +154,7 @@ class Settings:
             video_model=str(get("video_model", "") or "").strip(),
             max_cost_usd=max_cost_usd,
             max_credits=max_credits,
-            cap_error=cost_error or credit_error,
+            cap_error="; ".join(error for error in (cost_error, credit_error) if error),
             image_timeout_s=max(30.0, _as_float(get("image_timeout_s", 300.0), 300.0)),
             video_timeout_s=max(30.0, _as_float(get("video_timeout_s", 900.0), 900.0)),
             cli_timeout_s=max(60.0, _as_float(get("cli_timeout_s", 1200.0), 1200.0)),
@@ -295,8 +303,15 @@ class Settings:
         the router. A caller passing ``model="auto"`` asks for the router
         directly; the comparison is case-insensitive.
         """
-        if (requested or "").strip().lower() == AUTO:
+        requested_id = (requested or "").strip()
+        if requested_id.lower() == AUTO:
             return True
+        if requested_id and requested_id in self.models(kind):
+            # An explicit id this route can actually run beats the plugin's
+            # ``auto``: the caller asked for that model, so honour it. A
+            # *foreign* id (another route's, or another provider's) falls
+            # through, so it can never silently disable the router.
+            return False
         host = self.host_model(kind).strip().lower()
         if host == AUTO:
             return True
