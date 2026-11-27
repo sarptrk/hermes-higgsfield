@@ -78,7 +78,7 @@ Install the CLI where Hermes runs. A container or a remote server needs its own 
 ## Install
 
 ```sh
-hermes plugins install sarptrk/hermes-higgsfield --ref <RELEASE_SHA> --enable
+hermes plugins install sarptrk/hermes-higgsfield --ref 99cb62e0143c65c4b6ebf1982d4c0e7cc90b4c42 --enable
 ```
 
 `--ref` takes a full 40-character commit SHA; branches, tags and short SHAs are refused by the loader, so you run the commit you reviewed. Drop `--enable` to answer the enable prompt yourself, or enable later:
