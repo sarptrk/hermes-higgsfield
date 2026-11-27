@@ -231,12 +231,14 @@ def test_account_queue_full_is_its_own_kind():
     assert caught.value.retry_after == 30.0
 
 
-def test_500_is_retried_then_surfaces():
+def test_500_on_submit_is_not_retried_and_points_at_the_dashboard():
+    # D-NET-1: a 500 may mean the job was created, so it is never re-POSTed.
     session = FakeSession([FakeResponse(500, {"detail": "boom"}) for _ in range(3)])
     with pytest.raises(errors_mod.HiggsfieldError) as caught:
         make_api(session).submit("m", {"prompt": "x"})
     assert caught.value.kind == "api_error"
-    assert len(session.calls) == 3
+    assert len(session.calls) == 1
+    assert "dashboard" in caught.value.message
 
 
 def test_transport_timeout_becomes_timeout():
