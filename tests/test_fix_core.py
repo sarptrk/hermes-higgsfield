@@ -119,3 +119,52 @@ def test_api_refuses_on_an_unreadable_credit_cap_too(monkeypatch, getter):
         assert "max_credits" in result["error"]
     assert session.calls == []
     assert session.built == 0
+
+
+# -- A15: bool caps and non-finite timeouts ---------------------------------
+
+
+@pytest.mark.parametrize("key", ["max_cost_usd", "max_credits"])
+@pytest.mark.parametrize("value", [True, False], ids=["true", "false"])
+def test_a_yaml_boolean_is_not_a_cap(getter, key, value):
+    """``max_cost_usd: true`` used to become a silent $1.00 cap (bool is an int)."""
+    settings = settings_mod.Settings.load(getter({key: value}))
+    assert settings.cap_error
+    assert key in settings.cap_error
+    assert getattr(settings, key) == 0.0
+
+
+def test_a_boolean_cap_refuses_generation(monkeypatch, getter):
+    session = patch_api(monkeypatch, [])
+    provider = providers.HiggsfieldImageProvider(api_settings(getter, max_cost_usd=True))
+    result = provider.generate("a poster")
+    assert result["success"] is False
+    assert result["error_type"] == "cost_limit"
+    assert session.calls == [] and session.built == 0
+
+
+@pytest.mark.parametrize("raw", ["inf", float("inf"), "-inf", "nan", float("nan")])
+def test_timeouts_stay_finite(getter, raw):
+    settings = settings_mod.Settings.load(
+        getter(
+            {
+                "image_timeout_s": raw,
+                "video_timeout_s": raw,
+                "cli_timeout_s": raw,
+                "model_cache_ttl_hours": raw,
+            }
+        )
+    )
+    import math
+
+    for value in (
+        settings.image_timeout_s,
+        settings.video_timeout_s,
+        settings.cli_timeout_s,
+        settings.model_cache_ttl_hours,
+    ):
+        assert math.isfinite(value)
+    # An unreadable timeout falls back to its default, it is not stretched.
+    assert settings.video_timeout_s == 900.0
+    assert settings.image_timeout_s == 300.0
+    assert settings.cli_timeout_s == 1200.0

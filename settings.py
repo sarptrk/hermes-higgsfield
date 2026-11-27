@@ -48,10 +48,12 @@ def _as_quality(raw: Any) -> str:
 
 
 def _as_float(value: Any, default: float) -> float:
+    """``value`` as a finite float, else ``default``: ``inf``/``nan`` never become a deadline."""
     try:
-        return float(value)
+        number = float(value)
     except (TypeError, ValueError):
         return default
+    return number if math.isfinite(number) else default
 
 
 def _as_cap(value: Any, name: str) -> tuple[float, str]:
@@ -62,6 +64,12 @@ def _as_cap(value: Any, name: str) -> tuple[float, str]:
     paid paths refuse on, so the misconfiguration is visible instead of
     quietly free.
     """
+    if isinstance(value, bool):
+        # ``true`` is an int to Python and would silently become a $1 cap.
+        return 0.0, (
+            f"{name} must be a number, not {value!r}; use a plain number, "
+            "or 0 to turn the cap off"
+        )
     if value is None or value == "" or value == 0:
         return 0.0, ""
     try:
