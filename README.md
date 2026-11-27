@@ -323,8 +323,8 @@ Every key lives under `plugins.entries.higgsfield.settings.` in `config.yaml` an
 | `image_model` | string | `""` | Image model id from the active route. Used when Hermes' `image_gen.model` is empty or not a Higgsfield model of this route; empty = the route default. |
 | `video_model` | string | `""` | Video model id from the active route. Used when Hermes' `video_gen.model` is empty or not a Higgsfield model of this route; empty = the route default. |
 | `max_cost_usd` | float | `0.0` | API route only. Refuse a generation whose estimate is above this, has no USD figure, or could not be fetched. `0` disables the check and the estimate call. |
-| `image_timeout_s` | float | `300.0` | API: how long to poll one image. Minimum 30. |
-| `video_timeout_s` | float | `900.0` | API: how long to poll one video. Minimum 30. |
+| `image_timeout_s` | float | `300.0` | API: how long to poll one image, a hard limit (every status request and retry pause is capped by the time left). Minimum 30. |
+| `video_timeout_s` | float | `900.0` | API: how long to poll one video, a hard limit like `image_timeout_s`. Minimum 30. |
 | `cli_timeout_s` | float | `1200.0` | Hard limit for one `higgsfield generate create ... --wait` subprocess. Minimum 60. |
 | `cli_path` | string | `""` | Path to the `higgsfield` binary. `~` and relative paths are expanded and resolved to an absolute path (relative to Hermes' working directory, so prefer an absolute path). Empty = look it up on `PATH`. Honoured by generation, `status` and the wizard. |
 | `model_params` | dict | `{}` | Extra flags per model id, e.g. `{"kling3_0": {"mode": "pro"}}`. Sent as given, not validated. |

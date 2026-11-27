@@ -50,7 +50,7 @@ First cut. The API route was run against the live Higgsfield service on 2026-11-
 - `workspace_missing` / "No workspace selected." is printed by the CLI both when it is not logged in at all and when it is logged in without a workspace; the fix names `higgsfield auth login`, `higgsfield workspace set <id>` and `workspace unset` (personal account).
 
 **Transport**
-- `Idempotency-Key` on every API submission; poll backoff from 2 s to 10 s against a per-media deadline; retry on 408, 429 (honouring `Retry-After`) and 5xx up to three attempts; fail fast on other 4xx. The estimate call is a single attempt.
+- `Idempotency-Key` on every API submission; poll backoff from 2 s to 10 s against a hard per-media deadline (each status request's timeout and each retry pause is capped by the time left); retry on 408, 429 (honouring `Retry-After`) and 5xx up to three attempts; fail fast on other 4xx. The estimate call is a single attempt.
 - Presigned upload (`POST /files/generate-upload-url`, then `PUT`) for local paths and `data:` references on the API route; temporary files, removed after the call, on the CLI route.
 - Hard timeout on every request and on the CLI subprocess.
 

@@ -197,22 +197,34 @@ class HiggsfieldAPI:
         body: dict[str, Any] | None = None,
         idempotency_key: str | None = None,
         attempts: int = _SUBMIT_ATTEMPTS,
+        deadline: float | None = None,
     ) -> dict[str, Any]:
-        """One call with bounded retries on 408/429/5xx and transport errors."""
+        """One call with bounded retries on 408/429/5xx and transport errors.
+
+        With a ``deadline`` (a ``monotonic()`` value) the call is hard-bounded by
+        it: each request timeout and each backoff sleep is capped by the time
+        left, and no new attempt starts once it has passed.
+        """
         url = self._url(path)
         last: HiggsfieldError | None = None
         for attempt in range(max(1, attempts)):
+            timeout = self.timeout
+            if deadline is not None:
+                remaining = deadline - self._mono()
+                if remaining <= 0:
+                    raise last or _deadline_error()
+                timeout = (min(timeout[0], remaining), min(timeout[1], remaining))
             try:
                 response = self.session.request(
                     method,
                     url,
                     json=body,
                     headers=self._headers(url, idempotency_key),
-                    timeout=self.timeout,
+                    timeout=timeout,
                 )
             except requests.Timeout as exc:
                 last = HiggsfieldError(
-                    f"Higgsfield timed out after {_READ_TIMEOUT:.0f}s ({exc.__class__.__name__}).",
+                    f"Higgsfield timed out after {timeout[1]:.0f}s ({exc.__class__.__name__}).",
                     "timeout",
                     hint="Retry: the job may still be running.",
                 )
@@ -231,7 +243,10 @@ class HiggsfieldAPI:
                     raise failure
                 last = failure
             if attempt < attempts - 1:
-                self._sleep(self._backoff(attempt, last.retry_after if last else None))
+                pause = self._backoff(attempt, last.retry_after if last else None)
+                if deadline is not None:
+                    pause = min(pause, max(0.0, deadline - self._mono()))
+                self._sleep(pause)
         raise last or HiggsfieldError("Higgsfield request failed.", "api_error")
 
     # -- generation ---------------------------------------------------------
@@ -262,7 +277,18 @@ class HiggsfieldAPI:
         interval = _POLL_INITIAL_S
         last_status = ""
         while True:
-            body = self._send("GET", status_url, attempts=_POLL_ATTEMPTS)
+            try:
+                body = self._send("GET", status_url, attempts=_POLL_ATTEMPTS, deadline=deadline)
+            except HiggsfieldError as exc:
+                if self._mono() < deadline or exc.kind in _NO_RETRY_KINDS:
+                    raise
+                raise HiggsfieldError(
+                    f"Higgsfield {kind} job did not finish within {int(timeout_s)}s "
+                    f"(last status: {last_status or 'unknown'}). Last status check: "
+                    f"{exc.message}",
+                    "timeout",
+                    hint="Raise the timeout in settings, or check the job in the dashboard.",
+                ) from exc
             status = str(body.get("status") or "").strip().lower()
             last_status = status or last_status
             if status in _COMPLETED:
@@ -619,6 +645,14 @@ def _error_from_text(
             hint=hint,
         )
     return errors.from_status(status, detail, code=code)
+
+
+def _deadline_error() -> HiggsfieldError:
+    return HiggsfieldError(
+        "The deadline passed before Higgsfield answered.",
+        "timeout",
+        hint="Raise the timeout in settings, or check the job in the dashboard.",
+    )
 
 
 def _job_id(body: dict[str, Any]) -> str:
