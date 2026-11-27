@@ -100,17 +100,12 @@ class _HiggsfieldBase:
         return self.settings().mode is not None
 
     def get_setup_schema(self) -> dict[str, Any]:
-        mode, reason = self.settings().availability()
-        route = f"Active route: {mode}." if mode else reason
         return {
             "name": DISPLAY_NAME,
             "badge": "paid",
-            "tag": (
-                "Image and video generation on Higgsfield. Two routes: a Cloud API "
-                "key on prepaid USD, or plan credits through the official "
-                f"`higgsfield` CLI. {route} Run `hermes higgsfield setup` to switch "
-                "or pick models."
-            ),
+            # The host renders this under the name in a picker row: one short line.
+            # Route status and the setup command belong in the wizard, not here.
+            "tag": "Image and video generation via the Cloud API or the Higgsfield CLI.",
             "env_vars": [
                 {
                     "key": "HIGGSFIELD_API_KEY",

@@ -501,12 +501,21 @@ def test_list_models_and_default_model_are_route_scoped(getter):
     assert api_provider.default_model() == catalog.API_DEFAULT_IMAGE
 
 
-def test_setup_schema_points_at_the_console_and_the_wizard(getter):
+def test_setup_schema_points_at_the_console(getter):
     schema = providers.HiggsfieldImageProvider(getter({})).get_setup_schema()
     assert schema["name"] == "Higgsfield"
+    assert schema["badge"] == "paid"
+    assert "image and video generation" in schema["tag"].lower()
     assert schema["env_vars"][0]["key"] == "HIGGSFIELD_API_KEY"
     assert "console.higgsfield.ai" in schema["env_vars"][0]["url"]
-    assert "hermes higgsfield setup" in schema["tag"]
+
+
+def test_setup_schema_tag_is_one_short_line(getter):
+    """``tag`` is the one-line text under the name, not a status report (C9)."""
+    tag = providers.HiggsfieldImageProvider(getter({})).get_setup_schema()["tag"]
+    assert "\n" not in tag
+    assert len(tag) <= 80
+    assert "Active route" not in tag and "hermes higgsfield setup" not in tag
 
 
 @pytest.mark.parametrize("prompt", ["", " ", "\n\t"])
