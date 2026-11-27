@@ -27,6 +27,19 @@ def test_pytest_addopts_does_not_silence_the_summary():
     )
 
 
+def test_code_comments_credit_evidence_not_a_person():
+    """A public repo attributes decisions to evidence, not to a first name (C16)."""
+    person = "Sar" + "p"  # split so this check does not match itself
+    offenders = sorted(
+        str(path.relative_to(ROOT))
+        for path in ROOT.rglob("*.py")
+        if ".git" not in path.parts
+        and "__pycache__" not in path.parts
+        and person in path.read_text(encoding="utf-8", errors="replace")
+    )
+    assert offenders == [], f"first name in code: {offenders}"
+
+
 def _finder():
     spec = importlib.util.spec_from_file_location("hf_src_finder_under_test", ROOT / "scripts" / "_hermes_src.py")
     assert spec is not None and spec.loader is not None
