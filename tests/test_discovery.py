@@ -145,6 +145,24 @@ def test_models_needing_video_or_audio_input_are_never_offered(model_id):
     assert model_id not in {item["id"] for item in discovery.advertised(LIST, SCHEMAS, CURATED_IDS)}
 
 
+def test_the_exclusion_map_blocks_a_model_even_when_its_schema_looks_usable(tmp_path):
+    # sam_3_video's real schema needs a video reference, which also makes it
+    # unusable; with defaults it would look usable, and the map alone must win.
+    model_id = "sam_3_video"
+    schema = {
+        "type": "video",
+        "params": [
+            {"name": "prompt", "type": "string"},
+            {"name": "video_references", "type": "array", "required": True, "default": []},
+        ],
+        "rules": [],
+    }
+    assert discovery.unusable_reason(ENTRIES[model_id], schema) == ""
+    cache = discovery.ModelCache(tmp_path / "c.json", clock=lambda: T0)
+    cache.save(document(schemas={model_id: schema}))
+    assert model_id not in cache.specs(catalog.VIDEO, curated=CURATED_IDS)
+
+
 def test_a_model_without_a_string_prompt_is_not_advertised():
     schema = {
         "type": "image",
@@ -517,6 +535,9 @@ def test_a_curated_id_the_cli_no_longer_lists_is_marked_not_hidden(tmp_path):
     assert "seedance_2_5" in settings.models(catalog.VIDEO)
     text = run(["models", catalog.VIDEO], ctx)
     assert f"Not listed by Higgsfield on {discovery.cache_date(T0)}: seedance_2_5" in text
+    # And the row says where its id came from, right next to the curated ones.
+    row = next(line for line in text.splitlines() if "seedance_2_5" in line and "[curated]" not in line)
+    assert f"[not listed by Higgsfield on {discovery.cache_date(T0)}]" in row
 
 
 def test_a_model_list_never_refreshed_marks_nothing_as_missing(tmp_path):

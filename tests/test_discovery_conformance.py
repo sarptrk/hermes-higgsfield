@@ -174,6 +174,10 @@ def _cases(spec, harness) -> list[tuple[str, dict]]:
     cases += [(f"resolution {value}", {"resolution": value}) for value in spec.resolutions]
     if spec.kind == catalog.VIDEO:
         cases += [(f"duration {value}", {"duration": value}) for value in spec.durations]
+        if not spec.durations:
+            # A caller (Hermes passes a duration) asking a model whose schema has
+            # no duration enum: nothing may be sent.
+            cases.append(("duration requested but not advertised", {"duration": 10}))
     if spec.max_sources:
         cases.append(("one source image", {"image_url": str(harness["source"])}))
         if spec.max_sources > 1:
@@ -215,6 +219,8 @@ def _check_argv(argv: list[str], spec, params: dict[str, dict]) -> None:
                 f"{spec.id}: digit-only {name} {value!r} must never be sent"
             )
     # 3. A duration is only sent from an integer enum.
+    if "duration" not in params:
+        assert "--duration" not in sent, f"{spec.id}: --duration without the param"
     for value in sent.get("--duration", []):
         duration = params.get("duration") or {}
         assert "integer" in str(duration.get("type") or ""), f"{spec.id}: no integer duration"
