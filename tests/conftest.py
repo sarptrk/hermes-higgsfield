@@ -94,8 +94,15 @@ def isolated_model_cache(monkeypatch, tmp_path):
 
 @pytest.fixture(autouse=True)
 def no_discovery_spawn(monkeypatch):
-    """A discovered model's list or schema is never read from a real binary in tests."""
-    monkeypatch.setattr(PLUGIN.discovery, "cli_for", lambda settings: NoSpawnCLI(settings))
+    """A discovered model's list or schema is never read from a real binary in tests.
+
+    Tolerates a run without Hermes (``PLUGIN`` is ``None`` there and every test
+    skips): the fixture still has to not explode while collecting.
+    """
+    discovery = getattr(PLUGIN, "discovery", None) if PLUGIN is not None else None
+    if discovery is None:
+        return None
+    monkeypatch.setattr(discovery, "cli_for", lambda settings: NoSpawnCLI(settings))
     return None
 
 

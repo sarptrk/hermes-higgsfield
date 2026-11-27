@@ -204,12 +204,20 @@ def _discovery_lines(cache: discovery.ModelCache | None) -> list[str]:
             "(one free `model list --json`). Until then only the curated models are offered."
         ]
     curated = [*catalog("cli", IMAGE), *catalog("cli", VIDEO)]
-    found = sum(len(cache.specs(one, curated=catalog("cli", one))) for one in (IMAGE, VIDEO))
+    listed = cache.specs(IMAGE, curated=catalog("cli", IMAGE))
+    listed.update(cache.specs(VIDEO, curated=catalog("cli", VIDEO)))
+    pending = [model_id for model_id in listed if cache.schema(model_id) is None]
     lines = [
         f"CLI model list cached {discovery.cache_date(cache.fetched_at())} "
         f"(CLI {data.get('cli_version') or 'version unknown'}): {len(cache.models())} models,"
-        f" {found} discovered ones offered here."
+        f" {len(listed)} discovered ids offered here."
     ]
+    if pending:
+        lines.append(
+            f"{len(pending)} of them have no schema cached yet, so only a prompt is "
+            "offered until one is read: " + ", ".join(sorted(pending)[:6])
+            + (" …" if len(pending) > 6 else "")
+        )
     if not cache.is_fresh():
         lines.append(
             f"The cache is older than {cache.ttl_hours:g} h; `--refresh` re-reads it."
