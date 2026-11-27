@@ -4,7 +4,7 @@
 
 Higgsfield image and video generation as a native Hermes backend, through the Cloud API on prepaid USD or through the official Higgsfield CLI on your plan credits.
 
-MIT license · Python 3.14 (tested) · requires Hermes `>=0.23.4` · status: beta
+[![License: MIT](assets/badges/license.svg)](LICENSE) [![Python 3.14](assets/badges/python.svg)](#before-you-start) [![Hermes >=0.23.4](assets/badges/hermes.svg)](https://github.com/NousResearch/hermes-agent) [![Version 0.2.0](assets/badges/version.svg)](CHANGELOG.md) [![Status: beta](assets/badges/status.svg)](#limits-and-status)
 
 ## At a glance
 
