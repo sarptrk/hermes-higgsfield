@@ -68,7 +68,7 @@ Real API key, real money, 2026-11-27, four generations, **$0.448** in total; eve
 | | Requirement | Notes |
 |---|---|---|
 | Hermes | **0.23.4 or newer** | `requires_hermes` in `plugin.yaml`. |
-| Python | **3.11+** | Same floor as Hermes. The plugin uses `requests` and `httpx`, which Hermes already pins. |
+| Python | **3.11+** | Same range as Hermes (`requires-python` in `pyproject.toml`). The plugin imports `requests` and `httpx`; `pyproject.toml` declares them with ranges that include Hermes' own pins, so installing the plugin does not move them. |
 | Higgsfield account | One of the two routes | Cloud API key, or the CLI logged into a plan. |
 | Higgsfield CLI | **Only for CLI mode** | `npm install -g @higgsfield/cli`; binary `higgsfield`. The argv was checked against 1.2.2. |
 | Network | Outbound HTTPS | `api.higgsfield.ai` in API mode; the CLI's own endpoints in CLI mode. |
@@ -190,8 +190,8 @@ Ask Hermes for an image or a video the way you always do. The examples are the t
 
 ```python
 image_generate(prompt="A ceramic mug on a concrete bench, morning light", aspect_ratio="portrait")
-image_generate(prompt="Same scene at night, single warm lamp", image_url="/root/shots/mug.png")
-image_generate(prompt="Product shot, three variants", aspect_ratio="square", reference_image_urls=["/root/shots/a.png", "/root/shots/b.png"])
+image_generate(prompt="Same scene at night, single warm lamp", image_url="~/shots/mug.png")
+image_generate(prompt="Product shot, three variants", aspect_ratio="square", reference_image_urls=["~/shots/a.png", "~/shots/b.png"])
 ```
 
 - `landscape`, `square` and `portrait` become 16:9, 1:1 and 9:16, or the nearest ratio the model offers.
@@ -426,9 +426,9 @@ What a user should know before installing, in the terms of the plugin catalog ru
 
 ## Scripts
 
-Two scripts in `scripts/` are for checking the plugin, not for the plugin's own runtime.
+Two scripts in `scripts/` are maintainer tooling for checking the plugin; the plugin never imports them, and they are not part of its runtime. Both find Hermes through `--hermes-src`, else `$HERMES_SRC`, else the installed `hermes_cli` package (`scripts/_hermes_src.py`), and exit with status 2 when none is found.
 
-**`scripts/offline_e2e.py`** runs Hermes' real `image_generate` and `video_generate` tool handlers against the real CLI binary with no network and no way to spend. It refuses to run against the real Hermes home, points `HOME` and `XDG_CONFIG_HOME` at an empty directory so the CLI cannot be logged in, and expects a structured `workspace_missing` error from each of four calls (text and reference image, text and image-to-video) and no staging leftovers. It needs a throwaway Hermes home with the plugin enabled, `auth_mode` set to `cli` and the `higgsfield` binary on `PATH`:
+**`scripts/offline_e2e.py`** runs Hermes' real `image_generate` and `video_generate` tools against the real CLI binary with no network and no way to spend. It uses public Hermes surfaces only: `tools.registry.discover_builtin_tools()` and `registry.dispatch(...)`, the same handlers the agent's tool calls reach, and `hermes_cli.config.load_config()`. It refuses to run against the real Hermes home, points `HOME` and `XDG_CONFIG_HOME` at an empty directory so the CLI cannot be logged in, and expects a structured `workspace_missing` error from each of four calls (text and reference image, text and image-to-video) and no staging leftovers. It needs a throwaway Hermes home with the plugin enabled, `auth_mode` set to `cli` and the `higgsfield` binary on `PATH`:
 
 ```sh
 HERMES_HOME=/path/to/throwaway-home python3 scripts/offline_e2e.py
@@ -471,7 +471,7 @@ hermes plugins validate . --install-deps
 pytest tests
 ```
 
-Tests run offline against a mocked API and a stubbed CLI; nothing in the suite spends money or needs a key. Conventional Commits, one logical change per PR.
+Tests run offline against a mocked API and a stubbed CLI; nothing in the suite spends money or needs a key. They need Hermes Agent importable: installed in the same Python, or a checkout named by `HERMES_SRC=/path/to/hermes-agent`. Without either, every test module is skipped with that reason instead of erroring. Conventional Commits, one logical change per PR.
 
 ## License
 

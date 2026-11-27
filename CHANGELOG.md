@@ -55,7 +55,9 @@ First cut. The API route was run against the live Higgsfield service on 2026-11-
 - Hard timeout on every request and on the CLI subprocess.
 
 **Scripts and tests**
-- `scripts/offline_e2e.py`: Hermes' real image and video tool handlers against the real CLI binary with an empty HOME; no network, cannot spend.
+- `scripts/offline_e2e.py`: Hermes' real image and video tools, dispatched through the public `tools.registry`, against the real CLI binary with an empty HOME; no network, cannot spend. Maintainer tooling; the plugin never imports it.
+- The scripts and the test suite find Hermes through `$HERMES_SRC` or the installed `hermes_cli` package, never a hard-coded path; without Hermes the suite skips with the reason and the scripts exit 2.
+- `pyproject.toml` `[project]` table: `requires-python` `>=3.11,<3.15` (Hermes' range) and the two direct imports, `requests>=2.28,<3` and `httpx>=0.23,<1`, ranges that include Hermes' own pins.
 - `scripts/live_smoke.py`: gated live test with `--dry-run`, `--estimate-only`, `--i-accept-spend`, `--max-usd`, `--max-credits` and a JSONL log; the key comes only from the process environment and is never printed.
 - Offline test suite covering the API route, polling, error mapping, uploads, the CLI argv contract against the real 1.2.2 binary (`tests/test_cli_contract.py`, which can never log in or spend), the readiness probe, model precedence, the capability contract, cost refusal and the command handlers. No test spends money or needs a key.
 
