@@ -628,7 +628,9 @@ def test_status_shows_the_credit_cap_too(monkeypatch):
 
 def test_status_names_a_cap_it_cannot_read(monkeypatch):
     text = run(["status"], ctx=make_ctx(auth_mode="api", max_cost_usd="ten"))
-    assert "Cost cap ignored: max_cost_usd is not a number" in text
+    assert "Cost cap: BROKEN — max_cost_usd is not a number" in text
+    assert "refused until fixed" in text
+    assert "ignored" not in text.lower()
 
 
 # -- status: readable in the first five minutes ----------------------------
