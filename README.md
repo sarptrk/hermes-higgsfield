@@ -35,7 +35,7 @@ Higgsfield ships an MCP server. This plugin takes a different path on purpose.
 
 ## Status
 
-v0.1.0, beta. The **API route** was run against the live service on 2026-11-27. The **CLI route** was not: its argv contract is checked offline against the real CLI 1.2.2 binary (`tests/test_cli_contract.py`, which can never log in or spend), but no CLI generation has been run yet because no CLI login exists yet. Treat the first CLI run as the real test and watch the credits.
+v0.1.0, beta. The **API route** was run against the live service on 2026-11-27. The **CLI route** has had free live checks only, no paid generation: on 2026-11-27 a logged-in CLI 1.2.2 returned every catalog model's parameter schema (`higgsfield model get <id> --json`, recorded in `tests/fixtures/cli_models/`) and priced the plugin's own calls (`higgsfield generate cost`). Every argv the plugin builds is checked against those schemas offline (`tests/test_cli_schema_conformance.py`), and the argv shape against the real binary (`tests/test_cli_contract.py`, which can never log in or spend). Treat the first CLI generation as the real test and watch the credits.
 
 ### Tested against the live service
 
@@ -54,7 +54,8 @@ Real API key, real money, 2026-11-27, four generations, **$0.448** in total; eve
 
 ## Known limitations
 
-- **CLI route not live-tested.** See Status.
+- **CLI route: no paid generation yet.** Schemas and prices were checked live for free; see Status.
+- **Minimax Hailuo on the CLI has no resolution control.** Its `resolution` is a string enum of digits (`"512"`, `"768"`, `"1080"`) and the CLI parses a numeric-looking flag value as a number, so `--resolution 768` fails with "should be string, got number" and a quoted value is refused too. The plugin sends no resolution and the CLI default, 768, applies. The same holds for any string parameter whose value is all digits, including in `model_params`.
 - **`hermes higgsfield ...` depends on how Hermes loads plugins.** With `plugins.isolation: host` a plugin cannot add `hermes <name>` subcommands; use `/higgsfield ...` in a chat, or `hermes plugins config higgsfield` for the settings screen.
 - **One model per modality, chosen by you.** The agent cannot pick a model per request.
 - **`max_cost_usd` is API-only and fails closed.** It refuses models whose estimate carries no USD figure, for example Kling 2.5 Turbo Pro text-to-video (the other Kling entries were not probed). See [Costs](#costs).
@@ -222,7 +223,8 @@ video_generate(prompt="Slow push in on the lighthouse", image_url="https://examp
 video_generate(prompt="A street at night, rain", duration=10, audio=True, negative_prompt="text, watermark")
 ```
 
-- A duration the model does not offer snaps to the nearest one it does (`7` becomes `6` on Hailuo and `5` on Kling). A model with no documented durations advertises no duration bounds.
+- A duration the model does not offer snaps to the nearest one it does (`7` becomes `6` on Hailuo and Veo), and one outside a model's range is clamped into it (`1` becomes `4` on Seedance 2.5). A model with no documented durations advertises no duration bounds.
+- Aspect ratio and resolution are sent only to models that have them; the CLI refuses unknown parameters.
 - `audio=True` is sent only to models with native sound; on the others it is dropped.
 - Kling 2.5 Turbo and Hailuo 2.3 have no `aspect_ratio` or sound field on the API; Hailuo is fixed at 768p. The plugin does not send those fields.
 - Image-to-video on the API route needs a model whose path ends in `image-to-video`. On the CLI route the first source image goes out as `--start-image`.
@@ -231,33 +233,38 @@ The finished file is downloaded into the Hermes media cache and that path is ret
 
 ### Models, CLI route
 
-These ids are the CLI's `job_set_type` values. "up to N" is the total number of source images per call.
+These ids are the CLI's `job_set_type` values. "up to N" is the total number of source images per call. Parameters and enums follow `higgsfield model get <id> --json` (CLI 1.2.2, 2026-11-27). Credits are the **live estimate 2026-11-27** from `higgsfield generate cost` for the plugin's own call with its default parameters (no generation was run); prices change, and the CLI's own `generate cost` is authoritative.
 
 **Image**
 
-| id | Name | In | Resolution | Notes |
-|---|---|---|---|---|
-| `gpt_image_2_5` | GPT Image 2.5 | text, image (up to 16) | 1k, 2k, 4k | **Default.** Design, infographics, on-image text. ~30-60 s |
-| `nano_banana_2` | Nano Banana Pro | text, image (up to 14) | 1k, 2k, 4k | Photoreal, reference-guided edits. ~20-40 s |
-| `nano_banana_flash` | Nano Banana 2 | text, image (up to 8) | 1k, 2k, 4k | Fast iteration. ~8-15 s |
-| `seedream_v4_5` | Seedream 4.5 | text, image (up to 14) | — | Styled illustration, posters. ~15-30 s |
-| `text2image_soul_v2` | Higgsfield Soul V2 | text, image (up to 1) | 1.5k, 2k | Higgsfield's own character / portrait model |
-| `flux_2` | FLUX.2 | text, image (up to 8) | 1k, 2k | Texture-heavy renders, little typography |
+| id | Name | In | Aspect ratios | Resolution | Credits | Notes |
+|---|---|---|---|---|---|---|
+| `gpt_image_2_5` | GPT Image 2.5 | text, image (up to 16) | auto, 1:1, 3:2, 2:3, 4:3, 3:4, 4:5, 5:4, 9:16, 16:9, 21:9, 27:16, 16:27, 9:8, 8:9 | 1k, 2k, 4k | 0.25 | **Default.** Design, infographics, on-image text. ~30-60 s |
+| `nano_banana_2` | Nano Banana Pro | text, image (up to 14) | 1:1, 3:2, 2:3, 4:3, 3:4, 4:5, 5:4, 9:16, 16:9, 21:9 | 1k, 2k, 4k | 2 | Photoreal, reference-guided edits. ~20-40 s |
+| `nano_banana_flash` | Nano Banana 2 | text, image (up to 8) | 1:1, 3:2, 2:3, 4:3, 3:4, 4:5, 5:4, 9:16, 16:9, 21:9 | 1k, 2k, 4k | 1.5 | Fast iteration. ~8-15 s |
+| `seedream_v4_5` | Seedream 4.5 | text, image (up to 14) | 1:1, 4:3, 16:9, 3:2, 21:9, 3:4, 9:16, 2:3 | — | 1 | Styled illustration, posters. ~15-30 s |
+| `text2image_soul_v2` | Higgsfield Soul V2 | text, image (up to 1) | 1:1, 16:9, 9:16, 4:3, 3:4, 3:2, 2:3 | — (see below) | not priced | Higgsfield's own character / portrait model |
+| `flux_2` | FLUX.2 | text, image (up to 8) | 1:1, 4:3, 3:4, 16:9, 9:16 | 1k, 2k | 1 | Texture-heavy renders, little typography |
 
 **Video**
 
-| id | Name | In | Duration | Resolution | Audio | Notes |
-|---|---|---|---|---|---|---|
-| `seedance_2_5` | Seedance 2.5 | text, image (up to 9) | 1-12 s | 480p, 720p, 1080p | yes | **Default.** General-purpose video |
-| `kling3_0` | Kling v3.0 | text, image (up to 1) | 5 s, 10 s | — | yes | Cinematic motion, native sound |
-| `kling3_0_turbo` | Kling 3.0 Turbo | text, image (up to 1) | 5 s, 10 s | 720p, 1080p | — | Faster Kling |
-| `veo3_1` | Google Veo 3.1 | text, image (up to 1) | 4 s, 6 s, 8 s | — | yes | Google's model with audio |
-| `veo3_1_lite` | Google Veo 3.1 Lite | text, image (up to 1) | 4 s, 6 s, 8 s | — | yes, off by default | Cheapest Veo tier |
-| `minimax_hailuo` | Minimax Hailuo | text, image (up to 1) | 6 s, 10 s | 512, 768, 1080 | — | Expressive character motion |
-| `seedance_2_0` | Seedance 2.0 | text, image (up to 9) | 1-12 s | 480p, 720p, 1080p, 4k | yes | Multi-reference video with sound |
-| `wan2_7` | Wan 2.7 | text, image (up to 1) | 1-10 s | 720p, 1080p | — | Start frame only |
+| id | Name | In | Duration | Aspect ratios | Resolution | Audio | Credits | Notes |
+|---|---|---|---|---|---|---|---|---|
+| `seedance_2_5` | Seedance 2.5 | text, image (up to 9) | 4-30 s | auto, 16:9, 9:16, 4:3, 3:4, 1:1, 21:9 | 480p, 720p, 1080p | yes | not priced | **Default.** General-purpose video. Mode switch, see below |
+| `kling3_0` | Kling v3.0 | text, image (up to 1) | 3-15 s | 16:9, 9:16, 1:1 | — | yes | 10 (5 s) | Cinematic motion, native sound |
+| `kling3_0_turbo` | Kling 3.0 Turbo | text, image (up to 1) | 3-15 s | 16:9, 9:16, 1:1 | 720p, 1080p | — | 7.5 (5 s) | Faster Kling |
+| `veo3_1` | Google Veo 3.1 | text, image (up to 1) | 4 s, 6 s, 8 s | 16:9, 9:16 | — | — | 16 (4 s) | Google's flagship video model; no audio switch on the CLI |
+| `veo3_1_lite` | Google Veo 3.1 Lite | text, image (up to 1) | 4 s, 6 s, 8 s | auto, 16:9, 9:16 | — | yes, off by default | 6 (4 s) | Cheapest Veo tier |
+| `minimax_hailuo` | Minimax Hailuo | text, image (up to 1) | 6 s, 10 s | — | — (CLI default 768) | — | not priced | Expressive character motion. No resolution control, see below |
+| `seedance_2_0` | Seedance 2.0 | text, image (up to 9) | 4-15 s | auto, 16:9, 9:16, 4:3, 3:4, 1:1, 21:9 | 480p, 720p, 1080p, 4k | yes | not priced | Multi-reference video with sound |
+| `wan2_7` | Wan 2.7 | text, image (up to 1) | 2-15 s | 16:9, 9:16, 1:1, 4:3, 3:4 | 720p, 1080p | — | not priced | Start frame only |
 
-`—` means the plugin sends no such parameter for that model. None of the CLI entries has been run live.
+`—` means the plugin sends no such parameter for that model. Video credits are the same for text-to-video and image-to-video. "not priced" means the 2026-11-27 probe ran the argv of the plugin before these fixes and the CLI refused it, so no price was recorded; those argvs are fixed now.
+
+- **Durations.** The schemas list only "integer" for most video models; the ranges above are the server's bounds, found by pricing 1 s and 99 s on 2026-11-27. Veo 3.1, Veo 3.1 Lite and Minimax Hailuo have fixed choices.
+- **Seedance 2.5 mode.** Its `mode` defaults to `t2v`, which refuses any reference media, and `omni_reference` requires at least one. The plugin sends `--mode t2v` for text-only calls and `--mode omni_reference` as soon as a source image is given (first as `--start-image`, the rest as `--image-references`). A `mode` in `model_params` still wins. Seedance 2.0's `mode` is the speed tier (`std` / `fast`) and takes references in either.
+- **Soul V2 size.** `text2image_soul_v2` has no `resolution` parameter; its size is `quality` (`1.5k` or `2k`, default `2k`). Hermes' `1K` / `2K` control is not offered for it, since there is no 1K; set `{"text2image_soul_v2": {"quality": "1.5k"}}` in `model_params` to change it.
+- **Minimax Hailuo resolution.** Cannot be sent through the CLI at all (digit-only string enum, see [Known limitations](#known-limitations)); the CLI default 768 applies. It has no `aspect_ratio` parameter either.
 
 ### Models, API route
 
@@ -353,6 +360,8 @@ Every generation is billed: to the API wallet in API mode, to your plan credits 
 | `xai/grok-imagine-image-2.0` | text only / reference edit | $0.080 / $0.070 (1.12 credits) |
 | `minimax/hailuo-2.3/standard/text-to-video`, `minimax/hailuo-2.3/standard/image-to-video` | 6 s | $0.28 (4.48 credits) |
 | `kling-video/v2.5-turbo/pro/text-to-video` | any | no USD: `$0.0525 per video second at 1080p` |
+
+**CLI route, live estimates (2026-11-27).** `higgsfield generate cost` priced the plugin's own CLI calls in plan credits, free of charge: see the Credits column in [Models, CLI route](#models-cli-route). The cheapest image is `gpt_image_2_5` at 0.25 credits, the cheapest video `veo3_1_lite` at 6 credits for 4 s.
 
 Higgsfield's blog post of 2026-09-16 lists per-unit rates for Soul 2 ($0.0032 per image), Seedance 2.5 ($0.0738 per second), Kling 3.0 ($0.112 per second) and others; those are not re-checked by the plugin. Prices change, `console.higgsfield.ai` is authoritative, and the CLI's own `higgsfield generate cost <job_type>` returns the credit cost the CLI will charge. Do not assume a cheaper tier because a model is smaller.
 

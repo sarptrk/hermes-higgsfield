@@ -6,7 +6,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [0.1.0] — Unreleased
 
-First cut. The API route was run against the live Higgsfield service on 2026-11-27; the CLI route was checked offline against the real CLI 1.2.2 binary and has not been run live (no login yet).
+First cut. The API route was run against the live Higgsfield service on 2026-11-27; the CLI route was checked offline against the real CLI 1.2.2 binary and against the model schemas and prices a logged-in CLI returned for free on 2026-11-27, with no paid CLI generation yet.
 
 ### Added
 
@@ -34,6 +34,9 @@ First cut. The API route was run against the live Higgsfield service on 2026-11-
 - Route defaults: `gpt_image_2_5` / `seedance_2_5` (CLI); `higgsfield-ai/soul/standard` / `minimax/hailuo-2.3/standard/text-to-video` (API). The API video default is the USD-priced Hailuo rather than Kling 2.5 Turbo Pro, which the estimate endpoint does not price in USD.
 - Route-scoped lookup: a model id from the other route, or another backend's id in `image_gen.model`, is ignored rather than sent to Higgsfield.
 - Per-model extra flags through `model_params`, sent as given and not validated.
+- CLI entries match the live schemas (`higgsfield model get <id> --json`, CLI 1.2.2, 2026-11-27) and the server's duration bounds: Seedance 2.5 4-30 s, Seedance 2.0 4-15 s, Wan 2.7 2-15 s, Kling 3.0 and Kling 3.0 Turbo 3-15 s (were 1-12, 1-12, 1-10 and 5/10 s); Veo 3.1 has no audio switch, so none is sent; Soul V2 has no `resolution` (its size is `quality`), so Hermes' 1K/2K control is not offered; Minimax Hailuo has no `aspect_ratio`, and its digit-only `resolution` enum cannot pass the CLI's flag parser, so neither is advertised or sent (CLI default 768).
+- Seedance 2.5 switches `mode` from `t2v` to `omni_reference` when a source image is given (the CLI refuses reference media in `t2v`); text-only calls stay `t2v`, and a `mode` in `model_params` still wins.
+- The CLI argv carries `--aspect_ratio` / `--resolution` only for models that list them, and never a numeric-looking `--resolution` (the CLI would parse it as a number).
 
 **Cost control**
 - `max_cost_usd`, API route only and per generation. With a cap set, `POST /estimate/<path>` runs before submitting. The price check runs before any upload (local and `data:` references are priced as a fixed placeholder URL, which the estimate endpoint prices the same as a real image), so a refusal leaves nothing uploaded, submitted or billed (`cost_limit`). The plugin refuses when the estimate is above the cap, when it carries no USD figure (`type: description`, as for Kling 2.5 Turbo Pro text-to-video, with the pricing text quoted), or when the estimate call itself fails (fail closed). A `401` or `403` on the estimate stops the job. With the cap at `0` no estimate call is made. The CLI route has no cap.
@@ -60,6 +63,7 @@ First cut. The API route was run against the live Higgsfield service on 2026-11-
 - The scripts and the test suite find Hermes through `$HERMES_SRC` or the installed `hermes_cli` package, never a hard-coded path; without Hermes the suite skips with the reason and the scripts exit 2.
 - `pyproject.toml` `[project]` table: `requires-python` `>=3.11,<3.15` (Hermes' range) and the two direct imports, `requests>=2.28,<3` and `httpx>=0.23,<1`, ranges that include Hermes' own pins.
 - `scripts/live_smoke.py`: gated live test with `--dry-run`, `--estimate-only`, `--i-accept-spend`, `--max-usd`, `--max-credits` and a JSONL log; the script never reads the key: the plugin's own `agent.secret_scope.get_secret` lookup finds it (an exported `HIGGSFIELD_API_KEY` for a single-profile run), only `--dry-run` uses a placeholder, and the key is never printed.
+- `tests/test_cli_schema_conformance.py`: every CLI catalog model's argv, built through the real provider path for text-only, start-image and max-reference calls and every advertised aspect ratio, resolution and duration bound, is checked against the recorded schemas in `tests/fixtures/cli_models/`: known flags, enums, types (a digit-only value for a string parameter is unsendable), the server's duration bounds and every schema rule.
 - Offline test suite covering the API route, polling, error mapping, uploads, the CLI argv contract against the real 1.2.2 binary (`tests/test_cli_contract.py`, which can never log in or spend), the readiness probe, model precedence, the capability contract, cost refusal and the command handlers. No test spends money or needs a key.
 
 **Docs**
@@ -76,7 +80,8 @@ Real key, four generations, $0.448 in total, all succeeded:
 
 ### Known limitations
 
-- **CLI route not live-tested.** The argv contract is verified offline against CLI 1.2.2; no login exists yet. Per-model CLI parameter names (`sound`, `generate_audio`, `quality`, `variant`, `mode`) and the `--json` output shape of a completed job are unverified.
+- **No paid CLI generation yet.** Parameter names and enums are checked against the live `model get` schemas, and `generate cost` priced the plugin's calls (2026-11-27, live estimates in the README); the `--json` output shape of a completed CLI job is still unverified.
+- Minimax Hailuo on the CLI has no resolution control: its string enum of digits cannot be passed through CLI flags.
 - Not run live: `alibaba/qwen-image-3/edit`, the Kling 2.5 Turbo entries, Hailuo 2.3 text-to-video and every CLI model.
 - `max_cost_usd` is API-only and refuses models whose estimate has no USD figure.
 - The API catalog is small on purpose; the console offers more models.
