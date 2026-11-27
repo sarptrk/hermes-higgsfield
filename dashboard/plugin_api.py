@@ -64,6 +64,8 @@ PKG_DIR = Path(__file__).resolve().parents[1]
 ESTIMATE_TTL_S = 600.0
 MAX_ESTIMATES = 64
 MAX_PROMPT_CHARS = 4000
+#: A login probe spawns one free ``model list``, so ``/status`` caches it.
+READINESS_TTL_S = 60.0
 MAX_TEXT_CHARS = 400
 
 router = APIRouter()
@@ -102,9 +104,6 @@ def _import_package() -> Any:
                 _PACKAGE = existing
                 return _PACKAGE
             name = f"{name}_pluginapi_{abs(hash(str(PKG_DIR))) & 0xFFFF:x}"
-        for root in (PKG_DIR.parent, PKG_DIR):
-            if str(root) not in sys.path:
-                sys.path.insert(0, str(root))
         spec = importlib.util.spec_from_file_location(
             name, PKG_DIR / "__init__.py", submodule_search_locations=[str(PKG_DIR)]
         )
@@ -121,6 +120,8 @@ def _import_package() -> Any:
                 "settings",
                 "api_client",
                 "cli_runner",
+                "auto",
+                "discovery",
                 "providers",
             ):
                 importlib.import_module(f"{name}.{sub}")
@@ -185,6 +186,10 @@ class _Request:
     aspect_ratio: str
     resolution: str
     duration: int
+    #: The aspect the caller asked for, before it was clamped to the model.
+    #: ``_run`` hands this (not the clamped value) to ``generate``, so the
+    #: provider's own requirement matches the one used to resolve and price.
+    aspect_requested: str = ""
 
     def echo(self) -> dict[str, Any]:
         return {
@@ -212,12 +217,24 @@ def _text(value: Any, limit: int = MAX_TEXT_CHARS) -> str:
     return str(value or "").strip()[:limit]
 
 
+def _provider(settings: Any, kind: str) -> Any:
+    """The provider object ``_run`` will use, so resolution goes through it."""
+    pkg = _import_package()
+    cls = (
+        pkg.providers.HiggsfieldImageProvider
+        if kind == pkg.catalog.IMAGE
+        else pkg.providers.HiggsfieldVideoProvider
+    )
+    return cls(_get_config)
+
+
 def _parse_request(settings: Any, body: Any) -> _Request:
     """Validate one request body and clamp it to the model, or refuse with a 400.
 
-    The clamping here is what makes an estimate comparable with a generation:
-    both paths resolve the same spec, the same aspect ratio, resolution and
-    duration from the same inputs.
+    The model is resolved by the provider's own ``_resolve_choice`` with the
+    same requirements ``generate`` uses, so the id that is priced is the id that
+    runs (D1). ``generate`` resolves again; a different id changes the
+    fingerprint and refuses there instead of billing a surprise.
     """
     pkg = _import_package()
     image, video = pkg.catalog.IMAGE, pkg.catalog.VIDEO
@@ -226,7 +243,8 @@ def _parse_request(settings: Any, body: Any) -> _Request:
     kind = _text(body.get("kind") or image, 16).lower()
     if kind not in (image, video):
         raise _Refusal(400, "invalid_input", "kind must be 'image' or 'video'.")
-    prompt = _text(body.get("prompt"))
+    # The whole prompt, not ``_text``'s 400-character display limit (D2).
+    prompt = str(body.get("prompt") or "").strip()
     if not prompt:
         raise _Refusal(
             400, "invalid_input", f"A prompt is required for {kind} generation."
@@ -239,17 +257,42 @@ def _parse_request(settings: Any, body: Any) -> _Request:
         )
     models = _models(settings, kind)
     wanted = _text(body.get("model"), 200)
-    if not wanted or wanted.lower() == "auto":
-        spec = settings.resolve_model(kind, None)
-    elif wanted in models:
-        spec = models[wanted]
-    else:
+    if wanted and wanted.lower() != "auto" and wanted not in models:
         raise _Refusal(
             400,
             "invalid_input",
             f"Unknown {kind} model {wanted!r}. Pick one from the model list (or 'auto').",
         )
-    aspect = spec.pick_aspect(_text(body.get("aspect_ratio"), 40) or None)
+    requested = "" if not wanted or wanted.lower() == "auto" else wanted
+    raw_aspect = _text(body.get("aspect_ratio"), 40)
+    seconds = None
+    if kind == video:
+        raw = body.get("duration")
+        if raw not in (None, ""):
+            try:
+                seconds = int(float(raw))
+            except (TypeError, ValueError):
+                raise _Refusal(
+                    400, "invalid_input", "duration must be a number of seconds."
+                ) from None
+    provider = _provider(settings, kind)
+    spec, refusal, refusal_kind = provider._resolve_choice(
+        settings,
+        requested or None,
+        pkg.providers.auto.Requirements(aspect=raw_aspect, duration_s=seconds),
+    )
+    if refusal:
+        raise _Refusal(
+            400 if refusal_kind == "invalid_input" else 409, refusal_kind, refusal
+        )
+    # A discovered CLI model is prepared here too, so the price uses the argv it
+    # will run with (S5). With a broken cap nothing is spawned: it fails closed.
+    if settings.mode == "cli" and not settings.cap_error:
+        try:
+            spec = pkg.discovery.prepare(spec, settings)
+        except pkg.errors.HiggsfieldError as exc:
+            raise _Refusal(400, exc.kind, exc.message, hint=exc.hint) from exc
+    aspect = spec.pick_aspect(raw_aspect or None)
     # The provider falls back to a ``model_params.<id>.resolution`` override when
     # the caller sends none; price that same value so the two cannot diverge.
     resolution = (
@@ -259,18 +302,7 @@ def _parse_request(settings: Any, body: Any) -> _Request:
         )
         or ""
     )
-    duration = 0
-    if kind == video:
-        raw = body.get("duration")
-        seconds = None
-        if raw not in (None, ""):
-            try:
-                seconds = int(float(raw))
-            except (TypeError, ValueError):
-                raise _Refusal(
-                    400, "invalid_input", "duration must be a number of seconds."
-                ) from None
-        duration = int(spec.clamp_duration(seconds) or 0)
+    duration = int(spec.clamp_duration(seconds) or 0) if kind == video else 0
     return _Request(
         kind=kind,
         spec=spec,
@@ -278,6 +310,7 @@ def _parse_request(settings: Any, body: Any) -> _Request:
         aspect_ratio=aspect or "",
         resolution=resolution,
         duration=duration,
+        aspect_requested=raw_aspect,
     )
 
 
@@ -362,16 +395,12 @@ def _quote(settings: Any, request: _Request) -> _Price:
     )
 
 
-def _quote_cli(settings: Any, request: _Request) -> _Price:
-    """``higgsfield generate cost`` for the exact call ``generate`` would make.
-
-    Uses the CLI runner's own argv builder and answer parser, so the priced call
-    and the billed call cannot disagree. ``generate cost`` generates nothing.
-    """
+def _cli_argv(settings: Any, request: _Request) -> list[str]:
+    """The argv the CLI runner builds for this request, without running it."""
     pkg = _import_package()
     cli_mod = pkg.cli_runner
     cli = cli_mod.HiggsfieldCLI(settings.binary or "", timeout_s=settings.cli_timeout_s)
-    argv = cli.generate_argv(
+    return cli.generate_argv(
         request.spec,
         staging=cli_mod._Staging(None),
         prompt=request.prompt,
@@ -381,6 +410,18 @@ def _quote_cli(settings: Any, request: _Request) -> _Price:
         params=settings.extra_params(request.spec),
         timeout_s=settings.cli_timeout_s,
     )
+
+
+def _quote_cli(settings: Any, request: _Request) -> _Price:
+    """``higgsfield generate cost`` for the exact call ``generate`` would make.
+
+    Uses the CLI runner's own argv builder and answer parser, so the priced call
+    and the billed call cannot disagree. ``generate cost`` generates nothing.
+    """
+    pkg = _import_package()
+    cli_mod = pkg.cli_runner
+    cli = cli_mod.HiggsfieldCLI(settings.binary or "", timeout_s=settings.cli_timeout_s)
+    argv = _cli_argv(settings, request)
     try:
         code, out, err = cli._exec(cli_mod._cost_argv(argv), cli_mod.COST_TIMEOUT_S)
     except pkg.errors.HiggsfieldError as exc:
@@ -424,10 +465,24 @@ _ESTIMATES: dict[str, _Estimate] = {}
 _ESTIMATES_LOCK = threading.Lock()
 
 
-def _fingerprint(route: str, request: _Request) -> str:
-    """A digest of everything that defines "this exact request"."""
+def _fingerprint(settings: Any, route: str, request: _Request) -> str:
+    """A digest of everything that defines "this exact request".
+
+    Covers what is actually submitted — the API payload or the CLI argv — so a
+    settings change between estimate and generate (``model_params``, a pin, the
+    auto quality) makes the old price stale instead of billing a new shape (D3).
+    """
+    submitted: dict[str, Any]
+    if settings.mode == "cli":
+        submitted = {"argv": _cli_argv(settings, request)}
+    elif settings.mode == "api":
+        submitted = {"payload": _api_payload(settings, request)}
+    else:  # unconfigured: nothing can run, but the digest stays deterministic
+        submitted = {}
     material = json.dumps(
-        {"route": route, **request.echo()}, sort_keys=True, ensure_ascii=False
+        {"route": route, "mode": settings.mode, **request.echo(), **submitted},
+        sort_keys=True,
+        ensure_ascii=False,
     )
     return hashlib.sha256(material.encode("utf-8")).hexdigest()
 
@@ -566,8 +621,39 @@ def _error(
 # -- handlers ----------------------------------------------------------------
 
 
+_READINESS: dict[str, tuple[float, Any]] = {}
+_READINESS_LOCK = threading.Lock()
+
+
+def _readiness(settings: Any) -> Any:
+    """The CLI's own login probe, cached for a minute; never raises.
+
+    ``HiggsfieldCLI.readiness()`` runs one free ``model list`` and returns a
+    ``Readiness(state, detail)``. A probe failure is reported as ``None``, which
+    ``status_payload`` treats as "not ready" rather than inventing a login.
+    """
+    binary = settings.binary or ""
+    if not binary:
+        return None
+    now = time.time()
+    with _READINESS_LOCK:
+        cached = _READINESS.get(binary)
+        if cached is not None and now - cached[0] < READINESS_TTL_S:
+            return cached[1]
+    pkg = _import_package()
+    try:
+        probe = pkg.cli_runner.HiggsfieldCLI(
+            binary, timeout_s=min(30.0, settings.cli_timeout_s)
+        ).readiness()
+    except Exception:  # noqa: BLE001 - a failed probe is "unknown", never a 500
+        probe = None
+    with _READINESS_LOCK:
+        _READINESS[binary] = (now, probe)
+    return probe
+
+
 def status_payload() -> tuple[int, dict[str, Any]]:
-    """Readiness for the pane. Reads files and config only: no network, no spawn."""
+    """Readiness for the pane. Files, config, and one cached CLI login probe."""
     settings = _settings()
     mode, reason = settings.availability()
     active: dict[str, str] = {}
@@ -577,6 +663,24 @@ def status_payload() -> tuple[int, dict[str, Any]]:
         except Exception:  # noqa: BLE001 - a missing catalog entry means "unknown", not a 500
             active[kind] = ""
     fix = ""
+    ready = mode is not None
+    cli_logged_in: bool | None = None
+    cli_detail = ""
+    if mode == "cli":
+        # Installed is not logged in: only the probe's "ready" means usable (D4).
+        probe = _readiness(settings)
+        state = str(getattr(probe, "state", "unknown") or "unknown")
+        cli_logged_in = state == "ready"
+        cli_detail = str(getattr(probe, "detail", "") or "")
+        ready = cli_logged_in
+        if not ready:
+            fix = (
+                "The Higgsfield CLI is installed but not logged in. "
+                "Run `higgsfield auth login`."
+                if state == "not_ready"
+                else "The Higgsfield CLI did not answer its login check. "
+                "Run `higgsfield auth login` and try again."
+            )
     if mode is None:
         fix = (
             "Run `hermes higgsfield setup` to store an API key, or "
@@ -585,7 +689,7 @@ def status_payload() -> tuple[int, dict[str, Any]]:
     return 200, {
         "ok": True,
         "plugin": PLUGIN_ID,
-        "ready": mode is not None,
+        "ready": ready,
         "route": mode or "",
         "route_hint": settings.route_hint,
         "auth_mode": settings.auth_mode,
@@ -595,6 +699,8 @@ def status_payload() -> tuple[int, dict[str, Any]]:
         "key_stored": bool(settings.has_key),
         "cli_found": bool(settings.binary),
         "cli_path": settings.binary or "",
+        "cli_logged_in": cli_logged_in,
+        "cli_detail": cli_detail,
         "active": active,
         "pins": {"image": settings.image_model, "video": settings.video_model},
         "caps": {
@@ -654,7 +760,6 @@ def models_payload() -> tuple[int, dict[str, Any]]:
             # never chose while the agent path ran a fixed model.
             "active": settings.resolve_model(kind, None).id,
             "pinned": pinned,
-            "picker_default": "auto",
         }
     return 200, {
         "ok": True,
@@ -668,10 +773,18 @@ def estimate_payload(body: Any) -> tuple[int, dict[str, Any]]:
     settings = _settings()
     try:
         request = _parse_request(settings, body)
-        price = _quote(settings, request)
-        allowed, reason = _check_cap(settings, price.amount)
+        if settings.cap_error:
+            # D-CAP-2: fail closed before any HTTP call or subprocess.
+            allowed, reason = _check_cap(settings, None)
+            price = _Price(None, "", reason)
+        else:
+            price = _quote(settings, request)
+            allowed, reason = _check_cap(settings, price.amount)
         token = _remember(
-            _fingerprint(settings.route_hint, request), price, allowed, reason
+            _fingerprint(settings, settings.route_hint, request),
+            price,
+            allowed,
+            reason,
         )
     except _Refusal as refusal:
         log.info("higgsfield: estimate refused (%s)", refusal.kind)
@@ -732,7 +845,7 @@ def generate_payload(body: Any) -> tuple[int, dict[str, Any]]:
             "estimate_stale",
             "That estimate has expired or was already used. Price the request again.",
         )
-    if record.fingerprint != _fingerprint(settings.route_hint, request):
+    if record.fingerprint != _fingerprint(settings, settings.route_hint, request):
         return _error(
             409,
             "estimate_stale",
@@ -800,17 +913,18 @@ def _run(settings: Any, request: _Request) -> dict[str, Any]:
         if image
         else pkg.providers.HiggsfieldVideoProvider
     )(_get_config)
+    aspect = request.aspect_requested or request.aspect_ratio
     if image:
         return provider.generate(
             prompt=request.prompt,
-            aspect_ratio=request.aspect_ratio or "landscape",
+            aspect_ratio=aspect or "landscape",
             model=request.spec.id,
             resolution=request.resolution or None,
         )
     return provider.generate(
         prompt=request.prompt,
         model=request.spec.id,
-        aspect_ratio=request.aspect_ratio or "16:9",
+        aspect_ratio=aspect or "16:9",
         resolution=request.resolution or None,
         duration=request.duration or None,
     )
