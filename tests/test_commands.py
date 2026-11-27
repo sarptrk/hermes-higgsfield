@@ -870,3 +870,47 @@ def test_doctor_exit_code_is_zero_only_without_a_cross(capsys, monkeypatch):
     commands.register(broken, broken.get_config)
     assert broken.registered["cli"]["handler_fn"](parser.parse_args(["doctor"])) == 1
     assert "✗ API key: not set" in capsys.readouterr().out
+
+
+# -- the wizard's model picker and auto.py ---------------------------------
+
+
+def test_auto_is_offered_only_when_auto_py_is_in_the_tree():
+    """No auto.py in this tree: `_auto_available()` says so, so today's list stands."""
+    import pathlib
+
+    module = pathlib.Path(commands.__file__).with_name("auto.py")
+    assert commands._AUTO_MODULE == module
+    assert commands._auto_available() is module.is_file()
+
+
+def test_the_model_picker_lists_only_explicit_ids_without_auto_py(monkeypatch):
+    seen = []
+    _stub_hermes_cli(
+        monkeypatch, choices=[0], yes_no=[], answer="", saved={}, switched=[], seen=seen
+    )
+    monkeypatch.setattr(commands, "_auto_available", lambda: False)
+    ctx = make_ctx(auth_mode="api")
+    settings = commands.Settings.load(ctx.get_config)
+    commands._pick_model(ctx, settings, "image", "api")
+    assert seen == [[f"{spec.id} — {spec.display}" for spec in catalog.catalog("api", "image").values()]]
+    assert "auto" not in " ".join(seen[0])
+
+
+def test_the_model_picker_offers_auto_when_auto_py_exists(monkeypatch):
+    seen = []
+    _stub_hermes_cli(
+        monkeypatch, choices=[0, 1], yes_no=[], answer="", saved={}, switched=[], seen=seen
+    )
+    monkeypatch.setattr(commands, "_auto_available", lambda: True)
+    specs = list(catalog.catalog("api", "image").values())
+    settings = commands.Settings.load(make_ctx(auth_mode="api").get_config)
+    auto_ctx = make_ctx(auth_mode="api")
+    line = commands._pick_model(auto_ctx, settings, "image", "api")
+    assert seen[0][0].startswith("auto")  # beside the explicit ids, first
+    assert len(seen[0]) == len(specs) + 1
+    assert auto_ctx.writes == {"image_model": ""}  # no pin: the route default runs
+    assert "auto" in line
+    explicit_ctx = make_ctx(auth_mode="api")
+    commands._pick_model(explicit_ctx, settings, "image", "api")  # index 1 = the first id
+    assert explicit_ctx.writes == {"image_model": specs[0].id}

@@ -683,6 +683,19 @@ def _mode_text(settings: Settings, rest: Sequence[str], ctx: Any) -> str:
 
 # -- wizard -----------------------------------------------------------------
 
+#: ``auto.py`` (route/model auto-selection) is separate work; the wizard offers
+#: its choice only when that module is in the checkout, so a tree without it keeps
+#: today's explicit list of ids.
+_AUTO_MODULE = Path(__file__).with_name("auto.py")
+#: What the extra picker entry says, beside the explicit model ids.
+AUTO_LABEL = "auto — no pin: the route default runs"
+
+
+def _auto_available() -> bool:
+    """``auto.py`` is present, so the model picker may offer ``auto``."""
+    return _AUTO_MODULE.is_file()
+
+
 def _setup_text(ctx: Any, get: Getter) -> str:
     """Interactive wizard. Terminal only; every step is skippable."""
     if not _is_interactive():
@@ -865,13 +878,22 @@ def _pick_model(ctx: Any, settings: Settings, kind: str, route: str | None = Non
     specs = list(catalog(mode, kind).values())
     current = settings.resolve_model(kind, route=mode)
     labels = [f"{spec.id} — {spec.display}" for spec in specs]
+    default = next((i for i, s in enumerate(specs) if s.id == current.id), 0)
+    offers_auto = _auto_available()
+    if offers_auto:
+        # `auto` sits beside the explicit ids: no pin, so this route's default runs.
+        labels = [AUTO_LABEL, *labels]
+        default += 1
     index = prompt_choice(
         f"Default {kind} model?",
         labels,
-        default=next((i for i, s in enumerate(specs) if s.id == current.id), 0),
+        default=default,
         description=f"Route: {mode}. Change later with `/higgsfield model {kind} <id>`.",
     )
-    chosen = specs[index]
+    if offers_auto and index == 0:
+        ctx.set_config(f"{kind}_model", "")
+        return f"• {kind} model = auto (no pin: the {mode} route default runs)"
+    chosen = specs[index - 1 if offers_auto else index]
     ctx.set_config(f"{kind}_model", chosen.id)
     line = f"✓ {kind} model = {chosen.id} ({chosen.display})"
     note = _host_model_note(settings, kind, chosen.id, mode)
