@@ -76,5 +76,5 @@ PLUGIN = load_plugin()
 
 # Import every module once so ``PLUGIN.settings`` and friends resolve as attributes.
 for _module in ("catalog", "errors", "settings", "api_client", "cli_runner",
-                "providers", "commands"):
+                "discovery", "providers", "commands"):
     importlib.import_module(f"{PLUGIN.__name__}.{_module}")

@@ -39,8 +39,9 @@ from .api_client import (
     job_summary,
     prepare_reference,
 )
-from .catalog import IMAGE, VIDEO, ModelSpec, catalog
+from .catalog import IMAGE, VIDEO, ModelSpec
 from .cli_runner import HiggsfieldCLI
+from .discovery import prepare as prepare_discovered
 from .errors import HiggsfieldError
 from .settings import PROVIDER_NAME, Getter, Settings
 
@@ -91,8 +92,8 @@ class _HiggsfieldBase:
         return self._resolve(self.settings()).id
 
     def list_models(self) -> list[dict[str, Any]]:
-        mode = self.settings().route_hint
-        return [spec.row() for spec in catalog(mode, self.kind).values()]
+        settings = self.settings()
+        return [spec.row() for spec in settings.models(self.kind).values()]
 
     def is_available(self) -> bool:
         """Offline: a stored key, or the binary when ``auth_mode`` is ``cli``. No network, no spawn."""
@@ -154,12 +155,14 @@ def _error(
     )
 
 
-def _text_only_message(mode: str, kind: str, spec: ModelSpec, modality: str) -> str:
+def _text_only_message(
+    models: dict[str, ModelSpec], spec: ModelSpec, modality: str
+) -> str:
     """Explain a modality mismatch and name a model on this route that can do it."""
     alternative = next(
         (
             candidate.id
-            for candidate in catalog(mode, kind).values()
+            for candidate in models.values()
             if modality in candidate.modalities and candidate.id != spec.id
         ),
         "",
@@ -221,20 +224,22 @@ def _guard_cost(
         )
 
 
-def _source_problem(mode: str, kind: str, spec: ModelSpec, sources: list[str]) -> str:
+def _source_problem(
+    models: dict[str, ModelSpec], spec: ModelSpec, sources: list[str]
+) -> str:
     """Why ``sources`` cannot go to ``spec`` (empty when they can).
 
     Checked in ``generate()`` before anything is uploaded, spawned or sent, on
     both routes.
     """
     if sources and "image" not in spec.modalities:
-        return _text_only_message(mode, kind, spec, "image")
+        return _text_only_message(models, spec, "image")
     too_many = spec.source_count_problem(len(sources))
     if too_many:
         return too_many
     if not sources and "text" not in spec.modalities:
         alternative = next(
-            (c.id for c in catalog(mode, kind).values() if "text" in c.modalities), ""
+            (c.id for c in models.values() if "text" in c.modalities), ""
         )
         message = (
             f"{spec.id} only works on a source image (edit / image-to-video) and "
@@ -353,12 +358,20 @@ class HiggsfieldImageProvider(_HiggsfieldBase, ImageGenProvider):
         mode = settings.mode
         if mode is None:
             return self._unavailable(prompt, aspect_ratio, IMAGE)
+        try:
+            if mode == "cli":
+                # Refreshes a stale model list and reads a discovered model's
+                # schema, so the controls below describe the model that will run.
+                spec = prepare_discovered(spec, settings)
+        except HiggsfieldError as exc:
+            return _error(IMAGE, str(exc), exc.kind, prompt, aspect_ratio, spec.id)
+        models = settings.models(IMAGE, route=mode)
         aspect = spec.pick_aspect(aspect_ratio)
         resolution = spec.pick_resolution(
             kwargs.get("resolution") or settings.extra_params(spec).get("resolution")
         )
         sources = [value for value in (image_url, *(reference_image_urls or [])) if value]
-        problem = _source_problem(mode, IMAGE, spec, sources)
+        problem = _source_problem(models, spec, sources)
         if problem:
             return _error(IMAGE, problem, "invalid_input", prompt, aspect_ratio, spec.id)
         try:
@@ -417,8 +430,7 @@ class HiggsfieldImageProvider(_HiggsfieldBase, ImageGenProvider):
     ) -> dict[str, Any]:
         cli = HiggsfieldCLI(settings.binary or "", timeout_s=settings.cli_timeout_s)
         params = settings.extra_params(spec, with_sources=bool(sources))
-        # The cap is USD-only: the CLI prices in credits, with no verified ratio,
-        # so CLI spends are disclosed in the README instead of silently capped.
+        # max_credits prices this exact call (`generate cost`) before spending.
         return cli.generate(
             spec,
             prompt=prompt,
@@ -427,6 +439,7 @@ class HiggsfieldImageProvider(_HiggsfieldBase, ImageGenProvider):
             image_url=sources[0] if sources else None,
             reference_image_urls=sources[1:] if len(sources) > 1 else None,
             params=params,
+            max_credits=settings.max_credits,
         )
 
 
@@ -482,11 +495,17 @@ class HiggsfieldVideoProvider(_HiggsfieldBase, VideoGenProvider):
         mode = settings.mode
         if mode is None:
             return self._unavailable(prompt, aspect_ratio, VIDEO)
+        try:
+            if mode == "cli":
+                spec = prepare_discovered(spec, settings)
+        except HiggsfieldError as exc:
+            return _error(VIDEO, str(exc), exc.kind, prompt, aspect_ratio, spec.id)
+        models = settings.models(VIDEO, route=mode)
         aspect = spec.pick_aspect(aspect_ratio)
         picked_resolution = spec.pick_resolution(resolution)
         seconds = spec.clamp_duration(duration)
         sources = [value for value in (image_url, *(reference_image_urls or [])) if value]
-        problem = _source_problem(mode, VIDEO, spec, sources)
+        problem = _source_problem(models, spec, sources)
         if problem:
             return _error(VIDEO, problem, "invalid_input", prompt, aspect_ratio, spec.id)
         request = {
@@ -551,7 +570,6 @@ class HiggsfieldVideoProvider(_HiggsfieldBase, VideoGenProvider):
         self, settings: Settings, spec: ModelSpec, request: dict[str, Any]
     ) -> dict[str, Any]:
         cli = HiggsfieldCLI(settings.binary or "", timeout_s=settings.cli_timeout_s)
-        # See the image route: `max_cost_usd` is an API-mode cap.
         return cli.generate(
             spec,
             prompt=request["prompt"],
@@ -564,4 +582,5 @@ class HiggsfieldVideoProvider(_HiggsfieldBase, VideoGenProvider):
             audio=request.get("audio"),
             seed=request.get("seed"),
             params=settings.extra_params(spec, with_sources=bool(request.get("image_url"))),
+            max_credits=settings.max_credits,
         )
