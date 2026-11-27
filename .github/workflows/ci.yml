@@ -88,6 +88,9 @@ jobs:
       - name: Lint (ruff)
         run: python -m ruff check .
 
+      - name: Syntax-check the desktop pane (node --check)
+        run: node --check desktop/plugin.js
+
       - name: Test (pytest)
         run: python -m pytest tests -o addopts="" -q
         env:

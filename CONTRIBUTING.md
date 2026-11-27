@@ -66,8 +66,8 @@ node --check desktop/plugin.js
 hermes plugins validate .
 ```
 
-`node --check desktop/plugin.js` is not part of CI; run it yourself after
-touching the pane. The full suite is about 1345 tests and runs in roughly 20
+CI runs the same three checks (ruff, `node --check`, pytest) plus
+`hermes plugins validate`. The full suite is about 1345 tests and runs in roughly 20
 seconds.
 
 ## Test first
