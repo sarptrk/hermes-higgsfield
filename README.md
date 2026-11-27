@@ -183,7 +183,7 @@ It prints, one line each:
 - **API key:** `stored` or `not set`. The value is never printed, not even a mask — a mask over an empty value was how a fresh install used to look authenticated.
 - **CLI binary:** the resolved path (from `cli_path` or `PATH`), or `(not found on PATH)`.
 - **Image model** and **video model** that would run, **both cost caps** (`$N.NN (API), N credits (CLI) per generation`), any cap it had to ignore because it could not be read, and the three timeouts.
-- **CLI login**, whenever a binary exists: one free `higgsfield model list --json` probe, reported as `ready`, `not logged in` or `not found`, with the probe's own explanation after a dash. It never generates and never spends.
+- **CLI login**, only when the active route is `cli`: one free `higgsfield model list --json` probe, reported as `ready`, `not logged in` or `not found`, with the probe's own explanation after a dash. It never generates and never spends. An API-only box is not told about a login it cannot use.
 - The configured `image_gen.provider` and `video_gen.provider`.
 - Exactly one `Next: <command>` line last, chosen by what is actually missing: `hermes higgsfield setup` when nothing is configured, the CLI's login command when the binary is there but logged out, `hermes higgsfield models` when the install is ready. Never more than one.
 

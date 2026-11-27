@@ -182,13 +182,14 @@ def _status_text(settings: Settings) -> str:
         f"Timeouts: image {int(settings.image_timeout_s)}s, "
         f"video {int(settings.video_timeout_s)}s, CLI {int(settings.cli_timeout_s)}s"
     )
-    # Only where the CLI route is in play, or when there is no CLI at all: a probe
-    # spawns a process, and the api route never uses the login (SF4).
-    readiness = _cli_readiness(settings) if (mode == "cli" or not settings.binary) else None
-    if mode == "cli" or not settings.binary:
+    # Only on the CLI route: a probe spawns a process, and the API route never
+    # uses that login (SF4). A box with no CLI at all already reads
+    # ``CLI binary: (not found on PATH)`` above, so a second "not found" line
+    # would be noise on a route that cannot reach it anyway.
+    readiness = _cli_readiness(settings) if mode == "cli" else None
+    if mode == "cli":
         lines.append(_login_line(readiness))
-        if mode == "cli":
-            lines += ["", DISCLAIMER, CLI_LOGIN_SCOPE]
+        lines += ["", DISCLAIMER, CLI_LOGIN_SCOPE]
     configured = _configured_providers()
     if configured:
         lines += [

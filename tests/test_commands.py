@@ -664,10 +664,23 @@ def settings_mask() -> str:
     return PLUGIN.settings.mask_key("abcdefghij:supersecret")
 
 
-def test_status_cli_login_is_not_found_without_a_binary(monkeypatch):
+def test_a_forced_cli_route_without_a_binary_says_why_and_how_to_fix_it(monkeypatch):
+    """No binary on a forced CLI route: one actionable sentence, not a login line."""
     _script_cli(monkeypatch, binary=None)
-    text = run(["status"], ctx=make_ctx())
-    assert "CLI login: not found" in text
+    text = run(["status"], ctx=make_ctx(auth_mode="cli"))
+    flat = " ".join(text.split())
+    assert "CLI mode is forced" in flat
+    assert "npm install -g @higgsfield/cli" in flat
+    assert "Next: npm install -g @higgsfield/cli" in flat
+    assert "CLI login" not in text
+
+
+def test_an_api_only_box_is_not_told_about_a_login_it_cannot_use(monkeypatch):
+    """No binary and no CLI route: the binary line already says not found; a login line is noise."""
+    _script_cli(monkeypatch, binary=None)
+    text = run(["status"], ctx=make_ctx(auth_mode="api"))
+    assert "CLI login" not in text
+    assert "CLI binary: (not found on PATH)" in text
 
 
 def test_status_cli_login_speaks_only_the_three_words(monkeypatch):
