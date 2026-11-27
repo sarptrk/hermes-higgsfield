@@ -4,7 +4,7 @@ All notable changes to this project are documented here.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.1.0] — Unreleased
+## [0.1.0] - 2026-11-27
 
 First cut. The API route was run against the live Higgsfield service on 2026-11-27; the CLI route was checked offline against the real CLI 1.2.2 binary and against the model schemas and prices a logged-in CLI returned for free on 2026-11-27, with no paid CLI generation yet.
 
