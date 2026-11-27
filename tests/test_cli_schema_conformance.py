@@ -448,3 +448,45 @@ def test_catalog_default_params_are_known_and_valid(model_id):
         enum = params[name].get("enum")
         if enum and not isinstance(value, bool):
             assert str(value) in [str(item) for item in enum]
+
+
+# -- focused: the Seedance 2.5 mode switch ----------------------------------------
+
+
+def _flag(argv: list[str], name: str) -> list[str]:
+    return [argv[i + 1] for i, part in enumerate(argv) if part == name]
+
+
+def test_seedance_2_5_text_only_stays_t2v(run):
+    _, argv = run("seedance_2_5")
+    assert _flag(argv, "--mode") == ["t2v"]
+    assert "--start-image" not in argv
+
+
+@pytest.mark.parametrize("sources", [1, 3])
+def test_seedance_2_5_with_source_images_switches_to_omni_reference(run, sources):
+    """Live: "mode 't2v' does not accept reference media" (generate cost, 2026-11-27)."""
+    _, argv = run("seedance_2_5", sources=sources)
+    assert _flag(argv, "--mode") == ["omni_reference"]
+    assert len(_flag(argv, "--start-image")) == 1
+    assert len(_flag(argv, "--image-references")) == sources - 1
+
+
+def test_the_reference_mode_sits_under_the_users_model_params(getter):
+    spec = catalog.CLI_VIDEO_MODELS["seedance_2_5"]
+    plain = PLUGIN.settings.Settings.load(getter({"auth_mode": "cli"}), use_secret_scope=False)
+    assert plain.extra_params(spec)["mode"] == "t2v"
+    assert plain.extra_params(spec, with_sources=True) == {
+        "mode": "omni_reference", "bitrate_mode": "high",
+    }
+    user = PLUGIN.settings.Settings.load(
+        getter({"auth_mode": "cli", "model_params": {"seedance_2_5": {"mode": "video_edit"}}}),
+        use_secret_scope=False,
+    )
+    assert user.extra_params(spec, with_sources=True)["mode"] == "video_edit"
+
+
+def test_only_seedance_2_5_has_a_reference_mode():
+    assert {
+        model_id for model_id, spec in CLI_MODELS.items() if spec.reference_params
+    } == {"seedance_2_5"}

@@ -412,6 +412,7 @@ def test_image_capabilities_are_honest(getter):
         ("higgsfield-ai/soul/standard", []),  # resolutions=(): the API sets the size
         ("higgsfield-ai/soul/v2/standard", []),  # 720p/1080p: Hermes' 1K/2K do not apply
         ("xai/grok-imagine-image-2.0", ["resolution"]),  # 1k/2k
+        ("text2image_soul_v2", []),  # CLI: no resolution param, only quality 1.5k/2k
     ],
 )
 def test_resolution_is_advertised_only_when_hermes_values_apply(getter, model, controls):
@@ -425,9 +426,10 @@ def test_hermes_resolution_values_map_onto_the_model_enum():
     # Case-insensitive exact match.
     assert cli["gpt_image_2_5"].pick_resolution("2K") == "2k"
     assert api["xai/grok-imagine-image-2.0"].pick_resolution("1K") == "1k"
-    # No exact match: the model's own default (Soul V2 CLI has 1.5k/2k, default 2k).
-    assert cli["text2image_soul_v2"].pick_resolution("2K") == "2k"
-    assert cli["text2image_soul_v2"].pick_resolution("1K") == "2k"
+    # No exact match: the model's own default.
+    assert cli["nano_banana_2"].pick_resolution("8K") == "2k"
+    # Soul V2 on the CLI has no resolution param (its size is ``quality``): none sent.
+    assert cli["text2image_soul_v2"].pick_resolution("2K") is None
     # No resolutions at all, or no default: nothing is sent and the service decides.
     assert api["higgsfield-ai/soul/standard"].pick_resolution("2K") is None
     assert api["higgsfield-ai/soul/v2/standard"].pick_resolution("2K") is None
@@ -449,7 +451,8 @@ def test_video_capabilities_come_from_the_selected_model(getter):
 
     cli_caps = providers.HiggsfieldVideoProvider(getter({"auth_mode": "cli"})).capabilities()
     cli_spec = catalog.catalog("cli", "video")[catalog.CLI_DEFAULT_VIDEO]
-    assert cli_caps["max_duration"] == 12
+    # Seedance 2.5: 4-30 s, the server bounds `generate cost` reported (2026-11-27).
+    assert (cli_caps["min_duration"], cli_caps["max_duration"]) == (4, 30)
     assert cli_caps["supports_audio"] == cli_spec.supports_audio is True
     assert cli_caps["max_reference_images"] == cli_spec.max_reference_images - 1
     assert cli_caps["supports_upscale"] is False

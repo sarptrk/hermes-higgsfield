@@ -213,9 +213,16 @@ class Settings:
     def _configured(self, kind: str) -> str:
         return self.image_model if kind == IMAGE else self.video_model
 
-    def extra_params(self, spec: ModelSpec) -> dict[str, Any]:
-        """Per-model overrides from ``model_params.<id>``, on top of the catalog."""
+    def extra_params(self, spec: ModelSpec, *, with_sources: bool = False) -> dict[str, Any]:
+        """Per-model overrides from ``model_params.<id>``, on top of the catalog.
+
+        ``with_sources``: the call carries source images, so the catalog's
+        ``reference_params`` replace its defaults (Seedance 2.5 ``mode``). The
+        user's own ``model_params`` still win.
+        """
         merged = dict(spec.params)
+        if with_sources:
+            merged.update(spec.reference_params)
         override = self.model_params.get(spec.id)
         if isinstance(override, Mapping):
             merged.update({str(k): v for k, v in override.items()})

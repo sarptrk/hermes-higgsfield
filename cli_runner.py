@@ -80,6 +80,11 @@ _FIRST_CLASS_PARAMS = frozenset(
     {"prompt", "aspect_ratio", "resolution", "duration", "seed", "negative_prompt"}
 )
 
+#: The CLI's flag parser turns a value that looks like a number into one, so a
+#: string param whose value is all digits ("768") arrives as a number and fails
+#: "should be string, got number". Such a value is never sent as a resolution.
+_NUMERIC = re.compile(r"^[+-]?\d+(\.\d+)?$")
+
 LOGIN_FIX = "log in with `higgsfield auth login`, then retry"
 #: A CLI that was never logged in prints the same "No workspace selected." as
 #: one that is logged in without a workspace, so the fix has to name both steps.
@@ -230,9 +235,11 @@ class HiggsfieldCLI:
         argv = ["generate", "create", spec.id, "--prompt", prompt]
         argv += self._media_flags(spec, staging, image_url, reference_image_urls)
         taken = set(_FIRST_CLASS_PARAMS)
-        if aspect_ratio:
+        # Only params the model has: a spec without aspect ratios / resolutions has
+        # no such param (Minimax Hailuo), and the CLI refuses unknown params.
+        if aspect_ratio and spec.aspect_ratios:
             argv += ["--aspect_ratio", aspect_ratio]
-        if resolution:
+        if resolution and spec.resolutions and not _NUMERIC.match(resolution):
             argv += ["--resolution", resolution]
         if duration and spec.kind != IMAGE:
             argv += ["--duration", str(int(duration))]
@@ -381,7 +388,8 @@ def _audio_param(spec: ModelSpec, audio: bool) -> tuple[str, str]:
     The catalog records which name a model uses as a default param: ``sound``
     takes ``on``/``off`` (Kling), ``generate_audio`` takes ``true``/``false``
     (Seedance, Veo Lite). A model that records neither uses ``generate_audio``.
-    Neither name can be checked offline: ``model get <id>`` needs a login.
+    Only models whose schema has one of the two set ``supports_audio`` (checked
+    against ``tests/fixtures/cli_models/``); Veo 3.1 has neither.
     """
     if "sound" in spec.params:
         return "sound", "on" if audio else "off"
