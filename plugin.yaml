@@ -58,7 +58,7 @@ config_schema:
     type: float
     default: 24.0
     label: "CLI model cache TTL (hours)"
-    description: "CLI route: how long the cached `higgsfield model list --json` answer counts as fresh; a generation past it refreshes the list once, and `hermes higgsfield models --refresh` always does. 0 turns discovery off and leaves the 14 curated ids, with no list call. Never read while importing, reporting capabilities or resolving the default model: those use the cache or the curated ids."
+    description: "CLI route: how long the cached `higgsfield model list --json` answer counts as fresh; a generation of a discovered model past it refreshes the list once (a curated model never does), and `hermes higgsfield models --refresh` always does. 0 turns discovery off and leaves the 14 curated ids, with no list call. Never read while importing, reporting capabilities or resolving the default model: those use the cache or the curated ids."
   cli_path:
     type: str
     default: ""
