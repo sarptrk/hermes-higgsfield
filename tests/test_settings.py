@@ -21,11 +21,24 @@ def test_auto_prefers_the_key(getter, tmp_path, monkeypatch):
     assert "key present" in settings.availability()[1]
 
 
-def test_auto_falls_back_to_the_binary(getter, monkeypatch):
+def test_auto_without_a_key_never_uses_the_cli_login(getter, monkeypatch):
+    """SF4 / catalog rule 11: the host-wide CLI login is opt-in (auth_mode cli) only."""
+    monkeypatch.setattr(settings_mod.shutil, "which", lambda name: "/usr/bin/higgsfield")
+    mode, reason = _settings(getter).availability()
+    assert mode is None
+    assert "/usr/bin/higgsfield" in reason
+    assert "`hermes higgsfield mode cli`" in reason and "`/higgsfield mode cli`" in reason
+    assert "host-wide" in reason and "every Hermes profile on this machine" in reason
+    assert "not profile-scoped" in reason
+
+
+def test_auto_without_a_key_has_the_api_catalog(getter, monkeypatch):
+    """Unavailable auto shows the models it would run once a key is stored."""
     monkeypatch.setattr(settings_mod.shutil, "which", lambda name: "/usr/bin/higgsfield")
     settings = _settings(getter)
-    assert settings.mode == "cli"
-    assert "/usr/bin/higgsfield" in settings.availability()[1]
+    assert settings.route_hint == "api"
+    assert settings.resolve_model("image").id == catalog.API_DEFAULT_IMAGE
+    assert _settings(getter, auth_mode="cli").route_hint == "cli"
 
 
 def test_nothing_configured_is_unavailable(getter, monkeypatch):

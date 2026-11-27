@@ -244,6 +244,25 @@ def test_the_result_download_never_carries_the_key(monkeypatch, getter):
     assert seen == [("https://cdn/v.mp4", {"prefix": "higgsfield"})]  # no headers=
 
 
+def test_auto_without_a_key_never_spawns_the_cli(monkeypatch, getter):
+    """SF4: a CLI on PATH is not used unless auth_mode is cli."""
+    monkeypatch.setattr(PLUGIN.settings.shutil, "which", lambda name: "/usr/bin/higgsfield")
+
+    def spawn(*args, **kwargs):
+        raise AssertionError("the CLI must not be spawned on auto")
+
+    monkeypatch.setattr(providers, "HiggsfieldCLI", spawn)
+    for provider in (
+        providers.HiggsfieldImageProvider(getter({"auth_mode": "auto"})),
+        providers.HiggsfieldVideoProvider(getter({"auth_mode": "auto"})),
+    ):
+        assert provider.is_available() is False
+        result = provider.generate("x")
+        assert result["success"] is False
+        assert result["error_type"] == "auth_required"
+        assert "mode cli" in result["error"]
+
+
 def test_without_credentials_the_provider_is_unavailable(getter):
     get = getter({"auth_mode": "api"})
     provider = providers.HiggsfieldImageProvider(get)
@@ -345,7 +364,7 @@ def test_unfetchable_result_falls_back_to_the_url(monkeypatch, getter):
 
 
 def test_image_capabilities_are_honest(getter):
-    caps = providers.HiggsfieldImageProvider(getter({})).capabilities()
+    caps = providers.HiggsfieldImageProvider(getter({"auth_mode": "cli"})).capabilities()
     assert caps["modalities"] == ["text", "image"]
     assert caps["max_reference_images"] == 15  # on top of image_url: 16 in total
     assert caps["creative_controls"] == ["resolution"]

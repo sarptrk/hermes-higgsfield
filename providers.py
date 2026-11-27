@@ -91,11 +91,11 @@ class _HiggsfieldBase:
         return self._resolve(self.settings()).id
 
     def list_models(self) -> list[dict[str, Any]]:
-        mode = self.settings().mode or "cli"
+        mode = self.settings().route_hint
         return [spec.row() for spec in catalog(mode, self.kind).values()]
 
     def is_available(self) -> bool:
-        """Offline: a stored key or the binary on PATH. No network, no spawn."""
+        """Offline: a stored key, or the binary when ``auth_mode`` is ``cli``. No network, no spawn."""
         return self.settings().mode is not None
 
     def get_setup_schema(self) -> dict[str, Any]:

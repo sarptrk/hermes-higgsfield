@@ -47,7 +47,9 @@ _TIMEOUT_MARKERS = ("timed out", "timeout", "deadline exceeded")
 #: * ``XDG_CONFIG_HOME`` and the ``HIGGSFIELD_*`` pointers tell the CLI *where*
 #:   its own login and workspace live (names found in the 1.2.2 binary;
 #:   ``HIGGSFIELD_WORKSPACE_ID`` was confirmed to skip the workspace check).
-#:   They are locations and ids, not secrets. Without them a user who relocated
+#:   They are locations and ids, not secrets, and they are passed through only
+#:   when the user set them; the plugin itself never reads them or opens the
+#:   files they point to (catalog rule 11). Without them a user who relocated
 #:   their config would look logged out.
 #: * Proxy and CA-bundle variables (read by Go's net/http and crypto/x509):
 #:   behind a corporate proxy or TLS inspection the CLI cannot reach Higgsfield

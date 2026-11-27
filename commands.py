@@ -17,7 +17,7 @@ from typing import Any
 
 from .catalog import IMAGE, VIDEO, ModelSpec, catalog
 from .cli_runner import HiggsfieldCLI
-from .settings import API_KEY_ENV, MODES, Getter, Settings, mask_key
+from .settings import API_KEY_ENV, CLI_LOGIN_SCOPE, MODES, Getter, Settings, mask_key
 
 PLUGIN_KEY = "higgsfield"
 DISCLAIMER = (
@@ -131,7 +131,7 @@ def _status_text(settings: Settings) -> str:
     )
     if mode == "cli":
         lines.append(f"CLI login: {_cli_readiness_line(settings)}")
-        lines += ["", DISCLAIMER]
+        lines += ["", DISCLAIMER, CLI_LOGIN_SCOPE]
     configured = _configured_providers()
     if configured:
         lines += [
@@ -145,7 +145,7 @@ def _status_text(settings: Settings) -> str:
 def _models_text(settings: Settings, kind: str) -> str:
     if kind and kind not in (IMAGE, VIDEO):
         return f"Unknown kind {kind!r}; use `image` or `video`."
-    mode = settings.mode or "cli"
+    mode = settings.route_hint
     lines = [f"{kind or 'all'} models for the {mode} route", ""]
     for one in ([kind] if kind else [IMAGE, VIDEO]):
         lines.append(f"{one.title()}:")
@@ -187,7 +187,7 @@ def _model_text(settings: Settings, rest: Sequence[str], ctx: Any) -> str:
     kind, model_id = rest[0].lower(), rest[1]
     if kind not in (IMAGE, VIDEO):
         return f"✗ Unknown kind {kind!r}; use `image` or `video`."
-    mode = settings.mode or "cli"
+    mode = settings.route_hint
     models = catalog(mode, kind)
     if model_id not in models:
         known = ", ".join(sorted(models))
@@ -230,8 +230,8 @@ def _mode_text(settings: Settings, rest: Sequence[str], ctx: Any) -> str:
     settings = Settings.load(ctx.get_config)
     mode, reason = settings.availability()
     lines = [f"✓ auth_mode set to {name}.", f"Route now: {mode or 'unavailable'} — {reason}"]
-    if name in ("cli", "auto"):
-        lines += ["", DISCLAIMER]
+    if name == "cli":
+        lines += ["", DISCLAIMER, CLI_LOGIN_SCOPE]
     if mode is None:
         lines.append("Fix: `hermes higgsfield setup`.")
     return "\n".join(lines)
@@ -258,10 +258,12 @@ def _setup_text(ctx: Any, get: Getter) -> str:
         "",
         "Routes:",
         "  1. Cloud API — prepaid USD credit on your Higgsfield account",
-        "  2. Higgsfield CLI — plan credits, billed per generation",
-        "  3. Auto — key first, else the CLI",
+        "  2. Higgsfield CLI — plan credits, billed per generation, through the",
+        "     CLI's own login",
+        "  3. Auto — the API key when one is stored; never the CLI login",
         "",
         DISCLAIMER,
+        CLI_LOGIN_SCOPE,
         "",
     ]
     # The picker order (api, cli, auto) is not MODES order (auto, api, cli).
@@ -280,20 +282,21 @@ def _setup_text(ctx: Any, get: Getter) -> str:
     if selected in ("api", "auto"):
         line, stored = _maybe_store_key(settings)
         out.append(line)
-    if selected in ("cli", "auto"):
+    if selected == "cli":
+        # Stored as `cli` above, explicitly: auto never uses the CLI login.
         out.append(_cli_check(settings))
+        out.append(f"  {CLI_LOGIN_SCOPE}")
 
     had_key = settings.has_key
     settings = Settings.load(get)
-    # Use the route the user just chose. A freshly stored key may not be visible
-    # to the secret scope yet, so on `auto` a key stored (or kept) here means the
-    # API route even when re-deriving from settings would say "cli".
-    if selected != "auto":
-        route = selected
-    elif stored or had_key or settings.has_key:
-        route = "api"
-    else:
-        route = settings.mode or "cli"
+    # `auto` only ever runs the API route, so it gets the API catalog whether or
+    # not the freshly stored key is visible to the secret scope yet.
+    route = "cli" if selected == "cli" else "api"
+    if selected == "auto" and not (stored or had_key or settings.has_key):
+        out.append(
+            "• auto without a key: nothing runs until a key is stored. To use the "
+            "Higgsfield CLI login instead, run `hermes higgsfield mode cli`."
+        )
     for kind in (IMAGE, VIDEO):
         out.append(_pick_model(ctx, settings, kind, route))
     out.append(_offer_provider_switch())
@@ -309,7 +312,7 @@ def _maybe_store_key(settings: Settings) -> tuple[str, bool]:
     if settings.has_key and not prompt_yes_no("An API key is already stored. Replace it?", default=False):
         return "• kept the stored API key", False
     if not prompt_yes_no(f"Store an API key now? (create one at {_CONSOLE_URL})", default=True):
-        return "• skipped the API key; `/higgsfield mode cli` uses plan credits instead", False
+        return "• skipped the API key; `hermes higgsfield mode cli` uses the CLI login (plan credits) instead", False
     value = prompt("Higgsfield API key (key_id:key_secret)", password=True).strip()
     if not value:
         return "• no key entered", False
@@ -359,7 +362,7 @@ def _cli_readiness_line(settings: Settings) -> str:
 def _pick_model(ctx: Any, settings: Settings, kind: str, route: str | None = None) -> str:
     from hermes_cli.setup import prompt_choice
 
-    mode = route or settings.mode or "cli"
+    mode = route or settings.route_hint
     specs = list(catalog(mode, kind).values())
     current = settings.resolve_model(kind, route=mode)
     labels = [f"{spec.id} — {spec.display}" for spec in specs]

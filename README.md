@@ -100,9 +100,9 @@ Without a key and without the CLI the plugin still loads, shows up in the picker
 
 ## Auth modes
 
-One setting, `auth_mode`, picks the route: `auto` (default), `api` or `cli`. `auto` uses the API if a key is present, else the CLI if the binary is found, else reports the plugin unavailable. The choice is made offline, from a secret lookup and `shutil.which`; no network call and no subprocess.
+One setting, `auth_mode`, picks the route: `auto` (default), `api` or `cli`. `auto` uses the API if a key is present and otherwise reports the plugin unavailable. It **never** falls back to the CLI, even when the binary is installed: the CLI's login is host-wide (shared by every Hermes profile on the machine, not profile-scoped), so using and billing it takes an explicit `auth_mode: cli` (`hermes higgsfield mode cli`, `/higgsfield mode cli`, or CLI in the setup wizard). When `auto` finds no key but a CLI, `status` says so and names that command. The choice is made offline, from a secret lookup and `shutil.which`; no network call and no subprocess.
 
-If Hermes' secret scope is unavailable (a multiplexed session without a profile scope, `UnscopedSecretError`), `auto` and `api` report the route unavailable. They do **not** fall back to the CLI, because that login may belong to another profile. Forced `cli` still works.
+If Hermes' secret scope is unavailable (a multiplexed session without a profile scope, `UnscopedSecretError`), `auto` and `api` report the route unavailable, again without falling back to the CLI. Forced `cli` still works.
 
 | | **API** (`auth_mode: api`) | **CLI** (`auth_mode: cli`) |
 |---|---|---|
@@ -143,13 +143,13 @@ There is no `hermes auth` flow for Higgsfield: a plugin can only register an OAu
    ```
 
    `higgsfield workspace unset` bills your personal account instead of a team workspace. `higgsfield account status` should then show your plan and credit balance.
-4. Run `hermes higgsfield setup` and choose CLI. It checks the binary (honouring `cli_path`), probes whether the CLI is ready, and asks for the models.
+4. Run `hermes higgsfield setup` and choose CLI, or run `hermes higgsfield mode cli`. Either stores `auth_mode: cli`; `auto` never uses the CLI. The wizard checks the binary (honouring `cli_path`), probes whether the CLI is ready, and asks for the models.
 
 The plugin never runs `higgsfield auth login` itself. If the CLI is not logged in, a generation fails with `workspace_missing` or `auth_required` and the fix in the message.
 
 > [!WARNING]
 > **Plan credits are spent by the CLI, at standard rates.**
-> Every generation the plugin runs through the CLI, including one the agent starts on its own, deducts plan credits at Higgsfield's standard rates. Unlimited and free generations apply only on the higgsfield.ai website; they do not apply to the CLI, to MCP, or to anything an agent does. The Higgsfield Developer Terms apply to what you generate, and you are responsible for it. The CLI login is yours: anything the agent generates is billed to the account that CLI is logged into. `max_cost_usd` covers the API route only, so watch the first CLI runs yourself.
+> Every generation the plugin runs through the CLI, including one the agent starts on its own, deducts plan credits at Higgsfield's standard rates. Unlimited and free generations apply only on the higgsfield.ai website; they do not apply to the CLI, to MCP, or to anything an agent does. The Higgsfield Developer Terms apply to what you generate, and you are responsible for it. The CLI login is yours and host-wide: anything the agent generates is billed to the account (or the workspace from `higgsfield workspace set` / `HIGGSFIELD_WORKSPACE_ID`) that CLI is logged into, and every Hermes profile on the machine that sets `auth_mode: cli` uses that same login. It is not profile-scoped. `max_cost_usd` covers the API route only, so watch the first CLI runs yourself.
 
 ### Login from a headless server
 
@@ -317,7 +317,7 @@ Every key lives under `plugins.entries.higgsfield.settings.` in `config.yaml` an
 
 | Key | Type | Default | Effect |
 |---|---|---|---|
-| `auth_mode` | `auto` \| `api` \| `cli` | `auto` | Which route to use. |
+| `auth_mode` | `auto` \| `api` \| `cli` | `auto` | Which route to use. `auto` = the API when a key is stored, else unavailable; it never uses the CLI. Only `cli` uses the (host-wide) CLI login. |
 | `api_key` | secret (`HIGGSFIELD_API_KEY`) | — | Cloud API credential, `key_id:key_secret`. Read through Hermes' secret scope on every settings load. |
 | `image_model` | string | `""` | Image model id from the active route. Used when Hermes' `image_gen.model` is empty or not a Higgsfield model of this route; empty = the route default. |
 | `video_model` | string | `""` | Video model id from the active route. Used when Hermes' `video_gen.model` is empty or not a Higgsfield model of this route; empty = the route default. |
@@ -400,7 +400,10 @@ Every error the plugin raises carries a stable `error_type`; the one-line fix fo
 
 Catalog rule 11 says a plugin never reads another tool's login, such as a vendor CLI's token file. This plugin does not do that:
 
-- It never opens, copies, parses or stores the CLI's credentials. It runs Higgsfield's own official, open-source CLI as a subprocess, and the CLI uses its own login for its own user, exactly as if you ran it in a shell. The plugin only passes through a few location pointers (below) so the CLI can find its own config.
+- The CLI route is opt-in. It runs only with `auth_mode: cli`, set by you (`hermes higgsfield mode cli`, `/higgsfield mode cli`, or CLI in the wizard). `auto` uses the API key or nothing, so installing the CLI never makes the plugin spend from it on its own.
+- The CLI login is **host-wide**, not profile-scoped: it lives in the CLI's own config under the user's home, so every Hermes profile on the machine that sets `auth_mode: cli` bills the same Higgsfield account or workspace. The wizard, `mode cli` and `status` say this when the CLI route is chosen or active.
+
+- It never opens, copies, parses or stores the CLI's credentials. It runs Higgsfield's own official, open-source CLI as a subprocess, and the CLI uses its own login for its own user, exactly as if you ran it in a shell. The plugin only passes through `HIGGSFIELD_CONFIG_PATH`, `HIGGSFIELD_CREDENTIALS_PATH` and `HIGGSFIELD_WORKSPACE_ID` to the CLI child, and only when you set them, as pointers so the CLI can find its own config; the plugin never reads them or opens the files they point to.
 - No secret is passed to it. The child environment is an allowlist, not a copy of yours (see Disclosure).
 - The plugin never runs `higgsfield auth login`. There is no browser flow from the agent: an unattended run (cron, gateway) fails cleanly with the login hint instead of waiting on a person (catalog rule 12). The only CLI commands the plugin runs are `generate create ... --wait --json` and, for the readiness probe, `model list --json`.
 - The API route reads `HIGGSFIELD_API_KEY` only through `agent.secret_scope.get_secret`.
@@ -414,7 +417,7 @@ What a user should know before installing, in the terms of the plugin catalog ru
 - **Network, API mode.** HTTPS to `api.higgsfield.ai`: submit, status poll, cost estimate and the presigned upload request for local or `data:` reference images. The upload itself goes to the URL Higgsfield returns from `POST /files/generate-upload-url`, without Higgsfield credentials. A public `https` reference URL is passed to Higgsfield as given, and Higgsfield fetches it. The result is downloaded from the URL Higgsfield returns, on whichever host that URL names, without the key. The key itself is sent only over `https` to `api.higgsfield.ai`: a `status_url` on another host or over plain `http` is not followed, and the job is polled at `https://api.higgsfield.ai/requests/<id>/status` instead. No other hosts.
 - **Network, CLI mode.** The plugin runs the `higgsfield` binary; the CLI talks to Higgsfield's own endpoints, and the plugin only reads its JSON result. `http(s)` reference images are fetched by Hermes' SSRF-safe downloader into a temporary file, because the CLI takes only paths and upload ids.
 - **Subprocess.** One `higgsfield` process per CLI generation, plus one short `model list --json` probe for `status` and the wizard, each with a hard timeout and stdin closed. Nothing runs after a call returns.
-- **Child environment.** An allowlist, never a copy of yours: `PATH`, `HOME`, `TMPDIR`, locale (`LANG`, `LC_ALL`, `LC_CTYPE`), `TZ`, `TERM`, `USER`, `XDG_CONFIG_HOME`, the CLI's own config pointers (`HIGGSFIELD_CONFIG_PATH`, `HIGGSFIELD_CREDENTIALS_PATH`, `HIGGSFIELD_WORKSPACE_ID`; locations and an id, not secrets), `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY` (both cases) and `SSL_CERT_FILE` / `SSL_CERT_DIR`. A proxy URL can carry proxy credentials; it is passed because the network needs it. `HIGGSFIELD_API_KEY` and every other `*_KEY` or token variable are withheld. The plugin sets `HIGGSFIELD_DISABLE_TELEMETRY=1`, `HIGGSFIELD_NO_UPDATE_CHECK=1` and `NO_COLOR=1`.
+- **Child environment.** An allowlist, never a copy of yours: `PATH`, `HOME`, `TMPDIR`, locale (`LANG`, `LC_ALL`, `LC_CTYPE`), `TZ`, `TERM`, `USER`, `XDG_CONFIG_HOME`, the CLI's own config pointers (`HIGGSFIELD_CONFIG_PATH`, `HIGGSFIELD_CREDENTIALS_PATH`, `HIGGSFIELD_WORKSPACE_ID`; locations and an id, not secrets, passed only when you set them and never read by the plugin), `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY` (both cases) and `SSL_CERT_FILE` / `SSL_CERT_DIR`. A proxy URL can carry proxy credentials; it is passed because the network needs it. `HIGGSFIELD_API_KEY` and every other `*_KEY` or token variable are withheld. The plugin sets `HIGGSFIELD_DISABLE_TELEMETRY=1`, `HIGGSFIELD_NO_UPDATE_CHECK=1` and `NO_COLOR=1`.
 - **What is sent.** The prompt, the parameters you set (aspect ratio, duration, resolution, negative prompt, audio, seed) and any source images. Nothing goes to the plugin author, and the plugin has no telemetry.
 - **Spend.** Every generation is billed immediately, with no approval prompt from Hermes. `max_cost_usd` refuses an over-cap generation before submitting, on the API route only.
 - **Credentials.** `HIGGSFIELD_API_KEY` is read through `agent.secret_scope.get_secret()`, which honours the active profile, and is never logged, cached to disk or written into the repository. Setup writes it to the profile's `.env` through Hermes' own helper. The CLI's credential stays with the CLI; the plugin never reads or writes the CLI's config or token file.

@@ -13,7 +13,7 @@ config_schema:
     choices: [auto, api, cli]
     default: auto
     label: "Auth mode"
-    description: "auto uses the API key if present, else the higgsfield CLI. If Hermes' secret scope is unavailable, auto and api report the route unavailable instead of falling back to the CLI; a forced cli still works. Force api or cli to pin one route."
+    description: "auto uses the API key if present, else reports the plugin unavailable; it never falls back to the higgsfield CLI. cli uses the CLI's own login, which is host-wide (shared by every Hermes profile on this machine, not profile-scoped), so it must be chosen explicitly. If Hermes' secret scope is unavailable, auto and api report the route unavailable; a forced cli still works."
   api_key:
     type: secret
     env: HIGGSFIELD_API_KEY

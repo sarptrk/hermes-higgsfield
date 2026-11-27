@@ -2,8 +2,10 @@
 
 Two rules shape this module:
 
-* the resolved *route* (``api`` or ``cli``) is decided offline — a present key
-  first, then the binary on ``PATH`` — so ``is_available()`` never dials out;
+* the resolved *route* (``api`` or ``cli``) is decided offline, so
+  ``is_available()`` never dials out: ``auto`` is the API route when a key is
+  present and unavailable otherwise; the CLI route (a host-wide login) runs only
+  when ``auth_mode`` is ``cli`` (catalog rule 11);
 * a model id is only meaningful inside the route it came from, so every lookup
   goes through :mod:`catalog` and an unknown id (an OpenRouter slug under
   ``image_gen.model``) falls back to the route default instead of being sent.
@@ -41,6 +43,13 @@ def _as_float(value: Any, default: float) -> float:
 
 def _as_dict(value: Any) -> dict[str, Any]:
     return dict(value) if isinstance(value, Mapping) else {}
+
+
+#: Said wherever the CLI route is offered or chosen (catalog rule 11).
+CLI_LOGIN_SCOPE = (
+    "The CLI login is host-wide: every Hermes profile on this machine shares it, "
+    "and it is not profile-scoped."
+)
 
 
 @dataclass(frozen=True)
@@ -138,12 +147,28 @@ class Settings:
             )
         if self.has_key:
             return "api", "Auto: API key present."
+        # Catalog rule 11: auto never falls back to the CLI. Its login is not this
+        # profile's credential, so using (and billing) it is an explicit choice.
         if self.binary:
-            return "cli", f"Auto: no key, using the CLI at {self.binary}."
+            return None, (
+                f"Auto: no API key stored, so nothing runs. A Higgsfield CLI was found at "
+                f"{self.binary}; `hermes higgsfield mode cli` (or `/higgsfield mode cli`) "
+                f"uses that CLI's login. {CLI_LOGIN_SCOPE} Or store a key with "
+                "`hermes higgsfield setup`."
+            )
         return None, (
             "Nothing configured: no API key and no `higgsfield` binary. Run "
             "`hermes higgsfield setup`."
         )
+
+    @property
+    def route_hint(self) -> str:
+        """The route whose catalog applies: the active one, else the one configured.
+
+        ``auto`` only ever runs the API route, so an unavailable ``auto`` (no key
+        yet) shows the API catalog; only ``auth_mode: cli`` means the CLI catalog.
+        """
+        return self.mode or ("cli" if self.auth_mode == "cli" else "api")
 
     # -- models -------------------------------------------------------------
 
@@ -164,7 +189,7 @@ class Settings:
         the same order applies from step 2, so all three agree. A foreign id (an
         OpenRouter or FAL slug) is skipped, never sent.
         """
-        mode = route or self.mode or "cli"
+        mode = route or self.route_hint
         models = catalog(mode, kind)
         for candidate in (requested, self.host_model(kind), self._configured(kind)):
             name = (candidate or "").strip()
@@ -181,7 +206,7 @@ class Settings:
 
         Such an id takes precedence over the plugin's ``<kind>_model`` setting.
         """
-        mode = route or self.mode or "cli"
+        mode = route or self.route_hint
         name = self.host_model(kind).strip()
         return name if name and name in catalog(mode, kind) else ""
 
