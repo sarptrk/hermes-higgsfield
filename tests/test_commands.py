@@ -685,3 +685,188 @@ def test_the_fold_never_splits_a_command_in_two():
     folded = commands._wrap(line)
     assert all(len(row) < 100 for row in folded.splitlines())
     assert "`hermes higgsfield setup`" in folded
+
+
+# -- doctor ----------------------------------------------------------------
+
+#: A CLI whose answers are scripted here; nothing is spawned.
+_DOCTOR_CACHE = {
+    "fetched_at": None,
+    "cli_version": "1.2.2",
+    "models": [{"display_name": "Seedance 2.5", "job_type": "seedance_2_5", "type": "video"}],
+    "schemas": {},
+}
+
+
+def _write_cache(**overrides):
+    """A CLI model cache in this test's Hermes home; returns it for assertions."""
+    import time as _time
+
+    document = dict(_DOCTOR_CACHE)
+    document["fetched_at"] = _time.time()
+    document.update(overrides)
+    cache = PLUGIN.discovery.ModelCache(ttl_hours=24)
+    assert cache.save(document)
+    return cache
+
+
+def _doctor_lines(text):
+    """The check lines only: the header, the blank ones and the summary dropped."""
+    return [
+        row for row in text.splitlines()
+        if row[:2] in ("✓ ", "✗ ", "! ")
+    ]
+
+
+def test_doctor_passes_a_working_install(monkeypatch):
+    monkeypatch.setattr(PLUGIN.settings, "get_secret_str", lambda name: "kid:secret")
+    _script_cli(monkeypatch)
+    text = run(["doctor"], ctx=make_ctx(auth_mode="api", max_cost_usd=1.5))
+    assert "✗" not in text
+    assert "✓ API key: stored" in text
+    assert "✓ CLI: higgsfield 1.2.2 at /usr/bin/higgsfield" in text
+    assert "✓ CLI login: ready" in text
+    assert "✓ Cost cap: $1.50 API per generation" in text
+    assert text.splitlines()[-1].startswith("All checks passed")
+
+
+def test_doctor_fails_an_unconfigured_install_and_names_each_fix(monkeypatch):
+    _script_cli(monkeypatch, binary=None)
+    text = run(["doctor"], ctx=make_ctx())
+    assert "✗ API key: not set — fix: `hermes higgsfield setup`" in text
+    assert "✗ CLI: not on PATH — fix: `npm install -g @higgsfield/cli`" in text
+    assert "2 checks failed" in text
+    assert commands._doctor_passed(text) is False
+
+
+def test_doctor_covers_every_named_check(monkeypatch):
+    """Key, binary+version, login, cache age, caps, and both model ids."""
+    _script_cli(monkeypatch)
+    _write_cache()
+    text = run(["doctor"], ctx=make_ctx(auth_mode="cli", max_credits=50))
+    labels = [row.split(":")[0][2:] for row in _doctor_lines(text)]
+    assert labels == [
+        "API key", "CLI", "CLI login", "Model cache", "Cost cap", "Image model", "Video model"
+    ]
+
+
+def test_doctor_warns_about_an_empty_model_cache(monkeypatch):
+    _script_cli(monkeypatch)
+    text = run(["doctor"], ctx=make_ctx(auth_mode="cli"))
+    assert (
+        "! Model cache: empty: nothing fetched yet — fix: `hermes higgsfield models --refresh`"
+        in text
+    )
+
+
+def test_doctor_warns_about_a_stale_model_cache(monkeypatch):
+    import time as _time
+
+    _script_cli(monkeypatch)
+    _write_cache(fetched_at=_time.time() - 3 * 86400)
+    text = run(["doctor"], ctx=make_ctx(auth_mode="cli"))
+    assert "! Model cache: 1 model, fetched 3 days ago, past the 24 h TTL" in text
+    assert "`hermes higgsfield models --refresh`" in text
+
+
+def test_doctor_passes_a_fresh_model_cache(monkeypatch):
+    _script_cli(monkeypatch)
+    _write_cache()
+    text = run(["doctor"], ctx=make_ctx(auth_mode="cli"))
+    assert "✓ Model cache: 1 model, fetched just now" in text
+
+
+def test_doctor_flags_a_pinned_model_missing_from_the_catalog(monkeypatch):
+    _script_cli(monkeypatch)
+    text = run(["doctor"], ctx=make_ctx(auth_mode="cli", image_model="retired_model"))
+    assert "✗ Image model: 'retired_model' is not in the cli catalog" in text
+    assert "fix: `hermes higgsfield model image gpt_image_2_5`" in text
+    assert not commands._doctor_passed(text)
+
+
+def test_doctor_warns_when_hermes_pins_a_foreign_image_model(monkeypatch):
+    monkeypatch.setattr(
+        PLUGIN.settings,
+        "_host_model",
+        lambda kind: "fal-ai/flux-2-pro" if kind == "image" else "",
+    )
+    _script_cli(monkeypatch)
+    text = run(["doctor"], ctx=make_ctx(auth_mode="api"))
+    assert "! Image model: Hermes' image_gen.model 'fal-ai/flux-2-pro'" in text
+    assert "fix: `hermes config set image_gen.model higgsfield-ai/soul/standard`" in text
+
+
+def test_doctor_fails_a_cap_it_cannot_read(monkeypatch):
+    _script_cli(monkeypatch)
+    text = run(["doctor"], ctx=make_ctx(auth_mode="api", max_cost_usd="ten"))
+    assert "✗ Cost cap: max_cost_usd is not a number" in text
+    assert not commands._doctor_passed(text)
+
+
+def test_doctor_warns_when_no_cap_is_set(monkeypatch):
+    _script_cli(monkeypatch)
+    text = run(["doctor"], ctx=make_ctx(auth_mode="api"))
+    assert "! Cost cap: off on both routes" in text
+    assert "plugins.entries.higgsfield.settings.max_cost_usd" in text
+
+
+def test_doctor_on_the_cli_route_wants_no_api_key(monkeypatch):
+    """A logged-in CLI is a working install; a missing key is not a failure there."""
+    _script_cli(monkeypatch)
+    text = run(["doctor"], ctx=make_ctx(auth_mode="cli", max_credits=50))
+    assert "! API key: not set (the cli route does not use it)" in text
+    assert "✗" not in text
+    assert commands._doctor_passed(text) is True
+
+
+def test_doctor_refresh_is_off_by_default(monkeypatch):
+    _script_cli(monkeypatch)
+    monkeypatch.setattr(PLUGIN.discovery, "cli_for", lambda settings: pytest.fail("spawned"))
+    text = run(["doctor"], ctx=make_ctx(auth_mode="cli"))
+    assert "Model cache: empty" in text  # it reported the cache, it did not refresh it
+
+
+def test_doctor_refresh_reads_the_free_model_list_once(monkeypatch):
+    _script_cli(monkeypatch)
+    calls = []
+
+    class RefreshCLI:
+        def __init__(self, binary, timeout_s=1200):
+            pass
+
+        def list_models(self, **kwargs):
+            calls.append("list")
+            return [{"display_name": "Seedance 2.5", "job_type": "seedance_2_5",
+                     "type": "video"}]
+
+        def version(self, **kwargs):
+            calls.append("version")
+            return "1.2.2"
+
+    monkeypatch.setattr(PLUGIN.discovery, "cli_for", lambda settings: RefreshCLI("hf"))
+    text = run(["doctor", "--refresh"], ctx=make_ctx(auth_mode="cli"))
+    assert calls == ["list", "version"]  # `model list --json` and `--version`, nothing else
+    assert "✓ Model cache: 1 model, fetched just now" in text
+
+
+def test_doctor_refresh_does_nothing_on_the_api_route(monkeypatch):
+    _script_cli(monkeypatch)
+    monkeypatch.setattr(PLUGIN.discovery, "cli_for", lambda settings: pytest.fail("spawned"))
+    text = run(["doctor", "--refresh"], ctx=make_ctx(auth_mode="api"))
+    assert "Model cache: n/a" in text
+
+
+def test_doctor_exit_code_is_zero_only_without_a_cross(capsys, monkeypatch):
+    _script_cli(monkeypatch)
+    parser = argparse.ArgumentParser()
+    healthy = make_ctx(auth_mode="api", max_cost_usd=1.0)
+    monkeypatch.setattr(PLUGIN.settings, "get_secret_str", lambda name: "kid:secret")
+    commands.register(healthy, healthy.get_config)
+    healthy.registered["cli"]["setup_fn"](parser)
+    assert healthy.registered["cli"]["handler_fn"](parser.parse_args(["doctor"])) == 0
+
+    broken = make_ctx(auth_mode="api")  # no key stored
+    monkeypatch.setattr(PLUGIN.settings, "get_secret_str", lambda name: "")
+    commands.register(broken, broken.get_config)
+    assert broken.registered["cli"]["handler_fn"](parser.parse_args(["doctor"])) == 1
+    assert "✗ API key: not set" in capsys.readouterr().out

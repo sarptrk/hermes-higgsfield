@@ -67,6 +67,7 @@ def no_real_cli_probe(monkeypatch):
         return PLUGIN.cli_runner.Readiness("ready", "not probed in tests")
 
     monkeypatch.setattr(PLUGIN.commands, "_cli_readiness", readiness)
+    monkeypatch.setattr(PLUGIN.commands, "_cli_version", lambda binary: "")
     return None
 
 
