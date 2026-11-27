@@ -137,6 +137,15 @@ function readinessInfo(status) {
     return { label: 'not configured', detail: '', ready: false }
   }
   if (status.route === 'cli') {
+    // "unknown" means the probe could not answer (timeout, spawn failure):
+    // that is neither ready nor a confirmed logout (N6).
+    if (status.cli_state === 'unknown') {
+      return {
+        label: 'CLI status unknown',
+        detail: status.cli_detail || status.detail || '',
+        ready: false,
+      }
+    }
     const loggedIn = status.cli_logged_in === true
     return {
       label: loggedIn ? 'CLI ready' : 'CLI installed, not logged in',
@@ -243,6 +252,13 @@ function resolvedRow(rows, id) {
   if (chosen && !chosen.auto) return chosen
   const auto = chosen && chosen.resolved ? rows.find(row => row.id === chosen.resolved) : null
   return auto || chosen
+}
+
+function modelOptions(rows) {
+  return (Array.isArray(rows) ? rows : []).map(row => ({
+    value: row.id,
+    label: row.auto && row.resolved ? `Auto (${row.resolved})` : row.display || row.id,
+  }))
 }
 
 function priceText(estimate) {
@@ -456,10 +472,7 @@ function HiggsfieldPane() {
       which + '-model',
       title,
       which === 'image' ? imageModel : videoModel,
-      rowsFor(which).map(row => ({
-        value: row.id,
-        label: row.auto && row.resolved ? `Auto (${row.resolved})` : row.display || row.id,
-      })),
+      modelOptions(rowsFor(which)),
       which === 'image' ? setImageModel : setVideoModel,
     )
 
@@ -599,6 +612,13 @@ function HiggsfieldPane() {
                   ? `Estimated cost: ${priceText(estimate)}`
                   : 'Not allowed under the current cap',
               }),
+              estimate.model
+                ? jsx('div', {
+                    className: 'text-[0.75rem]',
+                    style: { color: 'var(--ui-text-tertiary)' },
+                    children: `Model: ${estimate.model}`,
+                  })
+                : null,
               estimate.allowed
                 ? null
                 : note(estimate.reason || 'Raise the cap in Settings to run this.', 'error'),

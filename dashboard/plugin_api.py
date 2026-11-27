@@ -666,10 +666,12 @@ def status_payload() -> tuple[int, dict[str, Any]]:
     ready = mode is not None
     cli_logged_in: bool | None = None
     cli_detail = ""
+    cli_state = ""
     if mode == "cli":
         # Installed is not logged in: only the probe's "ready" means usable (D4).
         probe = _readiness(settings)
         state = str(getattr(probe, "state", "unknown") or "unknown")
+        cli_state = state
         cli_logged_in = state == "ready"
         cli_detail = str(getattr(probe, "detail", "") or "")
         ready = cli_logged_in
@@ -700,6 +702,7 @@ def status_payload() -> tuple[int, dict[str, Any]]:
         "cli_found": bool(settings.binary),
         "cli_path": settings.binary or "",
         "cli_logged_in": cli_logged_in,
+        "cli_state": cli_state,
         "cli_detail": cli_detail,
         "active": active,
         "pins": {"image": settings.image_model, "video": settings.video_model},
@@ -722,12 +725,24 @@ def models_payload() -> tuple[int, dict[str, Any]]:
             return _error(
                 500, "provider_error", f"Could not read the {kind} model list: {exc}"
             )
+        # The id ``auto`` would run for this settings snapshot, from the same
+        # provider resolution generation uses (S4). ``resolve_model`` answers
+        # the route default here, which is what the pane used to label "Auto"
+        # while another model actually ran.
+        try:
+            resolved = (
+                _provider(settings, kind)
+                ._resolve_choice(settings, None, pkg.providers.auto.Requirements())[0]
+                .id
+            )
+        except Exception:  # noqa: BLE001 - a broken pick still leaves a usable pane
+            resolved = settings.resolve_model(kind, None).id
         rows = [
             {
                 "id": "auto",
                 "display": "Auto (the plugin's own choice)",
                 "auto": True,
-                "resolved": settings.resolve_model(kind, None).id,
+                "resolved": resolved,
             }
         ]
         for spec in catalog.values():
