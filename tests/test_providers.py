@@ -469,12 +469,33 @@ def test_setup_schema_points_at_the_console_and_the_wizard(getter):
     assert "hermes higgsfield setup" in schema["tag"]
 
 
+@pytest.mark.parametrize("prompt", ["", " ", "\n\t"])
+@pytest.mark.parametrize("kind", ["image", "video"])
+def test_a_blank_prompt_never_reaches_higgsfield(kind, prompt, monkeypatch, getter):
+    """With a key and a live-looking route, a blank prompt still sends nothing (review #2 nit)."""
+    session = patch_api(monkeypatch, [])  # any request would exhaust the script
+    cls = providers.HiggsfieldImageProvider if kind == "image" else providers.HiggsfieldVideoProvider
+    result = cls(api_settings(getter)).generate(prompt)
+    assert result["success"] is False
+    assert result["error_type"] == "invalid_input"
+    assert "prompt is required" in result["error"]
+    assert session.calls == []
+
+
 @pytest.mark.parametrize("prompt", ["", " "])
-def test_empty_prompt_is_rejected_by_the_tool_layer(prompt, getter):
-    # The providers trust the host's validation; a blank prompt must still not
-    # reach the network. Without credentials it fails before any call.
-    provider = providers.HiggsfieldImageProvider(getter({"auth_mode": "api"}))
-    assert provider.generate(prompt)["success"] is False
+def test_empty_prompt_is_rejected_by_the_tool_layer(prompt, monkeypatch, getter):
+    """Hermes' real image_generate handler: "" stops in Hermes, " " stops in the plugin; nothing is sent."""
+    from tools import image_generation_tool as image_tool
+
+    session = patch_api(monkeypatch, [])
+    provider = providers.HiggsfieldImageProvider(api_settings(getter))
+    monkeypatch.setattr(image_tool, "_read_configured_image_provider", lambda: "higgsfield")
+    monkeypatch.setattr(image_tool, "_read_configured_image_model", lambda: None)
+    monkeypatch.setattr(image_tool, "_get_plugin_provider", lambda name, force=False: provider)
+    result = json.loads(image_tool._handle_image_generate({"prompt": prompt}))
+    assert result.get("success") is not True, result
+    assert "prompt is required" in json.dumps(result), result
+    assert session.calls == []
 
 
 # -- the model the host's schema describes is the model that runs (B1) ---------

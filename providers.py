@@ -126,6 +126,12 @@ class _HiggsfieldBase:
         return _error(kind, reason, "auth_required", prompt, aspect, "")
 
 
+def _blank_prompt(kind: str, prompt: str, aspect_ratio: str, model: str) -> dict[str, Any]:
+    """Hermes' image tool rejects only ``""``; a whitespace-only prompt reaches us, and must stop here."""
+    return _error(kind, f"A prompt is required for {kind} generation.", "invalid_input",
+                  prompt, aspect_ratio, model)
+
+
 def _error(
     kind: str, message: str, error_type: str, prompt: str, aspect: str, model: str
 ) -> dict[str, Any]:
@@ -342,6 +348,8 @@ class HiggsfieldImageProvider(_HiggsfieldBase, ImageGenProvider):
     ) -> dict[str, Any]:
         settings = self.settings()
         spec = self._resolve(settings, kwargs.get("model"))
+        if not (prompt or "").strip():
+            return _blank_prompt(IMAGE, prompt, aspect_ratio, spec.id)
         mode = settings.mode
         if mode is None:
             return self._unavailable(prompt, aspect_ratio, IMAGE)
@@ -469,6 +477,8 @@ class HiggsfieldVideoProvider(_HiggsfieldBase, VideoGenProvider):
     ) -> dict[str, Any]:
         settings = self.settings()
         spec = self._resolve(settings, model)
+        if not (prompt or "").strip():
+            return _blank_prompt(VIDEO, prompt, aspect_ratio, spec.id)
         mode = settings.mode
         if mode is None:
             return self._unavailable(prompt, aspect_ratio, VIDEO)
