@@ -161,3 +161,94 @@ def test_slash_handler_defaults_to_status():
     ctx = make_ctx(auth_mode="cli")
     commands.register(ctx, ctx.get_config)
     assert "Route:" in ctx.registered["command"]["handler"]("")
+
+
+# -- the wizard, with the prompts stubbed ----------------------------------
+
+
+def _stub_hermes_cli(monkeypatch, *, choices, yes_no, answer, saved, switched):
+    """Replace the three public helpers the wizard prompts through."""
+    import sys
+    import types
+
+    parent = types.ModuleType("hermes_cli")
+    setup = types.ModuleType("hermes_cli.setup")
+    wizard = types.ModuleType("hermes_cli.gateway_setup_wizard")
+    config = types.ModuleType("hermes_cli.config")
+
+    choice_iter, yes_iter = iter(choices), iter(yes_no)
+
+    def prompt_choice(question, options, default=0, description=None):
+        picked = next(choice_iter)
+        assert 0 <= picked < len(options)
+        return picked
+
+    setup.prompt_choice = prompt_choice
+    setup.prompt_yes_no = lambda question, default=True, description=None: next(yes_iter)
+    setup.prompt = lambda question, default=None, password=False: answer
+    wizard.save_env_values = lambda **values: saved.update(values)
+    config.set_config_value = lambda key, value: switched.append((key, value))
+
+    for name, module in (
+        ("hermes_cli", parent),
+        ("hermes_cli.setup", setup),
+        ("hermes_cli.gateway_setup_wizard", wizard),
+        ("hermes_cli.config", config),
+    ):
+        monkeypatch.setitem(sys.modules, name, module)
+        setattr(parent, name.split(".")[-1], module)
+
+
+def test_setup_wizard_stores_the_key_models_and_provider(monkeypatch):
+    saved, switched = {}, []
+    _stub_hermes_cli(
+        monkeypatch,
+        choices=[0, 1, 0],  # api route, second image model, first video model
+        yes_no=[True, True],
+        answer="kid:secret",
+        saved=saved,
+        switched=switched,
+    )
+    monkeypatch.setattr(commands, "_is_interactive", lambda: True)
+    ctx = make_ctx(auth_mode="auto")
+    text = run(["setup"], ctx=ctx, interactive=True)
+    assert ctx.writes["auth_mode"] == "api"
+    assert saved == {"HIGGSFIELD_API_KEY": "kid:secret"}
+    assert ctx.writes["image_model"] == "nano_banana_2"
+    assert ctx.writes["video_model"] == "seedance_2_5"
+    assert ("image_gen.provider", "higgsfield") in switched
+    assert ("video_gen.provider", "higgsfield") in switched
+    assert "kid:secret" not in text  # the key is only ever shown masked
+    assert "done" in text.lower()
+
+
+def test_setup_wizard_cli_route_checks_the_binary(monkeypatch):
+    saved, switched = {}, []
+    _stub_hermes_cli(
+        monkeypatch,
+        choices=[1, 0, 0],
+        yes_no=[False],
+        answer="",
+        saved=saved,
+        switched=switched,
+    )
+    monkeypatch.setattr(commands, "_is_interactive", lambda: True)
+
+    class StubCLI:
+        @staticmethod
+        def find(path=""):
+            return "/usr/bin/higgsfield"
+
+        def __init__(self, binary, timeout_s=1200):
+            self.binary = binary
+
+        def logged_in(self):
+            return False
+
+    monkeypatch.setattr(commands, "HiggsfieldCLI", StubCLI)
+    ctx = make_ctx(auth_mode="auto")
+    text = run(["setup"], ctx=ctx, interactive=True)
+    assert ctx.writes["auth_mode"] == "cli"
+    assert saved == {}
+    assert "higgsfield auth login" in text
+    assert switched == []  # declined the provider switch

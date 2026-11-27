@@ -245,12 +245,15 @@ def _setup_text(ctx: Any, get: Getter) -> str:
         DISCLAIMER,
         "",
     ]
+    # The picker order (api, cli, auto) is not MODES order (auto, api, cli).
+    choices = ("api", "cli", "auto")
+    default = choices.index(settings.auth_mode) if settings.auth_mode in choices else 2
     choice = prompt_choice(
         "Which route should Hermes use?",
         ["Cloud API (prepaid USD)", "Higgsfield CLI (plan credits)", "Auto"],
-        default=MODES.index(settings.auth_mode) if settings.auth_mode in MODES else 2,
+        default=default,
     )
-    selected = ("api", "cli", "auto")[choice]
+    selected = choices[choice]
     ctx.set_config("auth_mode", selected)
     out.append(f"✓ auth_mode = {selected}")
 
