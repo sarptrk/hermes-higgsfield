@@ -501,6 +501,19 @@ def prepare_reference(value: str) -> str | PendingUpload:
         ) from exc
     if path.is_file():
         media = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+        # Stat first: a multi-gigabyte file must not be loaded just to be refused.
+        try:
+            size = path.stat().st_size
+        except OSError as exc:
+            raise HiggsfieldError(
+                f"Could not read {path}: {exc}", "invalid_input"
+            ) from exc
+        if size > _MAX_REFERENCE_BYTES:
+            raise HiggsfieldError(
+                f"{path.name} is larger than {_MAX_REFERENCE_BYTES // (1024 * 1024)} MB.",
+                "invalid_input",
+                hint="Downscale the reference image or pass a public https URL.",
+            )
         try:
             blob = path.read_bytes()
         except OSError as exc:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+from pathlib import Path
 
 import pytest
 import requests
@@ -347,6 +348,24 @@ def test_auth_and_balance_errors_on_the_estimate_stop_the_job(status, kind):
     with pytest.raises(errors_mod.HiggsfieldError) as caught:
         make_api(session).estimate("m", {"prompt": "x"})
     assert caught.value.kind == kind
+
+
+def test_an_oversized_reference_is_refused_by_size_before_it_is_read(tmp_path, monkeypatch):
+    """A 65 MB file is refused from its stat, never loaded: no 10 GB spike."""
+    big = tmp_path / "huge.png"
+    with open(big, "wb") as handle:
+        handle.truncate(api_mod._MAX_REFERENCE_BYTES + 1)
+
+    def _explode(*args, **kwargs):  # pragma: no cover - the fix is that it is never called
+        raise AssertionError("read_bytes() ran before the size check")
+
+    monkeypatch.setattr(Path, "read_bytes", _explode)
+    session = FakeSession([])
+    with pytest.raises(errors_mod.HiggsfieldError) as caught:
+        make_api(session).reference_url(str(big))
+    assert caught.value.kind == "invalid_input"
+    assert "64 MB" in str(caught.value)
+    assert session.calls == []
 
 
 def test_unknown_reference_shape_is_invalid_input():
