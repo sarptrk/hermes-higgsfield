@@ -132,8 +132,13 @@ def _status_text(settings: Settings) -> str:
     for kind in (IMAGE, VIDEO):
         spec = settings.resolve_model(kind)
         lines.append(f"{kind.title()} model: {spec.id} — {spec.display}")
-    cap = f"${settings.max_cost_usd:.2f}" if settings.max_cost_usd else "off"
-    lines.append(f"Cost cap: {cap} per generation")
+    usd = f"${settings.max_cost_usd:.2f}" if settings.max_cost_usd else "off"
+    credits = (
+        f"{settings.max_credits:g} credits" if settings.max_credits else "off"
+    )
+    lines.append(f"Cost cap: {usd} (API), {credits} (CLI) per generation")
+    if settings.cap_error:
+        lines.append(f"Cost cap ignored: {settings.cap_error}")
     lines.append(
         f"Timeouts: image {int(settings.image_timeout_s)}s, "
         f"video {int(settings.video_timeout_s)}s, CLI {int(settings.cli_timeout_s)}s"

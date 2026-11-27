@@ -186,6 +186,12 @@ def _guard_cost(
       user set a cap, so an unchecked job is not one they agreed to pay for;
       nothing has been submitted, and a retry usually gets a price.
     """
+    if settings.cap_error:
+        raise HiggsfieldError(
+            f"Refusing to generate: {settings.cap_error}.",
+            "cost_limit",
+            hint="Fix the cap in the plugin settings; 0 turns it off.",
+        )
     cap = settings.max_cost_usd
     if not cap:
         return
@@ -444,6 +450,14 @@ class HiggsfieldImageProvider(_HiggsfieldBase, ImageGenProvider):
         resolution: str | None,
         sources: list[str],
     ) -> dict[str, Any]:
+        if settings.cap_error:
+            # A cap that cannot be read is not the same as no cap: the CLI route
+            # would otherwise spend plan credits unchecked.
+            raise HiggsfieldError(
+                f"Refusing to generate: {settings.cap_error}.",
+                "cost_limit",
+                hint="Fix the cap in the plugin settings; 0 turns it off.",
+            )
         cli = HiggsfieldCLI(settings.binary or "", timeout_s=settings.cli_timeout_s)
         params = settings.extra_params(spec, with_sources=bool(sources))
         # max_credits prices this exact call (`generate cost`) before spending.
@@ -590,6 +604,12 @@ class HiggsfieldVideoProvider(_HiggsfieldBase, VideoGenProvider):
     def _cli(
         self, settings: Settings, spec: ModelSpec, request: dict[str, Any]
     ) -> dict[str, Any]:
+        if settings.cap_error:
+            raise HiggsfieldError(
+                f"Refusing to generate: {settings.cap_error}.",
+                "cost_limit",
+                hint="Fix the cap in the plugin settings; 0 turns it off.",
+            )
         cli = HiggsfieldCLI(settings.binary or "", timeout_s=settings.cli_timeout_s)
         return cli.generate(
             spec,

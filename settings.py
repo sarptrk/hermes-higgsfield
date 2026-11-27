@@ -16,6 +16,7 @@ The key is read through Hermes' secret scope, never from a file or
 
 from __future__ import annotations
 
+import math
 import os
 import shutil
 from collections.abc import Callable, Mapping
@@ -40,6 +41,31 @@ def _as_float(value: Any, default: float) -> float:
         return float(value)
     except (TypeError, ValueError):
         return default
+
+
+def _as_cap(value: Any, name: str) -> tuple[float, str]:
+    """Parse a spending cap: ``0`` turns it off, anything unreadable is an error.
+
+    A typo must never look like "off" -- that would silently stop the guard
+    from protecting spending. The value becomes ``0.0`` *and* an error the
+    paid paths refuse on, so the misconfiguration is visible instead of
+    quietly free.
+    """
+    if value is None or value == "" or value == 0:
+        return 0.0, ""
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return 0.0, (
+            f"{name} is not a number ({value!r}); use a plain number, "
+            "or 0 to turn the cap off"
+        )
+    if not math.isfinite(number) or number < 0:
+        return 0.0, (
+            f"{name} must be a finite, non-negative number (got {value!r}); "
+            "use 0 to turn the cap off"
+        )
+    return number, ""
 
 
 def _as_dict(value: Any) -> dict[str, Any]:
@@ -74,6 +100,10 @@ class Settings:
     #: Set when the secret scope refused the key read (multiplexed gateway with no
     #: profile scope). The route is then unknown, never silently the CLI.
     secret_error: str = ""
+    #: Set when a spending cap exists but cannot be read (``"ten"``, ``inf``,
+    #: a negative number). The paid paths refuse while it is set: a cap that
+    #: cannot be enforced is not the same as no cap.
+    cap_error: str = ""
     #: Hermes' own ``image_gen.model`` / ``video_gen.model``. When the id belongs to
     #: the active route's catalog it beats the plugin setting (see resolve_model).
     host_image_model: str = ""
@@ -86,15 +116,23 @@ class Settings:
         """Build from ``get``; the key also comes from the secret scope by default."""
         mode = str(get("auth_mode", "auto") or "auto").strip().lower()
         raw_params = _as_dict(get("model_params", {}))
-        api_key, secret_error = _api_key(use_secret_scope)
+        # A forced CLI route never reads the key: the CLI bills the plan, and an
+        # unexpected secret-scope failure must not break a route that needs none.
+        if mode == "cli":
+            api_key, secret_error = "", ""
+        else:
+            api_key, secret_error = _api_key(use_secret_scope)
+        max_cost_usd, cost_error = _as_cap(get("max_cost_usd", 0.0), "max_cost_usd")
+        max_credits, credit_error = _as_cap(get("max_credits", 0.0), "max_credits")
         return cls(
             auth_mode=mode if mode in MODES else "auto",
             api_key=api_key,
             secret_error=secret_error,
             image_model=str(get("image_model", "") or "").strip(),
             video_model=str(get("video_model", "") or "").strip(),
-            max_cost_usd=max(0.0, _as_float(get("max_cost_usd", 0.0), 0.0)),
-            max_credits=max(0.0, _as_float(get("max_credits", 0.0), 0.0)),
+            max_cost_usd=max_cost_usd,
+            max_credits=max_credits,
+            cap_error=cost_error or credit_error,
             image_timeout_s=max(30.0, _as_float(get("image_timeout_s", 300.0), 300.0)),
             video_timeout_s=max(30.0, _as_float(get("video_timeout_s", 900.0), 900.0)),
             cli_timeout_s=max(60.0, _as_float(get("cli_timeout_s", 1200.0), 1200.0)),

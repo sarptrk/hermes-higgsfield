@@ -39,6 +39,10 @@ _AUTH_MARKERS = (
 _WORKSPACE_MARKERS = ("no workspace selected", "workspace not selected")
 _QUEUE_MARKERS = ("queue is full", "account_queue_full", "too many concurrent")
 _BALANCE_MARKERS = ("insufficient", "balance", "out of credits", "payment required")
+#: Same ceiling as the API route's uploads (`api_client._MAX_REFERENCE_BYTES`);
+#: duplicated so the CLI route never imports the HTTP client.
+MAX_REFERENCE_BYTES = 64 * 1024 * 1024
+
 #: A free-trial account: `generate cost` works, `generate create` is refused
 #: before any charge (CLI 1.2.2, seen live 2026-11-27).
 _TRIAL_MARKERS = ("only_mcp_usage_on_trial",)
@@ -447,6 +451,13 @@ class _Staging:
 
     def _write_data_uri(self, value: str, index: int) -> str:
         header, _, encoded = value.partition(",")
+        if len(encoded) * 3 // 4 > MAX_REFERENCE_BYTES:
+            raise HiggsfieldError(
+                "The inline reference is larger than "
+                f"{MAX_REFERENCE_BYTES // (1024 * 1024)} MB once decoded.",
+                "invalid_input",
+                hint="Pass a public https URL or a smaller file.",
+            )
         media = header[5:].split(";", 1)[0] or "image/png"
         suffix = mimetypes.guess_extension(media) or ".png"
         target = Path(self._ensure_root()) / f"reference-{index}{suffix}"

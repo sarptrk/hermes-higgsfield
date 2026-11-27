@@ -8,6 +8,7 @@ the cost call fails at all (fail closed). Nothing is created in any refusal.
 
 from __future__ import annotations
 
+import base64
 import json
 
 import pytest
@@ -240,3 +241,28 @@ def test_without_a_cap_nothing_is_priced_on_the_provider_path(monkeypatch, tmp_p
     assert result["success"] is True
     assert scripted.costs() == []
     assert len(scripted.creates()) == 1
+
+
+def test_a_broken_credit_cap_refuses_before_the_cli_runs():
+    """0 is "off"; an unreadable cap is a refusal, not a silent free pass."""
+    settings = PLUGIN.settings.Settings.load(
+        lambda key, default=None: {"auth_mode": "cli", "max_credits": "plenty"}.get(key, default)
+    )
+    provider = providers.HiggsfieldImageProvider(lambda key, default=None: None)
+    with pytest.raises(errors_mod.HiggsfieldError) as caught:
+        provider._cli(settings, catalog.CLI_IMAGE_MODELS["gpt_image_2_5"], "a cat", "16:9", None, [])
+    assert caught.value.kind == "cost_limit"
+    assert "max_credits" in str(caught.value)
+
+
+def test_an_oversized_inline_reference_is_refused_before_it_is_written(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli_mod, "MAX_REFERENCE_BYTES", 16)
+    encoded = base64.b64encode(b"x" * 4096).decode()
+    staging = cli_mod._Staging(str(tmp_path))
+    try:
+        with pytest.raises(errors_mod.HiggsfieldError) as caught:
+            staging.materialise(f"data:image/png;base64,{encoded}", 1)
+        assert "once decoded" in str(caught.value)
+        assert list(tmp_path.iterdir()) == []
+    finally:
+        staging.cleanup()

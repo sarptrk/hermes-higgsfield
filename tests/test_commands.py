@@ -544,3 +544,14 @@ def test_setup_cli_check_honours_cli_path(monkeypatch, tmp_path):
 def test_the_wizard_masks_the_key_like_status_does():
     assert PLUGIN.settings.mask_key("abcdefghij:secret") == "abcd…ij"
     assert PLUGIN.settings.mask_key("abc:secret") == "ab…"
+def test_status_shows_the_credit_cap_too(monkeypatch):
+    monkeypatch.setattr(PLUGIN.settings.shutil, "which", lambda name: "/usr/bin/higgsfield")
+    monkeypatch.setattr(commands, "_cli_readiness_line", lambda settings: "ready")
+    text = run(["status"], ctx=make_ctx(auth_mode="cli", max_credits=50))
+    assert "50 credits (CLI)" in text
+    assert "off (API)" in text
+
+
+def test_status_names_a_cap_it_cannot_read(monkeypatch):
+    text = run(["status"], ctx=make_ctx(auth_mode="api", max_cost_usd="ten"))
+    assert "Cost cap ignored: max_cost_usd is not a number" in text

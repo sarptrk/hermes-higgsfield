@@ -433,3 +433,11 @@ def test_status_target_falls_back_to_the_request_id_on_the_base_host():
     with pytest.raises(errors_mod.HiggsfieldError) as caught:
         api.status_target({"status_url": "https://evil.example/steal"})
     assert caught.value.kind == "invalid_response"
+def test_an_oversized_inline_reference_is_refused_before_decoding(monkeypatch):
+    """The limit is checked on the encoded length, so nothing huge is decoded."""
+    monkeypatch.setattr(api_mod, "_MAX_REFERENCE_BYTES", 16)
+    encoded = base64.b64encode(b"x" * 4096).decode()
+    with pytest.raises(errors_mod.HiggsfieldError) as caught:
+        make_api(FakeSession([])).reference_url(f"data:image/png;base64,{encoded}")
+    assert caught.value.kind == "invalid_input"
+    assert "once decoded" in str(caught.value)

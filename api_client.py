@@ -479,6 +479,14 @@ def prepare_reference(value: str) -> str | PendingUpload:
         header, _, encoded = raw.partition(",")
         media = header[5:].split(";", 1)[0] or "image/png"
         extension = mimetypes.guess_extension(media) or ".png"
+        # Base64 is ~4/3 of the payload: refuse before decoding, not after.
+        if len(encoded) * 3 // 4 > _MAX_REFERENCE_BYTES:
+            raise HiggsfieldError(
+                "The inline reference is larger than "
+                f"{_MAX_REFERENCE_BYTES // (1024 * 1024)} MB once decoded.",
+                "invalid_input",
+                hint="Pass a public https URL or a smaller file.",
+            )
         try:
             blob = base64.b64decode(encoded, validate=False)
         except (ValueError, TypeError) as exc:
@@ -543,7 +551,7 @@ def _checked_upload(raw: bytes, filename: str, content_type: str) -> str:
             f"{filename} has content type {content_type or 'unknown'!r}, which Higgsfield "
             "does not accept for uploads.",
             "invalid_input",
-            hint="Use a JPEG, PNG, WebP or GIF image.",
+            hint="Use a supported image, audio or video type.",
         )
     return content_type
 

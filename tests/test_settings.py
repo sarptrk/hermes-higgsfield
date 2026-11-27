@@ -270,3 +270,27 @@ def test_every_route_has_a_default_model(kind):
         assert settings.resolve_model(kind).id == catalog.default_model(
             settings.mode, kind
         )
+def test_a_cap_that_cannot_be_read_is_an_error_not_free(getter):
+    """A typo must not turn a spending cap off: 0 means off, "ten" means broken."""
+    for raw in ("ten", "5 USD", float("inf"), -3):
+        settings = _settings(getter, auth_mode="api", max_cost_usd=raw)
+        assert settings.max_cost_usd == 0.0
+        assert "max_cost_usd" in settings.cap_error
+    assert _settings(getter, auth_mode="api", max_cost_usd=5).cap_error == ""
+
+
+def test_a_broken_credit_cap_is_an_error_too(getter):
+    settings = _settings(getter, auth_mode="cli", max_credits="plenty")
+    assert settings.max_credits == 0.0
+    assert "max_credits" in settings.cap_error
+
+
+def test_the_cli_route_never_reads_the_api_key(monkeypatch):
+    """A forced CLI route bills the plan; an unreadable secret scope must not matter."""
+
+    def boom(name):
+        raise AssertionError("the CLI route must not read the API key")
+
+    monkeypatch.setattr(settings_mod, "get_secret_str", boom)
+    settings = settings_mod.Settings.load(lambda key, default=None: {"auth_mode": "cli"}.get(key, default))
+    assert settings.api_key == "" and settings.secret_error == ""
