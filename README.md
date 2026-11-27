@@ -605,7 +605,7 @@ The CLI route of the script has been tested only against a fake binary, never ag
 ## Roadmap
 
 - **MCP mode as a third route.** Blocked upstream: direct Higgsfield MCP auth fails in Hermes ([#82416](https://github.com/NousResearch/hermes-agent/issues/82416)).
-- **A live CLI run.** Pending a CLI login.
+- **A paid CLI run.** The CLI login is done and its schemas, model list and prices were read live on 2026-11-27; the remaining blocker is a paid plan, because the Higgsfield free trial refuses CLI generation with `plan_required`. So the `--json` payload of a finished CLI job is still unverified.
 - **Marketing Studio, presets and Soul ID.** Need surfaces Hermes' tools do not have.
 - **Audio and 3D.** The CLI exposes these job types; Hermes' tools do not.
 - **An API audio switch.** Some API video models generate sound by default; the route exposes no toggle yet.
