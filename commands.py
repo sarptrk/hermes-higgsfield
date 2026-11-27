@@ -6,13 +6,15 @@ gateway or cron session has no one to answer (``/higgsfield setup`` therefore
 points at the terminal command instead of blocking a bot).
 
 Nothing here reads a secret: the key is written through Hermes' own env writer
-and afterwards only ever shown masked.
+and afterwards only ever reported as stored or not set.
 """
 
 from __future__ import annotations
 
 import json
+import re
 import sys
+import textwrap
 import time
 from collections.abc import Callable, Sequence
 from pathlib import Path
@@ -58,6 +60,12 @@ def _cli_setup(parser: Any) -> None:
     subs = parser.add_subparsers(dest="action")
     subs.add_parser("setup", help="Interactive wizard: route, key, models, provider")
     subs.add_parser("status", help="Show route, models, cap and provider selection")
+    doctor = subs.add_parser("doctor", help="Preflight: key, CLI, login, cache, caps, models")
+    doctor.add_argument(
+        "--refresh",
+        action="store_true",
+        help="CLI route: also re-read the free `higgsfield model list --json`",
+    )
     models = subs.add_parser("models", help="List the active route's models")
     models.add_argument("kind", nargs="?", choices=[IMAGE, VIDEO], default="")
     models.add_argument(
@@ -78,6 +86,8 @@ def _cli_handler(ctx: Any, get: Getter) -> Callable[[Any], int]:
         argv = _argv_from_args(verb, args)
         text = dispatch(argv, ctx=ctx, get=get, interactive=True)
         print(text)
+        if verb == "doctor":
+            return 0 if _doctor_passed(text) else 1
         return 0 if not _failed(text) else 1
 
     return handler
@@ -102,6 +112,8 @@ def dispatch(
     settings = Settings.load(get)
     if verb == "status":
         return _status_text(settings)
+    if verb == "doctor":
+        return _doctor_text(settings, rest, get)
     if verb == "models":
         return _models_text(settings, rest)
     if verb == "model":
@@ -127,7 +139,7 @@ def _status_text(settings: Settings) -> str:
     lines = ["Higgsfield", ""]
     lines.append(f"Route: {mode or 'unavailable'} — {reason}")
     lines.append(f"Mode setting: {settings.auth_mode}")
-    lines.append(f"API key: {settings.masked_key()}")
+    lines.append(f"API key: {_key_state(settings)}")
     lines.append(f"CLI binary: {settings.binary or '(not found on PATH)'}")
     for kind in (IMAGE, VIDEO):
         spec = settings.resolve_model(kind)
@@ -143,9 +155,13 @@ def _status_text(settings: Settings) -> str:
         f"Timeouts: image {int(settings.image_timeout_s)}s, "
         f"video {int(settings.video_timeout_s)}s, CLI {int(settings.cli_timeout_s)}s"
     )
-    if mode == "cli":
-        lines.append(f"CLI login: {_cli_readiness_line(settings)}")
-        lines += ["", DISCLAIMER, CLI_LOGIN_SCOPE]
+    # Only where the CLI route is in play, or when there is no CLI at all: a probe
+    # spawns a process, and the api route never uses the login (SF4).
+    readiness = _cli_readiness(settings) if (mode == "cli" or not settings.binary) else None
+    if mode == "cli" or not settings.binary:
+        lines.append(_login_line(readiness))
+        if mode == "cli":
+            lines += ["", DISCLAIMER, CLI_LOGIN_SCOPE]
     configured = _configured_providers()
     if configured:
         lines += [
@@ -153,7 +169,292 @@ def _status_text(settings: Settings) -> str:
             f"image_gen.provider: {configured.get('image') or '(unset)'}",
             f"video_gen.provider: {configured.get('video') or '(unset)'}",
         ]
-    return "\n".join(lines)
+    lines += ["", _next_line(settings, mode, readiness)]
+    return "\n".join(_wrap(line) for line in lines)
+
+
+def _key_state(settings: Settings) -> str:
+    """``stored`` or ``not set``: never the key, not even a mask (first-run clarity)."""
+    if settings.has_key:
+        return "stored"
+    if settings.secret_error:
+        return f"unavailable — {settings.secret_error}"
+    return "not set"
+
+
+def _login_line(readiness: Readiness | None) -> str:
+    """``CLI login: ready`` / ``not logged in`` / ``not found``, then the why.
+
+    One of three words always comes first, so the state is readable at a glance;
+    a probe that could not answer counts as not logged in, because nothing can
+    generate through that CLI either way, and its detail follows the dash.
+    """
+    if readiness is None:
+        return "CLI login: not found"
+    detail = readiness.detail.strip()
+    if readiness.state == "ready":
+        return "CLI login: ready"
+    if readiness.state == "not_ready":
+        return f"CLI login: not logged in — {detail}" if detail else "CLI login: not logged in"
+    note = f"could not verify: {detail}" if detail else "could not verify"
+    return f"CLI login: not logged in — {note}"
+
+
+def _next_line(settings: Settings, mode: str | None, readiness: Readiness | None) -> str:
+    """The one line that tells a new install what to run: exactly one command."""
+    return f"Next: {_next_step(settings, mode, readiness)}"
+
+
+def _next_step(settings: Settings, mode: str | None, readiness: Readiness | None) -> str:
+    """The single command that moves this install forward, by what is missing."""
+    if mode == "cli":
+        if readiness is not None and readiness.state == "not_ready":
+            return "higgsfield auth login"
+        return "hermes higgsfield models"
+    if mode == "api":
+        return "hermes higgsfield models"
+    if settings.auth_mode == "cli":
+        # Forced CLI route with no binary: nothing else can work before this.
+        return "npm install -g @higgsfield/cli"
+    # Nothing configured (no key, no binary), or auto with a CLI but no key.
+    return "hermes higgsfield setup"
+
+
+#: Room for a terminal and a chat bubble alike; a status line stays one glance.
+WRAP_COLUMNS = 96
+#: Stands in for a space inside a backticked command while a line is folded, so a
+#: command is never split across two lines.
+_COMMAND_SPACE = "\x00"
+
+
+def _wrap(line: str, *, indent: str = "  ") -> str:
+    """Fold one status/doctor line to :data:`WRAP_COLUMNS`, keeping commands whole."""
+    if len(line) <= WRAP_COLUMNS:
+        return line
+    atoms = re.sub(r"`[^`]*`", lambda m: m.group(0).replace(" ", _COMMAND_SPACE), line)
+    # Keep `— fix:` glued to the command that follows it, never dangling at a break.
+    atoms = atoms.replace(" — fix: ", f" —{_COMMAND_SPACE}fix:{_COMMAND_SPACE}")
+    folded = textwrap.wrap(
+        atoms,
+        width=WRAP_COLUMNS,
+        subsequent_indent=indent,
+        break_long_words=False,
+        break_on_hyphens=False,
+    )
+    return "\n".join(part.replace(_COMMAND_SPACE, " ") for part in folded)
+
+
+# -- doctor -----------------------------------------------------------------
+
+#: Marks: a broken check, a warning, a pass. Only ``CROSS`` sets the exit code.
+CROSS, WARN, TICK = "✗", "!", "✓"
+
+
+def _doctor_text(settings: Settings, args: Sequence[str], get: Getter) -> str:
+    """A preflight: one independent line per check, with its verdict and its fix.
+
+    Free by construction. The only subprocesses it can start are the CLI's own
+    free reads — ``model list --json`` (the readiness probe, cached five minutes)
+    and ``higgsfield --version``, plus one more ``model list`` with ``--refresh``.
+    Nothing is generated, no credit is spent, and no check depends on another.
+    """
+    cache = discovery.cache_for(settings)
+    if "--refresh" in args:
+        _doctor_refresh(settings, cache)
+    lines = [
+        "Higgsfield doctor",
+        "",
+        _check_key(Settings.load(_api_route(get)), settings.route_hint),
+        _check_binary(settings, cache),
+        _check_login(settings, _cli_readiness(settings)),
+        _check_cache(settings, cache),
+        _check_caps(settings),
+        _check_model(settings, IMAGE),
+        _check_model(settings, VIDEO),
+    ]
+    broken = sum(1 for line in lines if line.startswith(CROSS))
+    warnings = sum(1 for line in lines if line.startswith(WARN))
+    lines += ["", _doctor_summary(broken, warnings)]
+    return "\n".join(_wrap(line) for line in lines)
+
+
+def _doctor_refresh(settings: Settings, cache: discovery.ModelCache) -> None:
+    """``--refresh``: at most one free ``model list --json``, where discovery applies."""
+    if settings.route_hint != "cli" or not cache.enabled or not settings.binary:
+        return
+    cache.refresh(discovery.cli_for(settings))
+
+
+def _api_route(get: Getter) -> Getter:
+    """``get`` with ``auth_mode`` read as ``api``, so the key is read on any route.
+
+    ``Settings.load`` skips the secret scope on the CLI route (the CLI bills the
+    plan, not the key); doctor still has to say whether a key is stored, and that
+    is a read of Hermes' own secret, not a paid call.
+    """
+
+    def forced(key: str, default: Any = None) -> Any:
+        return "api" if key == "auth_mode" else get(key, default)
+
+    return forced
+
+
+def _check(mark: str, label: str, detail: str = "", fix: str = "") -> str:
+    """One doctor line: the mark, what was checked, what was found, and the fix.
+
+    The fix is backticked so :func:`_wrap` keeps the command on one line.
+    """
+    line = f"{mark} {label}: {detail}" if detail else f"{mark} {label}"
+    return f"{line} — fix: `{fix}`" if fix else line
+
+
+def _check_key(settings: Settings, route: str) -> str:
+    """A key is required on the api route and merely useful on the cli route."""
+    if settings.has_key:
+        return _check(TICK, "API key", "stored")
+    key_in_use = route != "cli"
+    if settings.secret_error:
+        return _check(
+            CROSS if key_in_use else WARN, "API key",
+            f"unreadable ({settings.secret_error})", "hermes higgsfield setup",
+        )
+    if key_in_use:
+        return _check(CROSS, "API key", "not set", "hermes higgsfield setup")
+    return _check(WARN, "API key", "not set (the cli route does not use it)",
+                  "hermes higgsfield setup")
+
+
+def _check_binary(settings: Settings, cache: discovery.ModelCache) -> str:
+    binary = settings.binary
+    if not binary:
+        where = (
+            f"cli_path ({settings.cli_path}) is not an executable file"
+            if settings.cli_path
+            else "not on PATH"
+        )
+        return _check(CROSS, "CLI", where, "npm install -g @higgsfield/cli")
+    version = _cached_version(cache) or _cli_version(binary)
+    shown = f"higgsfield {version} at {binary}" if version else f"found at {binary}"
+    return _check(TICK, "CLI", shown)
+
+
+def _cached_version(cache: discovery.ModelCache) -> str:
+    """The version the last ``model list`` recorded: no spawn, may be ``""``."""
+    return str((cache.read() or {}).get("cli_version") or "")
+
+
+def _cli_version(binary: str) -> str:
+    """One bounded, free ``higgsfield --version``; ``""`` when it cannot be read."""
+    try:
+        return HiggsfieldCLI(binary).version() or ""
+    except Exception:  # noqa: BLE001 - a doctor line must never raise
+        return ""
+
+
+def _check_login(settings: Settings, readiness: Readiness | None) -> str:
+    """The CLI login, at the severity the active route gives it."""
+    in_use = settings.route_hint == "cli"
+    if readiness is None:
+        return _check(WARN, "CLI login", "not checked (no CLI)",
+                      "npm install -g @higgsfield/cli")
+    if readiness.state == "ready":
+        return _check(TICK, "CLI login", "ready")
+    if readiness.state == "not_ready":
+        detail = "not logged in" if in_use else "not logged in (unused on the api route)"
+        return _check(CROSS if in_use else WARN, "CLI login", detail, "higgsfield auth login")
+    return _check(WARN, "CLI login", f"could not verify: {readiness.detail}",
+                  "higgsfield auth login")
+
+
+def _check_cache(settings: Settings, cache: discovery.ModelCache) -> str:
+    """The CLI model cache: present, fresh, and how old. A file read, never a spawn."""
+    if settings.route_hint != "cli":
+        return _check(TICK, "Model cache", "n/a: the api route uses the curated catalog")
+    if not cache.enabled:
+        return _check(TICK, "Model cache",
+                      "off (model_cache_ttl_hours = 0): curated models only")
+    if cache.read() is None:
+        return _check(WARN, "Model cache", "empty: nothing fetched yet",
+                      "hermes higgsfield models --refresh")
+    count, age = len(cache.models()), _age(cache.fetched_at())
+    models = f"{count} model{'s' if count != 1 else ''}"
+    if cache.is_fresh():
+        return _check(TICK, "Model cache", f"{models}, fetched {age}")
+    return _check(WARN, "Model cache",
+                  f"{models}, fetched {age}, past the {cache.ttl_hours:g} h TTL",
+                  "hermes higgsfield models --refresh")
+
+
+def _age(stamp: float | None) -> str:
+    """How long ago ``stamp`` was, in the largest unit that still reads as a day."""
+    if stamp is None:
+        return "at an unknown time"
+    seconds = max(0.0, time.time() - stamp)
+    if seconds < 90:
+        return "just now"
+    if seconds < 5400:
+        return f"{int(seconds // 60)} min ago"
+    if seconds < 172800:
+        return f"{seconds / 3600:.1f} h ago"
+    return f"{int(seconds // 86400)} days ago"
+
+
+def _check_caps(settings: Settings) -> str:
+    if settings.cap_error:
+        return _check(
+            CROSS, "Cost cap", settings.cap_error,
+            "hermes config set plugins.entries.higgsfield.settings.max_cost_usd 0.50",
+        )
+    usd = f"${settings.max_cost_usd:.2f} API" if settings.max_cost_usd else ""
+    credits = f"{settings.max_credits:g} credits CLI" if settings.max_credits else ""
+    if not usd and not credits:
+        return _check(
+            WARN, "Cost cap", "off on both routes: a runaway job has no ceiling",
+            "hermes config set plugins.entries.higgsfield.settings.max_cost_usd 0.50",
+        )
+    return _check(TICK, "Cost cap",
+                  ", ".join(part for part in (usd, credits) if part) + " per generation")
+
+
+def _check_model(settings: Settings, kind: str) -> str:
+    """The id configured for ``kind`` must exist in the active route's catalog."""
+    route = settings.route_hint
+    models = settings.models(kind, route=route)
+    chosen = settings.resolve_model(kind, route=route)
+    pinned = settings.image_model if kind == IMAGE else settings.video_model
+    host = settings.host_model(kind).strip()
+    label = f"{kind.title()} model"
+    if host and host not in models:
+        return _check(
+            WARN, label,
+            f"Hermes' {kind}_gen.model {host!r} is not in the {route} catalog, "
+            f"so {chosen.id} runs",
+            f"hermes config set {kind}_gen.model {chosen.id}",
+        )
+    if pinned and pinned not in models:
+        return _check(
+            CROSS, label,
+            f"{pinned!r} is not in the {route} catalog, so {chosen.id} runs",
+            f"hermes higgsfield model {kind} {chosen.id}",
+        )
+    return _check(TICK, label, f"{chosen.id} (in the {route} catalog)")
+
+
+def _doctor_summary(broken: int, warnings: int) -> str:
+    if broken:
+        plural = "s" if broken != 1 else ""
+        return (f"{broken} check{plural} failed: fix the ✗ lines above, then run "
+                "`hermes higgsfield doctor` again.")
+    if warnings:
+        plural = "s" if warnings != 1 else ""
+        return f"No broken checks; {warnings} warning{plural} above are worth a look."
+    return "All checks passed: nothing to fix."
+
+
+def _doctor_passed(text: str) -> bool:
+    """A doctor run is healthy when no line starts with :data:`CROSS`."""
+    return not any(line.lstrip().startswith(CROSS) for line in text.splitlines())
+
 
 
 def _models_text(settings: Settings, args: Sequence[str]) -> str:
@@ -382,6 +683,18 @@ def _mode_text(settings: Settings, rest: Sequence[str], ctx: Any) -> str:
 
 # -- wizard -----------------------------------------------------------------
 
+#: ``auto.py`` (route/model auto-selection) is separate work; the wizard offers
+#: its choice only when that module is in the checkout, so a tree without it keeps
+#: today's explicit list of ids.
+_AUTO_MODULE = Path(__file__).with_name("auto.py")
+#: What the extra picker entry says, beside the explicit model ids.
+AUTO_LABEL = "auto — no pin: the route default runs"
+
+
+def _auto_available() -> bool:
+    """``auto.py`` is present, so the model picker may offer ``auto``."""
+    return _AUTO_MODULE.is_file()
+
 
 def _setup_text(ctx: Any, get: Getter) -> str:
     """Interactive wizard. Terminal only; every step is skippable."""
@@ -539,10 +852,14 @@ def _write_readiness_cache(path: Path, binary: str, state: Readiness) -> None:
         pass
 
 
-def _cli_readiness_line(settings: Settings) -> str:
-    """One status line from a free, cached ``model list`` probe; never a trace, never a spend."""
+def _cli_readiness(settings: Settings) -> Readiness | None:
+    """The free, cached ``model list`` probe; ``None`` when no binary is installed.
+
+    Status, doctor and the ``Next`` line share it, so one probe answers all of
+    them inside the window and a failed probe stays a value, never an exception.
+    """
     if not settings.binary:
-        return "unknown — binary not found"
+        return None
     path = _readiness_cache_path()
     state = _read_readiness_cache(path, settings.binary)
     if state is None:
@@ -551,11 +868,7 @@ def _cli_readiness_line(settings: Settings) -> str:
         except Exception as exc:  # noqa: BLE001 - a status read must never fail the turn
             state = Readiness("unknown", f"probe failed: {exc}")
         _write_readiness_cache(path, settings.binary, state)
-    if state.state == "ready":
-        return f"ready — {state.detail}"
-    if state.state == "not_ready":
-        return f"not ready: log in / pick a workspace — {state.detail}"
-    return f"unknown — {state.detail}"
+    return state
 
 
 def _pick_model(ctx: Any, settings: Settings, kind: str, route: str | None = None) -> str:
@@ -565,13 +878,22 @@ def _pick_model(ctx: Any, settings: Settings, kind: str, route: str | None = Non
     specs = list(catalog(mode, kind).values())
     current = settings.resolve_model(kind, route=mode)
     labels = [f"{spec.id} — {spec.display}" for spec in specs]
+    default = next((i for i, s in enumerate(specs) if s.id == current.id), 0)
+    offers_auto = _auto_available()
+    if offers_auto:
+        # `auto` sits beside the explicit ids: no pin, so this route's default runs.
+        labels = [AUTO_LABEL, *labels]
+        default += 1
     index = prompt_choice(
         f"Default {kind} model?",
         labels,
-        default=next((i for i, s in enumerate(specs) if s.id == current.id), 0),
+        default=default,
         description=f"Route: {mode}. Change later with `/higgsfield model {kind} <id>`.",
     )
-    chosen = specs[index]
+    if offers_auto and index == 0:
+        ctx.set_config(f"{kind}_model", "")
+        return f"• {kind} model = auto (no pin: the {mode} route default runs)"
+    chosen = specs[index - 1 if offers_auto else index]
     ctx.set_config(f"{kind}_model", chosen.id)
     line = f"✓ {kind} model = {chosen.id} ({chosen.display})"
     note = _host_model_note(settings, kind, chosen.id, mode)
@@ -604,6 +926,7 @@ def _help_text() -> str:
             "Higgsfield commands:",
             "  `hermes higgsfield setup`      wizard: route, key, models, provider",
             "  `hermes higgsfield status`     route, models, cap, provider selection",
+            "  `hermes higgsfield doctor`     preflight checks, each with its fix",
             "  `hermes higgsfield models [image|video] [--refresh]`",
             "  `hermes higgsfield model image|video <id>`",
             "  `hermes higgsfield mode api|cli|auto`",
@@ -615,10 +938,13 @@ def _help_text() -> str:
 
 
 def _argv_from_args(verb: str, args: Any) -> list[str]:
-    if verb == "models":
+    if verb in ("models", "doctor"):
+        refresh = getattr(args, "refresh", False)
+        if verb == "doctor":
+            return [verb, "--refresh"] if refresh else [verb]
         kind = getattr(args, "kind", "") or ""
         argv = [verb, kind] if kind else [verb]
-        if getattr(args, "refresh", False):
+        if refresh:
             argv.append("--refresh")
         return argv
     if verb == "model":

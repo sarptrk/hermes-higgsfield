@@ -54,12 +54,20 @@ def no_host_config(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def no_real_cli_probe(monkeypatch):
-    """``status`` probes the CLI; a test must never spawn the real binary for it."""
-    monkeypatch.setattr(
-        PLUGIN.commands,
-        "_cli_readiness_line",
-        lambda settings: "unknown — not probed in tests",
-    )
+    """``status`` and ``doctor`` probe the CLI; a test must never spawn the binary.
+
+    The stub keeps the real contract: no binary reads as "not found", a binary
+    that exists reads as ready. ``--version`` is stubbed to nothing (doctor then
+    prints the path alone); the doctor tests script both themselves.
+    """
+
+    def readiness(settings: Any):
+        if not settings.binary:
+            return None
+        return PLUGIN.cli_runner.Readiness("ready", "not probed in tests")
+
+    monkeypatch.setattr(PLUGIN.commands, "_cli_readiness", readiness)
+    monkeypatch.setattr(PLUGIN.commands, "_cli_version", lambda binary: "")
     return None
 
 
