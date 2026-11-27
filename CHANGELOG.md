@@ -38,7 +38,7 @@ First cut. The API route was run against the live Higgsfield service on 2026-11-
 - `max_cost_usd`, API route only and per generation. With a cap set, `POST /estimate/<path>` runs before submitting. The price check runs before any upload (local and `data:` references are priced as a fixed placeholder URL, which the estimate endpoint prices the same as a real image), so a refusal leaves nothing uploaded, submitted or billed (`cost_limit`). The plugin refuses when the estimate is above the cap, when it carries no USD figure (`type: description`, as for Kling 2.5 Turbo Pro text-to-video, with the pricing text quoted), or when the estimate call itself fails (fail closed). A `401` or `403` on the estimate stops the job. With the cap at `0` no estimate call is made. The CLI route has no cap.
 
 **Commands and setup**
-- `hermes higgsfield setup`: wizard for route (with the plan-credits warning), key, models and provider selection. Its CLI check honours `cli_path`.
+- `hermes higgsfield setup`: wizard for route (with the plan-credits warning), key, models and provider selection. Its CLI check honours `cli_path`, which is expanded (`~`) and resolved to the absolute path that is then spawned.
 - `hermes higgsfield status | models [image|video] | model <image|video> <id> | mode <api|cli|auto>`. `status` reports route, masked key, CLI binary, models, cap, timeouts and, on the CLI route, a free readiness probe (`model list --json`).
 - `/higgsfield status | models | model | mode` in chat and through the gateway, same verbs, text output only.
 - A row in `hermes tools` under Image Generation and Video Generation, with the API console link beside the key field.

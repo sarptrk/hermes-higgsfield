@@ -325,7 +325,7 @@ Every key lives under `plugins.entries.higgsfield.settings.` in `config.yaml` an
 | `image_timeout_s` | float | `300.0` | API: how long to poll one image. Minimum 30. |
 | `video_timeout_s` | float | `900.0` | API: how long to poll one video. Minimum 30. |
 | `cli_timeout_s` | float | `1200.0` | Hard limit for one `higgsfield generate create ... --wait` subprocess. Minimum 60. |
-| `cli_path` | string | `""` | Path to the `higgsfield` binary. Empty = look it up on `PATH`. Honoured by generation, `status` and the wizard. |
+| `cli_path` | string | `""` | Path to the `higgsfield` binary. `~` and relative paths are expanded and resolved to an absolute path (relative to Hermes' working directory, so prefer an absolute path). Empty = look it up on `PATH`. Honoured by generation, `status` and the wizard. |
 | `model_params` | dict | `{}` | Extra flags per model id, e.g. `{"kling3_0": {"mode": "pro"}}`. Sent as given, not validated. |
 
 ```sh

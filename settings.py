@@ -97,9 +97,14 @@ class Settings:
 
     @property
     def binary(self) -> str | None:
-        """Absolute path to the CLI, or ``None``. ``shutil.which`` only: no spawn."""
+        """Absolute path to the CLI, or ``None``. ``shutil.which`` only: no spawn.
+
+        ``cli_path`` comes back expanded and resolved (``~``, relative to the
+        working directory, symlinks): the CLI is spawned without a shell, so the
+        path that passed the check has to be the one that runs.
+        """
         if self.cli_path:
-            return self.cli_path if _is_executable(self.cli_path) else None
+            return _executable_path(self.cli_path)
         return shutil.which(DEFAULT_BINARY)
 
     @property
@@ -237,11 +242,14 @@ def _host_model(kind: str) -> str:
     return value.strip() if isinstance(value, str) else ""
 
 
-def _is_executable(path: str) -> bool:
+def _executable_path(path: str) -> str | None:
+    """``path`` expanded and resolved when it is an executable file, else ``None``."""
     from pathlib import Path
 
     try:
-        candidate = Path(path).expanduser()
-        return candidate.is_file() and candidate.stat().st_mode & 0o111 != 0
-    except OSError:
-        return False
+        candidate = Path(path).expanduser().resolve()
+        if candidate.is_file() and candidate.stat().st_mode & 0o111 != 0:
+            return str(candidate)
+    except (OSError, RuntimeError):  # unreadable, or a symlink loop
+        return None
+    return None

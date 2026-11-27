@@ -58,6 +58,33 @@ def test_cli_path_setting_must_be_executable(getter, tmp_path):
     assert settings.binary == str(binary)
 
 
+def _executable(path):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("#!/bin/sh\n")
+    path.chmod(0o755)
+    return path
+
+
+def test_a_home_relative_cli_path_is_returned_expanded(getter, tmp_path, monkeypatch):
+    """SF3: a "~" path passes the check, so it must also be spawnable (no shell expands it)."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    binary = _executable(tmp_path / "bin" / "higgsfield")
+    settings = _settings(getter, auth_mode="cli", cli_path="~/bin/higgsfield")
+    assert settings.binary == str(binary.resolve())
+    assert settings.availability() == ("cli", f"CLI mode (forced): {binary.resolve()}.")
+
+
+def test_a_relative_cli_path_is_returned_absolute(getter, tmp_path, monkeypatch):
+    binary = _executable(tmp_path / "tools" / "higgsfield")
+    link = tmp_path / "hf-link"
+    link.symlink_to(binary)
+    monkeypatch.chdir(tmp_path)
+    assert _settings(getter, auth_mode="cli", cli_path="tools/higgsfield").binary == str(
+        binary.resolve()
+    )
+    assert _settings(getter, auth_mode="cli", cli_path="hf-link").binary == str(binary.resolve())
+
+
 def test_unknown_auth_mode_falls_back_to_auto(getter):
     assert _settings(getter, auth_mode="mcp").auth_mode == "auto"
 
