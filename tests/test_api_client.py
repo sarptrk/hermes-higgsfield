@@ -1,0 +1,248 @@
+"""Cloud API client: submit, poll, retries, uploads, error mapping."""
+
+from __future__ import annotations
+
+import base64
+
+import pytest
+import requests
+from _bootstrap import PLUGIN
+from fakes import FakeResponse, FakeSession
+
+api_mod = PLUGIN.api_client
+errors_mod = PLUGIN.errors
+
+
+class Clock:
+    """Deterministic clock: ``sleep`` advances it, so deadlines are exact."""
+
+    def __init__(self) -> None:
+        self.now = 0.0
+        self.sleeps: list[float] = []
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.sleeps.append(seconds)
+        self.now += seconds
+
+
+def make_api(session, clock=None, **kwargs):
+    clock = clock or Clock()
+    return api_mod.HiggsfieldAPI(
+        "kid:secret",
+        session=session,
+        sleep=clock.sleep,
+        monotonic=clock.monotonic,
+        jitter=lambda: 0.0,
+        **kwargs,
+    )
+
+
+def test_submit_sends_key_and_idempotency_key():
+    session = FakeSession([FakeResponse(200, {"request_id": "r1", "status_url": "/s/1"})])
+    job = make_api(session).submit("higgsfield-ai/soul/v2/standard", {"prompt": "cat"})
+    call = session.calls[0]
+    assert call["method"] == "POST"
+    assert call["url"].endswith("/higgsfield-ai/soul/v2/standard")
+    assert call["headers"]["Authorization"] == "Key kid:secret"
+    assert call["headers"]["Idempotency-Key"]
+    assert call["timeout"] is not None
+    assert job["request_id"] == "r1"
+
+
+def test_idempotency_key_is_stable_when_passed():
+    session = FakeSession([FakeResponse(200, {"request_id": "r1"})])
+    make_api(session).submit("m", {}, idempotency_key="fixed-key")
+    assert session.calls[0]["headers"]["Idempotency-Key"] == "fixed-key"
+
+
+def test_poll_backs_off_until_completed():
+    clock = Clock()
+    session = FakeSession(
+        [
+            FakeResponse(200, {"status": "queued"}),
+            FakeResponse(200, {"status": "in_progress"}),
+            FakeResponse(200, {"status": "completed", "images": [{"url": "https://x/1.png"}]}),
+        ]
+    )
+    body = make_api(session, clock).poll("https://api/s/1", timeout_s=180, kind="image")
+    assert body["status"] == "completed"
+    assert clock.sleeps == [2.0, 2.8]
+    assert api_mod.extract_media(body, "image") == "https://x/1.png"
+
+
+def test_poll_respects_the_deadline():
+    clock = Clock()
+    session = FakeSession([FakeResponse(200, {"status": "in_progress"}) for _ in range(20)])
+    with pytest.raises(errors_mod.HiggsfieldError) as caught:
+        make_api(session, clock).poll("https://api/s/1", timeout_s=6, kind="video")
+    assert caught.value.kind == "timeout"
+    assert "did not finish within 6s" in caught.value.message
+    assert clock.now >= 6
+
+
+def test_poll_nsfw_is_a_content_policy_error():
+    session = FakeSession([FakeResponse(200, {"status": "nsfw"})])
+    with pytest.raises(errors_mod.HiggsfieldError) as caught:
+        make_api(session).poll("https://api/s/1", timeout_s=10, kind="image")
+    assert caught.value.kind == "content_policy"
+    assert "safety filter" in caught.value.message
+
+
+def test_poll_failed_carries_the_server_detail():
+    session = FakeSession(
+        [FakeResponse(200, {"status": "failed", "error": "model overloaded", "id": "r9"})]
+    )
+    with pytest.raises(errors_mod.HiggsfieldError) as caught:
+        make_api(session).poll("https://api/s/1", timeout_s=10, kind="image")
+    assert caught.value.kind == "provider_error"
+    assert "model overloaded" in caught.value.message
+
+
+def test_missing_status_url_is_an_invalid_response():
+    session = FakeSession([FakeResponse(200, {"request_id": "r1"})])
+    with pytest.raises(errors_mod.HiggsfieldError) as caught:
+        make_api(session).poll("", timeout_s=10, kind="image")
+    assert caught.value.kind == "invalid_response"
+
+
+def test_401_fails_fast_without_retrying():
+    session = FakeSession([FakeResponse(401, {"detail": "bad key"})])
+    with pytest.raises(errors_mod.HiggsfieldError) as caught:
+        make_api(session).submit("m", {"prompt": "x"})
+    assert caught.value.kind == "auth_required"
+    assert len(session.calls) == 1
+
+
+def test_429_honours_retry_after_then_succeeds():
+    clock = Clock()
+    session = FakeSession(
+        [
+            FakeResponse(429, {"detail": "slow down"}, {"Retry-After": "3"}),
+            FakeResponse(200, {"request_id": "r1", "status_url": "/s/1"}),
+        ]
+    )
+    job = make_api(session, clock).submit("m", {"prompt": "x"})
+    assert job["request_id"] == "r1"
+    assert clock.sleeps == [3.0]
+    assert len(session.calls) == 2
+
+
+def test_account_queue_full_is_its_own_kind():
+    session = FakeSession([FakeResponse(429, {"code": "account_queue_full", "detail": "full"})])
+    with pytest.raises(errors_mod.HiggsfieldError) as caught:
+        make_api(session).submit("m", {"prompt": "x"})
+    assert caught.value.kind == "account_queue_full"
+
+
+def test_500_is_retried_then_surfaces():
+    session = FakeSession([FakeResponse(500, {"detail": "boom"}) for _ in range(3)])
+    with pytest.raises(errors_mod.HiggsfieldError) as caught:
+        make_api(session).submit("m", {"prompt": "x"})
+    assert caught.value.kind == "api_error"
+    assert len(session.calls) == 3
+
+
+def test_transport_timeout_becomes_timeout():
+    session = FakeSession([requests.Timeout("slow") for _ in range(3)])
+    with pytest.raises(errors_mod.HiggsfieldError) as caught:
+        make_api(session).submit("m", {"prompt": "x"})
+    assert caught.value.kind == "timeout"
+
+
+def test_non_json_success_is_invalid_response():
+    session = FakeSession([FakeResponse(200, None, text="<html>oops</html>")])
+    with pytest.raises(errors_mod.HiggsfieldError) as caught:
+        make_api(session).submit("m", {"prompt": "x"})
+    assert caught.value.kind == "invalid_response"
+
+
+def test_estimate_returns_usd_and_tolerates_404():
+    session = FakeSession(
+        [FakeResponse(200, {"cost_usd": 0.12}), FakeResponse(404, {"detail": "no estimator"})]
+    )
+    api = make_api(session)
+    assert api.estimate("kling-video/x", {"prompt": "x"}) == 0.12
+    assert api.estimate("kling-video/x", {"prompt": "x"}) is None
+    assert session.calls[0]["url"].endswith("/estimate/kling-video/x")
+
+
+def test_upload_flow_puts_bytes_and_returns_public_url():
+    session = FakeSession(
+        [
+            FakeResponse(
+                200,
+                {"upload_url": "https://s3/put", "public_url": "https://cdn/ref.png"},
+            ),
+            FakeResponse(200, {}),
+        ]
+    )
+    raw = b"\x89PNG-fake"
+    url = make_api(session).upload_file(raw, "ref.png", "image/png")
+    assert url == "https://cdn/ref.png"
+    assert session.calls[0]["url"].endswith("/files/generate-upload-url")
+    assert session.calls[0]["json"]["content_type"] == "image/png"
+    assert session.puts[0]["data"] == raw
+    assert session.puts[0]["headers"]["Content-Type"] == "image/png"
+
+
+def test_upload_failure_without_public_url_is_invalid_response():
+    session = FakeSession([FakeResponse(200, {"upload_url": "https://s3/put"}), FakeResponse(200)])
+    with pytest.raises(errors_mod.HiggsfieldError) as caught:
+        make_api(session).upload_file(b"x", "ref.png", "image/png")
+    assert caught.value.kind == "invalid_response"
+
+
+def test_data_uri_reference_is_uploaded():
+    blob = b"image-bytes"
+    encoded = base64.b64encode(blob).decode()
+    session = FakeSession(
+        [
+            FakeResponse(200, {"upload_url": "https://s3/put", "public_url": "https://cdn/a.png"}),
+            FakeResponse(200),
+        ]
+    )
+    url = make_api(session).reference_url(f"data:image/png;base64,{encoded}")
+    assert url == "https://cdn/a.png"
+    assert session.puts[0]["data"] == blob
+
+
+def test_local_path_reference_is_uploaded(tmp_path):
+    image = tmp_path / "shot.png"
+    image.write_bytes(b"png")
+    session = FakeSession(
+        [
+            FakeResponse(200, {"upload_url": "https://s3/put", "public_url": "https://cdn/s.png"}),
+            FakeResponse(200),
+        ]
+    )
+    assert make_api(session).reference_url(str(image)) == "https://cdn/s.png"
+
+
+def test_https_reference_passes_through_untouched():
+    session = FakeSession([])
+    assert make_api(session).reference_url("https://cdn/x.png") == "https://cdn/x.png"
+    assert session.calls == []
+
+
+def test_unknown_reference_shape_is_invalid_input():
+    session = FakeSession([])
+    with pytest.raises(errors_mod.HiggsfieldError) as caught:
+        make_api(session).reference_url("not-a-path")
+    assert caught.value.kind == "invalid_input"
+
+
+def test_extract_media_reads_video_and_result_shapes():
+    assert api_mod.extract_media({"video": {"url": "https://v/1.mp4"}}, "video") == "https://v/1.mp4"
+    assert api_mod.extract_media({"results": [{"result_url": "https://i/1.png"}]}, "image") == (
+        "https://i/1.png"
+    )
+    with pytest.raises(errors_mod.HiggsfieldError):
+        api_mod.extract_media({"status": "completed"}, "image")
+
+
+def test_cost_of_finds_nested_estimates():
+    assert api_mod.cost_of({"estimate": {"cost": 0.5}}) == 0.5
+    assert api_mod.cost_of({"credits": 3}) is None

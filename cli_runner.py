@@ -19,8 +19,9 @@ import os
 import shutil
 import subprocess
 import tempfile
+from collections.abc import Callable, Sequence
 from pathlib import Path
-from typing import Any, Callable, Optional, Sequence
+from typing import Any
 
 from .api_client import cost_of
 from .catalog import IMAGE, ModelSpec
@@ -50,8 +51,8 @@ class HiggsfieldCLI:
         binary: str,
         *,
         timeout_s: float = 1200.0,
-        runner: Optional[Runner] = None,
-        temp_dir: Optional[str] = None,
+        runner: Runner | None = None,
+        temp_dir: str | None = None,
     ) -> None:
         self.binary = binary
         self.timeout_s = timeout_s
@@ -61,7 +62,7 @@ class HiggsfieldCLI:
     # -- basic --------------------------------------------------------------
 
     @staticmethod
-    def find(binary_path: str = "") -> Optional[str]:
+    def find(binary_path: str = "") -> str | None:
         """``cli_path`` setting when executable, else ``higgsfield`` on ``PATH``."""
         if binary_path:
             candidate = Path(binary_path).expanduser()
@@ -117,15 +118,15 @@ class HiggsfieldCLI:
         *,
         prompt: str,
         aspect_ratio: str,
-        resolution: Optional[str] = None,
-        duration: Optional[int] = None,
-        image_url: Optional[str] = None,
-        reference_image_urls: Optional[list[str]] = None,
-        negative_prompt: Optional[str] = None,
-        audio: Optional[bool] = None,
-        seed: Optional[int] = None,
-        params: Optional[dict[str, Any]] = None,
-        timeout_s: Optional[float] = None,
+        resolution: str | None = None,
+        duration: int | None = None,
+        image_url: str | None = None,
+        reference_image_urls: list[str] | None = None,
+        negative_prompt: str | None = None,
+        audio: bool | None = None,
+        seed: int | None = None,
+        params: dict[str, Any] | None = None,
+        timeout_s: float | None = None,
     ) -> dict[str, Any]:
         """Run one ``generate create ... --wait --json`` and return the parsed job."""
         timeout = float(timeout_s or self.timeout_s)
@@ -154,7 +155,7 @@ class HiggsfieldCLI:
             raise _failure_from_output(code, out, err)
         return _parse_job(out, err)
 
-    def cost(self, spec: ModelSpec, *, prompt: str = "") -> Optional[float]:
+    def cost(self, spec: ModelSpec, *, prompt: str = "") -> float | None:
         """Best-effort preflight via ``higgsfield generate cost``; ``None`` if unpriced."""
         argv = ["generate", "cost", spec.id, "--json"]
         if prompt:
@@ -168,7 +169,7 @@ class HiggsfieldCLI:
         body = _loads(out)
         return cost_of(body) if isinstance(body, dict) else None
 
-    def logged_in(self) -> Optional[bool]:
+    def logged_in(self) -> bool | None:
         """``True``/``False`` from ``model list``; ``None`` when the check itself failed."""
         try:
             code, out, err = self._exec(["model", "list", "--json"], 60.0)
@@ -183,9 +184,9 @@ class HiggsfieldCLI:
     def _media_flags(
         self,
         spec: ModelSpec,
-        staging: "_Staging",
-        image_url: Optional[str],
-        reference_image_urls: Optional[list[str]],
+        staging: _Staging,
+        image_url: str | None,
+        reference_image_urls: list[str] | None,
     ) -> list[str]:
         sources = [value for value in (image_url, *(reference_image_urls or [])) if value]
         if not sources:
@@ -206,9 +207,9 @@ class HiggsfieldCLI:
 class _Staging:
     """Materialises ``data:`` URIs into files the CLI can upload, then cleans up."""
 
-    def __init__(self, base_dir: Optional[str]) -> None:
+    def __init__(self, base_dir: str | None) -> None:
         self._base = base_dir
-        self._root: Optional[str] = None
+        self._root: str | None = None
 
     def materialise(self, value: str, index: int) -> str:
         if not value.startswith("data:"):

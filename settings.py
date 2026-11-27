@@ -15,12 +15,13 @@ The key is read through Hermes' secret scope, never from a file or
 from __future__ import annotations
 
 import shutil
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
-from typing import Any, Callable, Mapping, Optional
+from typing import Any
 
 from agent.secret_scope import get_secret_str
 
-from .catalog import IMAGE, ModelSpec, VIDEO, catalog, default_model
+from .catalog import IMAGE, ModelSpec, catalog, default_model
 
 API_KEY_ENV = "HIGGSFIELD_API_KEY"
 DEFAULT_BINARY = "higgsfield"
@@ -60,7 +61,7 @@ class Settings:
     # -- construction -------------------------------------------------------
 
     @classmethod
-    def load(cls, get: Getter, *, use_secret_scope: bool = True) -> "Settings":
+    def load(cls, get: Getter, *, use_secret_scope: bool = True) -> Settings:
         """Build from ``get``; the key also comes from the secret scope by default."""
         mode = str(get("auth_mode", "auto") or "auto").strip().lower()
         raw_params = _as_dict(get("model_params", {}))
@@ -84,18 +85,18 @@ class Settings:
         return bool(self.api_key)
 
     @property
-    def binary(self) -> Optional[str]:
+    def binary(self) -> str | None:
         """Absolute path to the CLI, or ``None``. ``shutil.which`` only: no spawn."""
         if self.cli_path:
             return self.cli_path if _is_executable(self.cli_path) else None
         return shutil.which(DEFAULT_BINARY)
 
     @property
-    def mode(self) -> Optional[str]:
+    def mode(self) -> str | None:
         """The route to use, or ``None`` when nothing is configured."""
         return self.availability()[0]
 
-    def availability(self) -> tuple[Optional[str], str]:
+    def availability(self) -> tuple[str | None, str]:
         """``(mode, reason)`` — the reason is the fix line shown by ``status``."""
         if self.auth_mode == "api":
             if self.has_key:
@@ -123,7 +124,7 @@ class Settings:
 
     # -- models -------------------------------------------------------------
 
-    def resolve_model(self, kind: str, requested: Optional[str] = None) -> ModelSpec:
+    def resolve_model(self, kind: str, requested: str | None = None) -> ModelSpec:
         """Plugin setting > the tool's configured model (when it is ours) > default."""
         mode = self.mode or "cli"
         models = catalog(mode, kind)

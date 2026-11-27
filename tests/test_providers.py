@@ -1,0 +1,311 @@
+"""Provider behaviour: both routes, error mapping, cost cap, capabilities."""
+
+from __future__ import annotations
+
+import pytest
+from _bootstrap import PLUGIN
+from fakes import FakeResponse, FakeSession
+
+providers = PLUGIN.providers
+api_mod = PLUGIN.api_client
+catalog = PLUGIN.catalog
+
+
+class Clock:
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.now += seconds
+
+
+def patch_api(monkeypatch, script):
+    session = FakeSession(script)
+    clock = Clock()
+
+    def factory(api_key, **kwargs):
+        return api_mod.HiggsfieldAPI(
+            api_key,
+            session=session,
+            sleep=clock.sleep,
+            monotonic=clock.monotonic,
+            jitter=lambda: 0.0,
+        )
+
+    monkeypatch.setattr(providers, "HiggsfieldAPI", factory)
+    monkeypatch.setattr(
+        providers, "save_url_image", lambda url, prefix="image": f"/cache/{prefix}.png"
+    )
+    monkeypatch.setattr(
+        providers, "save_url_video", lambda url, prefix="video": f"/cache/{prefix}.mp4"
+    )
+    return session
+
+
+def api_settings(getter, **extra):
+    return getter({"auth_mode": "api", "api_key": "kid:secret", **extra})
+
+
+def test_image_api_happy_path(monkeypatch, getter):
+    session = patch_api(
+        monkeypatch,
+        [
+            FakeResponse(200, {"request_id": "r1", "status_url": "https://api/s/1"}),
+            FakeResponse(
+                200,
+                {
+                    "status": "completed",
+                    "images": [{"url": "https://cdn/out.png"}],
+                    "cost_usd": 0.04,
+                },
+            ),
+        ],
+    )
+    provider = providers.HiggsfieldImageProvider(api_settings(getter))
+    result = provider.generate("a cat", "square")
+    assert result["success"] is True
+    assert result["image"] == "/cache/higgsfield.png"
+    assert result["model"] == catalog.API_DEFAULT_IMAGE
+    assert result["modality"] == "text"
+    assert result["url"] == "https://cdn/out.png"
+    assert result["mode"] == "api"
+    assert result["cost_usd"] == 0.04
+    body = session.calls[0]["json"]
+    assert body["prompt"] == "a cat"
+    assert body["aspect_ratio"] == "1:1"
+
+
+def test_image_with_a_reference_is_an_edit(monkeypatch, getter):
+    session = patch_api(
+        monkeypatch,
+        [
+            FakeResponse(200, {"request_id": "r1", "status_url": "https://api/s/1"}),
+            FakeResponse(200, {"status": "completed", "images": ["https://cdn/out.png"]}),
+        ],
+    )
+    provider = providers.HiggsfieldImageProvider(api_settings(getter))
+    result = provider.generate(
+        "make it blue", "landscape", image_url="https://cdn/in.png"
+    )
+    assert result["success"] is True
+    assert result["modality"] == "image"
+    assert session.calls[0]["json"]["image_url"] == "https://cdn/in.png"
+
+
+def test_401_is_reported_as_auth_required(monkeypatch, getter):
+    patch_api(monkeypatch, [FakeResponse(401, {"detail": "bad key"})])
+    provider = providers.HiggsfieldImageProvider(api_settings(getter))
+    result = provider.generate("x")
+    assert result["success"] is False
+    assert result["error_type"] == "auth_required"
+    assert "bad key" in result["error"]
+
+
+def test_nsfw_job_is_content_policy(monkeypatch, getter):
+    patch_api(
+        monkeypatch,
+        [
+            FakeResponse(200, {"request_id": "r1", "status_url": "https://api/s/1"}),
+            FakeResponse(200, {"status": "nsfw"}),
+        ],
+    )
+    provider = providers.HiggsfieldImageProvider(api_settings(getter))
+    result = provider.generate("x")
+    assert result["error_type"] == "content_policy"
+
+
+def test_cost_cap_refuses_before_submitting(monkeypatch, getter):
+    session = patch_api(monkeypatch, [FakeResponse(200, {"cost_usd": 0.9})])
+    provider = providers.HiggsfieldImageProvider(api_settings(getter, max_cost_usd=0.25))
+    result = provider.generate("x")
+    assert result["success"] is False
+    assert result["error_type"] == "cost_limit"
+    assert "0.90" in result["error"]
+    assert len(session.calls) == 1  # only the estimate; nothing was submitted
+
+
+def test_cost_cap_lets_an_affordable_job_through(monkeypatch, getter):
+    session = patch_api(
+        monkeypatch,
+        [
+            FakeResponse(200, {"cost_usd": 0.05}),
+            FakeResponse(200, {"request_id": "r1", "status_url": "https://api/s/1"}),
+            FakeResponse(200, {"status": "completed", "images": ["https://cdn/o.png"]}),
+        ],
+    )
+    provider = providers.HiggsfieldImageProvider(api_settings(getter, max_cost_usd=0.25))
+    assert provider.generate("x")["success"] is True
+    assert len(session.calls) == 3
+
+
+def test_without_credentials_the_provider_is_unavailable(getter):
+    get = getter({"auth_mode": "api"})
+    provider = providers.HiggsfieldImageProvider(get)
+    assert provider.is_available() is False
+    result = provider.generate("x")
+    assert result["error_type"] == "auth_required"
+    assert "no key" in result["error"]
+
+
+def test_video_api_happy_path(monkeypatch, getter):
+    session = patch_api(
+        monkeypatch,
+        [
+            FakeResponse(200, {"request_id": "r1", "status_url": "https://api/s/1"}),
+            FakeResponse(200, {"status": "completed", "video": {"url": "https://cdn/v.mp4"}}),
+        ],
+    )
+    provider = providers.HiggsfieldVideoProvider(api_settings(getter))
+    result = provider.generate("waves", duration=10, aspect_ratio="9:16")
+    assert result["success"] is True
+    assert result["video"] == "/cache/higgsfield.mp4"
+    assert result["duration"] == 10
+    assert result["model"] == catalog.API_DEFAULT_VIDEO
+    body = session.calls[0]["json"]
+    assert body["duration"] == 10
+    assert body["aspect_ratio"] == "9:16"
+
+
+def test_video_image_to_video_uploads_data_uris(monkeypatch, getter):
+    session = patch_api(
+        monkeypatch,
+        [
+            FakeResponse(200, {"upload_url": "https://s3/p", "public_url": "https://cdn/s.png"}),
+            FakeResponse(200),
+            FakeResponse(200, {"request_id": "r1", "status_url": "https://api/s/1"}),
+            FakeResponse(200, {"status": "completed", "video": {"url": "https://cdn/v.mp4"}}),
+        ],
+    )
+    provider = providers.HiggsfieldVideoProvider(
+        api_settings(getter, video_model="kling-video/v2.5-turbo/pro/image-to-video")
+    )
+    result = provider.generate("pan left", image_url="data:image/png;base64,cG5n")
+    assert result["success"] is True
+    assert result["modality"] == "image"
+    submit = [c for c in session.calls if c["method"] == "POST"][-1]
+    assert submit["json"]["image_url"] == "https://cdn/s.png"
+
+
+def test_cli_route_delegates_to_the_binary(monkeypatch, getter):
+    calls = {}
+
+    class StubCLI:
+        def __init__(self, binary, timeout_s=1200):
+            calls["binary"] = binary
+            calls["timeout"] = timeout_s
+
+        def cost(self, spec, prompt=""):
+            return 0.1
+
+        def generate(self, spec, **kwargs):
+            calls["spec"] = spec.id
+            calls["kwargs"] = kwargs
+            return {
+                "status": "completed",
+                "images": [{"url": "https://cdn/cli.png"}],
+                "id": "job-7",
+            }
+
+    monkeypatch.setattr(providers, "HiggsfieldCLI", StubCLI)
+    monkeypatch.setattr(
+        providers, "save_url_image", lambda url, prefix="image": "/cache/cli.png"
+    )
+    get = getter({"auth_mode": "cli", "cli_path": "", "image_model": "flux_2"})
+    provider = providers.HiggsfieldImageProvider(get)
+    result = provider.generate("a poster", "portrait")
+    assert result["success"] is True
+    assert result["model"] == "flux_2"
+    assert result["job_id"] == "job-7"
+    assert calls["spec"] == "flux_2"
+    assert calls["kwargs"]["aspect_ratio"] == "9:16"
+    assert calls["kwargs"]["params"]["variant"] == "pro"
+
+
+def test_unfetchable_result_falls_back_to_the_url(monkeypatch, getter):
+    patch_api(
+        monkeypatch,
+        [
+            FakeResponse(200, {"request_id": "r1", "status_url": "https://api/s/1"}),
+            FakeResponse(200, {"status": "completed", "images": ["https://cdn/o.png"]}),
+        ],
+    )
+
+    def broken(url, prefix="image"):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(providers, "save_url_image", broken)
+    provider = providers.HiggsfieldImageProvider(api_settings(getter))
+    assert provider.generate("x")["image"] == "https://cdn/o.png"
+
+
+def test_image_capabilities_are_honest(getter):
+    caps = providers.HiggsfieldImageProvider(getter({})).capabilities()
+    assert caps["modalities"] == ["text", "image"]
+    assert caps["max_reference_images"] == 16
+    assert caps["creative_controls"] == ["resolution"]
+
+
+def test_video_capabilities_follow_the_route(getter):
+    api_caps = providers.HiggsfieldVideoProvider(
+        getter({"auth_mode": "api", "api_key": "k:s"})
+    ).capabilities()
+    assert api_caps["max_duration"] == 10
+    assert api_caps["min_duration"] == 5
+    assert api_caps["supports_audio"] is False
+    assert api_caps["supports_seed"] is False
+
+    cli_caps = providers.HiggsfieldVideoProvider(getter({"auth_mode": "cli"})).capabilities()
+    assert cli_caps["max_duration"] == 12
+    assert cli_caps["supports_audio"] is True
+    assert cli_caps["supports_upscale"] is False
+
+
+def test_capabilities_satisfy_the_video_schema_contract(getter):
+    from agent.video_gen_provider import VideoGenProvider
+
+    class _Dummy(VideoGenProvider):
+        @property
+        def name(self):
+            return "dummy"
+
+        def generate(self, *args, **kwargs):
+            return {}
+
+    default = _Dummy().capabilities()
+    caps = providers.HiggsfieldVideoProvider(getter({"auth_mode": "cli"})).capabilities()
+    assert set(default) == set(caps)
+    assert caps["min_duration"] <= caps["max_duration"]
+    assert caps["max_reference_images"] >= 0
+
+
+def test_list_models_and_default_model_are_route_scoped(getter):
+    get = getter({"auth_mode": "cli"})
+    provider = providers.HiggsfieldImageProvider(get)
+    ids = [row["id"] for row in provider.list_models()]
+    assert "gpt_image_2_5" in ids
+    assert "higgsfield-ai/soul/v2/standard" not in ids
+    assert provider.default_model() == catalog.CLI_DEFAULT_IMAGE
+
+    api_provider = providers.HiggsfieldImageProvider(
+        getter({"auth_mode": "api", "api_key": "k:s"})
+    )
+    assert api_provider.default_model() == catalog.API_DEFAULT_IMAGE
+
+
+def test_setup_schema_points_at_the_console_and_the_wizard(getter):
+    schema = providers.HiggsfieldImageProvider(getter({})).get_setup_schema()
+    assert schema["name"] == "Higgsfield"
+    assert schema["env_vars"][0]["key"] == "HIGGSFIELD_API_KEY"
+    assert "console.higgsfield.ai" in schema["env_vars"][0]["url"]
+    assert "hermes higgsfield setup" in schema["tag"]
+
+
+@pytest.mark.parametrize("prompt", ["", " "])
+def test_empty_prompt_is_rejected_by_the_tool_layer(prompt, getter):
+    # The providers trust the host's validation; a blank prompt must still not
+    # reach the network. Without credentials it fails before any call.
+    provider = providers.HiggsfieldImageProvider(getter({"auth_mode": "api"}))
+    assert provider.generate(prompt)["success"] is False

@@ -23,8 +23,9 @@ import mimetypes
 import random
 import time
 import uuid
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any
 
 import requests
 
@@ -39,6 +40,9 @@ _READ_TIMEOUT = 90.0
 _SUBMIT_ATTEMPTS = 3
 _POLL_ATTEMPTS = 3
 _RETRY_STATUSES = frozenset({408, 425, 429, 500, 502, 503, 504})
+# Retrying these cannot help: the account is out of money, the queue is capped,
+# or the prompt was refused. Surface the fix immediately instead.
+_NO_RETRY_KINDS = frozenset({"account_queue_full", "insufficient_balance", "content_policy"})
 _POLL_INITIAL_S = 2.0
 _POLL_MAX_S = 10.0
 _POLL_GROWTH = 1.4
@@ -67,10 +71,10 @@ class HiggsfieldAPI:
         api_key: str,
         *,
         base_url: str = BASE_URL,
-        session: Optional[requests.Session] = None,
+        session: requests.Session | None = None,
         sleep: Callable[[float], None] = time.sleep,
         monotonic: Callable[[], float] = time.monotonic,
-        jitter: Optional[Callable[[], float]] = None,
+        jitter: Callable[[], float] | None = None,
     ) -> None:
         self._api_key = (api_key or "").strip()
         self.base_url = (base_url or BASE_URL).rstrip("/")
@@ -87,7 +91,7 @@ class HiggsfieldAPI:
         if self._owned:
             self.session.close()
 
-    def _headers(self, idempotency_key: Optional[str]) -> dict[str, str]:
+    def _headers(self, idempotency_key: str | None) -> dict[str, str]:
         headers = {
             "Authorization": f"Key {self._api_key}",
             "Accept": "application/json",
@@ -102,7 +106,7 @@ class HiggsfieldAPI:
             return path
         return f"{self.base_url}/{path.lstrip('/')}"
 
-    def _backoff(self, attempt: int, retry_after: Optional[float]) -> float:
+    def _backoff(self, attempt: int, retry_after: float | None) -> float:
         if retry_after is not None and retry_after > 0:
             return min(retry_after, 60.0) + self._jitter()
         return min(2.0 * (2**attempt), 30.0) + self._jitter()
@@ -112,13 +116,13 @@ class HiggsfieldAPI:
         method: str,
         path: str,
         *,
-        body: Optional[dict[str, Any]] = None,
-        idempotency_key: Optional[str] = None,
+        body: dict[str, Any] | None = None,
+        idempotency_key: str | None = None,
         attempts: int = _SUBMIT_ATTEMPTS,
     ) -> dict[str, Any]:
         """One call with bounded retries on 408/429/5xx and transport errors."""
         url = self._url(path)
-        last: Optional[HiggsfieldError] = None
+        last: HiggsfieldError | None = None
         for attempt in range(max(1, attempts)):
             try:
                 response = self.session.request(
@@ -143,6 +147,8 @@ class HiggsfieldAPI:
                 if response.status_code < 400:
                     return _payload(response)
                 failure = _error_from_response(response)
+                if failure.kind in _NO_RETRY_KINDS:
+                    raise failure
                 if response.status_code not in _RETRY_STATUSES or attempt == attempts - 1:
                     raise failure
                 last = failure
@@ -157,7 +163,7 @@ class HiggsfieldAPI:
         model_path: str,
         payload: dict[str, Any],
         *,
-        idempotency_key: Optional[str] = None,
+        idempotency_key: str | None = None,
     ) -> dict[str, Any]:
         """``POST /<model_path>`` → the job envelope (``request_id``, ``status_url``)."""
         key = idempotency_key or str(uuid.uuid4())
@@ -210,7 +216,7 @@ class HiggsfieldAPI:
             self._sleep(min(interval, remaining))
             interval = min(interval * _POLL_GROWTH, _POLL_MAX_S)
 
-    def estimate(self, model_path: str, payload: dict[str, Any]) -> Optional[float]:
+    def estimate(self, model_path: str, payload: dict[str, Any]) -> float | None:
         """Preflight cost in USD, or ``None`` when the endpoint does not price it."""
         try:
             body = self._send(
@@ -384,7 +390,7 @@ def _job_detail(body: dict[str, Any]) -> str:
     return ""
 
 
-def cost_of(body: dict[str, Any]) -> Optional[float]:
+def cost_of(body: dict[str, Any]) -> float | None:
     """Find a USD estimate under any of the names the API has used."""
     for key in ("cost_usd", "total_cost_usd", "cost", "total_cost", "price_usd", "price"):
         value = body.get(key)

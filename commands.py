@@ -12,7 +12,8 @@ and afterwards only ever shown masked.
 from __future__ import annotations
 
 import sys
-from typing import Any, Callable, Sequence
+from collections.abc import Callable, Sequence
+from typing import Any
 
 from .catalog import IMAGE, VIDEO, ModelSpec, catalog
 from .cli_runner import HiggsfieldCLI
@@ -182,15 +183,15 @@ def _model_line(spec: ModelSpec, settings: Settings) -> str:
 
 def _model_text(settings: Settings, rest: Sequence[str], ctx: Any) -> str:
     if len(rest) < 2:
-        return "Usage: `/higgsfield model image|video <id>` (see `models`)."
+        return "✗ Usage: `/higgsfield model image|video <id>` (see `models`)."
     kind, model_id = rest[0].lower(), rest[1]
     if kind not in (IMAGE, VIDEO):
-        return f"Unknown kind {kind!r}; use `image` or `video`."
+        return f"✗ Unknown kind {kind!r}; use `image` or `video`."
     mode = settings.mode or "cli"
     models = catalog(mode, kind)
     if model_id not in models:
         known = ", ".join(sorted(models))
-        return f"{model_id!r} is not a {mode} {kind} model. Known ids: {known}."
+        return f"✗ {model_id!r} is not a {mode} {kind} model. Known ids: {known}."
     ctx.set_config(f"{kind}_model", model_id)
     spec = models[model_id]
     return (
@@ -228,7 +229,7 @@ def _setup_text(ctx: Any, get: Getter) -> str:
             "Run `hermes higgsfield setup` from a shell, or use "
             "`hermes higgsfield mode api|cli` and `hermes higgsfield model ...`."
         )
-    from hermes_cli.setup import prompt_choice, prompt_yes_no
+    from hermes_cli.setup import prompt_choice
 
     settings = Settings.load(get)
     mode, reason = settings.availability()
@@ -370,7 +371,7 @@ def _split(raw: str) -> list[str]:
 
 
 def _failed(text: str) -> bool:
-    return text.lstrip().startswith(("✗", "Unknown verb", "Unknown kind", "Usage:"))
+    return text.lstrip().startswith(("✗", "Unknown verb"))
 
 
 def _configured_providers() -> dict[str, str]:

@@ -7,8 +7,6 @@ instead of a raw HTTP status or a Go CLI exit code.
 
 from __future__ import annotations
 
-from typing import Optional
-
 
 class HiggsfieldError(Exception):
     """A generation failure with a stable ``error_type`` for the tool result."""
@@ -18,8 +16,8 @@ class HiggsfieldError(Exception):
         message: str,
         kind: str = "provider_error",
         *,
-        status: Optional[int] = None,
-        retry_after: Optional[float] = None,
+        status: int | None = None,
+        retry_after: float | None = None,
         hint: str = "",
     ) -> None:
         super().__init__(message)

@@ -12,10 +12,9 @@ these, and claiming a feature a route cannot honour is worse than omitting it.
 from __future__ import annotations
 
 import logging
-from typing import Any, Callable, Optional
+from typing import Any
 
 import httpx
-
 from agent.image_gen_provider import (
     ImageGenProvider,
     error_response,
@@ -24,8 +23,12 @@ from agent.image_gen_provider import (
 )
 from agent.video_gen_provider import (
     VideoGenProvider,
-    error_response as video_error_response,
     save_url_video,
+)
+from agent.video_gen_provider import (
+    error_response as video_error_response,
+)
+from agent.video_gen_provider import (
     success_response as video_success_response,
 )
 
@@ -122,7 +125,7 @@ def _error(
     )
 
 
-def _guard_cost(settings: Settings, estimate: Optional[float], kind: str) -> None:
+def _guard_cost(settings: Settings, estimate: float | None, kind: str) -> None:
     """Refuse a job priced above ``max_cost_usd`` (0 disables the check)."""
     cap = settings.max_cost_usd
     if not cap or estimate is None:
@@ -177,7 +180,7 @@ class HiggsfieldImageProvider(_HiggsfieldBase, ImageGenProvider):
         mode = self.settings().mode or "cli"
         return [spec.row() for spec in catalog(mode, IMAGE).values()]
 
-    def default_model(self) -> Optional[str]:
+    def default_model(self) -> str | None:
         mode = self.settings().mode or "cli"
         return default_model(mode, IMAGE)
 
@@ -193,8 +196,8 @@ class HiggsfieldImageProvider(_HiggsfieldBase, ImageGenProvider):
         prompt: str,
         aspect_ratio: str = "landscape",
         *,
-        image_url: Optional[str] = None,
-        reference_image_urls: Optional[list[str]] = None,
+        image_url: str | None = None,
+        reference_image_urls: list[str] | None = None,
         **kwargs: Any,
     ) -> dict[str, Any]:
         settings = self.settings()
@@ -232,7 +235,7 @@ class HiggsfieldImageProvider(_HiggsfieldBase, ImageGenProvider):
         spec: ModelSpec,
         prompt: str,
         aspect: str,
-        resolution: Optional[str],
+        resolution: str | None,
         sources: list[str],
     ) -> dict[str, Any]:
         client = HiggsfieldAPI(settings.api_key)
@@ -261,7 +264,7 @@ class HiggsfieldImageProvider(_HiggsfieldBase, ImageGenProvider):
         spec: ModelSpec,
         prompt: str,
         aspect: str,
-        resolution: Optional[str],
+        resolution: str | None,
         sources: list[str],
     ) -> dict[str, Any]:
         cli = HiggsfieldCLI(settings.binary or "", timeout_s=settings.cli_timeout_s)
@@ -289,7 +292,7 @@ class HiggsfieldVideoProvider(_HiggsfieldBase, VideoGenProvider):
         mode = self.settings().mode or "cli"
         return [spec.row() for spec in catalog(mode, VIDEO).values()]
 
-    def default_model(self) -> Optional[str]:
+    def default_model(self) -> str | None:
         mode = self.settings().mode or "cli"
         return default_model(mode, VIDEO)
 
@@ -326,15 +329,15 @@ class HiggsfieldVideoProvider(_HiggsfieldBase, VideoGenProvider):
         self,
         prompt: str,
         *,
-        model: Optional[str] = None,
-        image_url: Optional[str] = None,
-        reference_image_urls: Optional[list[str]] = None,
-        duration: Optional[int] = None,
+        model: str | None = None,
+        image_url: str | None = None,
+        reference_image_urls: list[str] | None = None,
+        duration: int | None = None,
         aspect_ratio: str = "16:9",
         resolution: str = "720p",
-        negative_prompt: Optional[str] = None,
-        audio: Optional[bool] = None,
-        seed: Optional[int] = None,
+        negative_prompt: str | None = None,
+        audio: bool | None = None,
+        seed: int | None = None,
         **kwargs: Any,
     ) -> dict[str, Any]:
         settings = self.settings()

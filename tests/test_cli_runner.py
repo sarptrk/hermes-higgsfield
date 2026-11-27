@@ -1,0 +1,224 @@
+"""CLI route: argv shaping, JSON parsing, login/timeout/binary failures."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+from pathlib import Path
+
+import pytest
+from _bootstrap import PLUGIN
+from fakes import FakeCompleted
+
+cli_mod = PLUGIN.cli_runner
+errors_mod = PLUGIN.errors
+catalog = PLUGIN.catalog
+
+BINARY = "/usr/local/bin/higgsfield"
+
+
+class Recorder:
+    """Captures each spawn and returns a scripted result."""
+
+    def __init__(self, result: FakeCompleted, on_call=None) -> None:
+        self.result = result
+        self.calls: list[tuple[list[str], dict]] = []
+        self.on_call = on_call
+
+    def __call__(self, argv, **kwargs):
+        self.calls.append((argv, kwargs))
+        if self.on_call:
+            self.on_call(argv)
+        return self.result
+
+
+def make_cli(recorder, **kwargs):
+    return cli_mod.HiggsfieldCLI(BINARY, runner=recorder, **kwargs)
+
+
+def image_spec(model_id="gpt_image_2_5"):
+    return catalog.CLI_IMAGE_MODELS[model_id]
+
+
+def video_spec(model_id="seedance_2_5"):
+    return catalog.CLI_VIDEO_MODELS[model_id]
+
+
+def test_image_argv_is_complete_and_telemetry_is_off():
+    payload = {"id": "job-1", "status": "completed", "images": [{"url": "https://cdn/1.png"}]}
+    recorder = Recorder(FakeCompleted(0, json.dumps(payload)))
+    cli = make_cli(recorder, timeout_s=600)
+    job = cli.generate(
+        image_spec(),
+        prompt="a cat",
+        aspect_ratio="16:9",
+        resolution="2k",
+        params={"quality": "high"},
+    )
+    argv, kwargs = recorder.calls[0]
+    assert argv[:5] == [BINARY, "generate", "create", "gpt_image_2_5", "--prompt"]
+    assert "a cat" in argv
+    assert argv[argv.index("--aspect_ratio") + 1] == "16:9"
+    assert argv[argv.index("--resolution") + 1] == "2k"
+    assert argv[argv.index("--quality") + 1] == "high"
+    assert argv[-4:] == ["--wait", "--wait-timeout", "600", "--json"]
+    assert kwargs["env"]["HIGGSFIELD_DISABLE_TELEMETRY"] == "1"
+    assert kwargs["timeout"] == 630.0
+    assert kwargs["check"] is False
+    assert job["images"][0]["url"] == "https://cdn/1.png"
+
+
+def test_video_argv_uses_start_image_and_sound():
+    payload = {"status": "completed", "video": {"url": "https://cdn/1.mp4"}}
+    recorder = Recorder(FakeCompleted(0, json.dumps(payload)))
+    make_cli(recorder).generate(
+        video_spec("kling3_0"),
+        prompt="a wave",
+        aspect_ratio="9:16",
+        duration=10,
+        image_url="https://cdn/start.png",
+        audio=True,
+    )
+    argv = recorder.calls[0][0]
+    assert argv[argv.index("--start-image") + 1] == "https://cdn/start.png"
+    assert argv[argv.index("--duration") + 1] == "10"
+    assert argv[argv.index("--sound") + 1] == "on"
+
+
+def test_banner_before_json_is_tolerated():
+    stdout = 'cue: submitting\n{"status": "completed", "results": [{"url": "https://cdn/a.png"}]}'
+    recorder = Recorder(FakeCompleted(0, stdout))
+    job = make_cli(recorder).generate(image_spec(), prompt="x", aspect_ratio="1:1")
+    assert job["results"][0]["url"] == "https://cdn/a.png"
+
+
+def test_nested_job_object_is_unwrapped():
+    payload = {"job": {"id": "j1", "status": "completed", "video": {"url": "https://v/1.mp4"}}}
+    recorder = Recorder(FakeCompleted(0, json.dumps(payload)))
+    job = make_cli(recorder).generate(video_spec(), prompt="x", aspect_ratio="16:9")
+    assert job["id"] == "j1"
+    assert job["video"]["url"] == "https://v/1.mp4"
+
+
+def test_unparseable_output_is_invalid_response():
+    recorder = Recorder(FakeCompleted(0, "all done!"))
+    with pytest.raises(errors_mod.HiggsfieldError) as caught:
+        make_cli(recorder).generate(image_spec(), prompt="x", aspect_ratio="1:1")
+    assert caught.value.kind == "invalid_response"
+
+
+@pytest.mark.parametrize(
+    "stdout,stderr",
+    [
+        ("", "Error: No workspace selected."),
+        ("Not authenticated.", ""),
+        ("", "Session expired."),
+        ("", "Error: higgsfield: request failed (no response received)\nHint: Run: hf auth login"),
+    ],
+)
+def test_not_logged_in_maps_to_auth_required(stdout, stderr):
+    recorder = Recorder(FakeCompleted(2, stdout, stderr))
+    with pytest.raises(errors_mod.HiggsfieldError) as caught:
+        make_cli(recorder).generate(image_spec(), prompt="x", aspect_ratio="1:1")
+    assert caught.value.kind == "auth_required"
+    assert "higgsfield auth login" in caught.value.hint
+
+
+def test_queue_full_and_balance_are_mapped():
+    queue = Recorder(FakeCompleted(1, "", "Error: account_queue_full"))
+    with pytest.raises(errors_mod.HiggsfieldError) as caught:
+        make_cli(queue).generate(image_spec(), prompt="x", aspect_ratio="1:1")
+    assert caught.value.kind == "account_queue_full"
+
+    balance = Recorder(FakeCompleted(1, "", "Error: insufficient balance"))
+    with pytest.raises(errors_mod.HiggsfieldError) as caught:
+        make_cli(balance).generate(image_spec(), prompt="x", aspect_ratio="1:1")
+    assert caught.value.kind == "insufficient_balance"
+
+
+def test_other_nonzero_exit_is_an_api_error_with_detail():
+    recorder = Recorder(FakeCompleted(1, "", "Error: aspect ratio 7:3 is not supported"))
+    with pytest.raises(errors_mod.HiggsfieldError) as caught:
+        make_cli(recorder).generate(image_spec(), prompt="x", aspect_ratio="7:3")
+    assert caught.value.kind == "api_error"
+    assert "7:3" in caught.value.message
+
+
+def test_subprocess_timeout_becomes_timeout():
+    def boom(argv, **kwargs):
+        raise subprocess.TimeoutExpired(argv, kwargs.get("timeout"))
+
+    with pytest.raises(errors_mod.HiggsfieldError) as caught:
+        make_cli(boom).generate(image_spec(), prompt="x", aspect_ratio="1:1", timeout_s=5)
+    assert caught.value.kind == "timeout"
+
+
+def test_missing_binary_is_missing_dependency():
+    def boom(argv, **kwargs):
+        raise FileNotFoundError("higgsfield")
+
+    with pytest.raises(errors_mod.HiggsfieldError) as caught:
+        make_cli(boom).generate(image_spec(), prompt="x", aspect_ratio="1:1")
+    assert caught.value.kind == "missing_dependency"
+    assert "npm install -g @higgsfield/cli" in caught.value.hint
+
+
+def test_find_returns_none_for_a_bad_path_and_ignores_an_empty_setting(monkeypatch):
+    assert cli_mod.HiggsfieldCLI.find("/definitely/not/here") is None
+    monkeypatch.setattr(cli_mod.shutil, "which", lambda name: "/opt/higgsfield")
+    assert cli_mod.HiggsfieldCLI.find("") == "/opt/higgsfield"
+
+
+def test_data_uri_is_staged_as_a_file_and_cleaned_up(tmp_path):
+    import base64
+
+    seen: list[str] = []
+
+    def inspect(argv):
+        for index, part in enumerate(argv):
+            if part == "--image":
+                path = Path(argv[index + 1])
+                seen.append(str(path))
+                assert path.is_file()
+                assert path.read_bytes() == b"png-bytes"
+
+    recorder = Recorder(FakeCompleted(0, '{"status": "completed"}'), on_call=inspect)
+    cli = make_cli(recorder, temp_dir=str(tmp_path))
+    encoded = base64.b64encode(b"png-bytes").decode()
+    cli.generate(
+        image_spec(), prompt="x", aspect_ratio="1:1", image_url=f"data:image/png;base64,{encoded}"
+    )
+    assert seen and not Path(seen[0]).exists()
+
+
+def test_cost_returns_usd_or_none():
+    recorder = Recorder(FakeCompleted(0, '{"cost_usd": 0.4}'))
+    assert make_cli(recorder).cost(image_spec()) == 0.4
+    assert recorder.calls[0][0][:4] == [BINARY, "generate", "cost", "gpt_image_2_5"]
+
+    failing = Recorder(FakeCompleted(1, "", "unsupported"))
+    assert make_cli(failing).cost(image_spec()) is None
+
+
+def test_logged_in_probe():
+    ok = Recorder(FakeCompleted(0, "[]"))
+    assert make_cli(ok).logged_in() is True
+    out = Recorder(FakeCompleted(2, "", "Error: No workspace selected."))
+    assert make_cli(out).logged_in() is False
+    unknown = Recorder(FakeCompleted(1, "", "network unreachable"))
+    assert make_cli(unknown).logged_in() is None
+
+
+def test_params_are_skipped_when_they_collide_with_first_class_flags():
+    recorder = Recorder(FakeCompleted(0, '{"status": "completed"}'))
+    make_cli(recorder).generate(
+        image_spec(),
+        prompt="x",
+        aspect_ratio="1:1",
+        resolution="1k",
+        params={"resolution": "4k", "prompt": "ignored", "quality": "high"},
+    )
+    argv = recorder.calls[0][0]
+    assert argv.count("--resolution") == 1
+    assert argv[argv.index("--resolution") + 1] == "1k"
+    assert "ignored" not in argv

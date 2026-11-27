@@ -1,0 +1,49 @@
+"""Fixtures shared by the suite; the fakes live in ``fakes.py``."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+from _bootstrap import PLUGIN
+
+
+@pytest.fixture(scope="session")
+def plugin():
+    return PLUGIN
+
+
+@pytest.fixture(scope="session")
+def modules():
+    return {
+        "settings": PLUGIN.settings,
+        "catalog": PLUGIN.catalog,
+        "errors": PLUGIN.errors,
+        "api": PLUGIN.api_client,
+        "cli": PLUGIN.cli_runner,
+        "providers": PLUGIN.providers,
+        "commands": PLUGIN.commands,
+    }
+
+
+@pytest.fixture(autouse=True)
+def no_live_secret(monkeypatch):
+    """Never read the operator's real API key while testing."""
+    monkeypatch.setattr(PLUGIN.settings, "get_secret_str", lambda name: "")
+    return None
+
+
+@pytest.fixture
+def getter():
+    """A ``Settings.load``-compatible getter over a dict."""
+
+    def make(values: dict[str, Any] | None = None):
+        data = dict(values or {})
+
+        def get(key: str, default: Any = None) -> Any:
+            return data.get(key, default)
+
+        get.data = data  # type: ignore[attr-defined]
+        return get
+
+    return make

@@ -1,0 +1,163 @@
+"""Command surfaces: registration, verbs, wizard guard rails."""
+
+from __future__ import annotations
+
+import argparse
+
+from _bootstrap import PLUGIN
+from fakes import FakeCtx
+
+commands = PLUGIN.commands
+providers = PLUGIN.providers
+
+
+def make_ctx(**values):
+    return FakeCtx(values)
+
+
+def run(argv, ctx=None, interactive=False):
+    ctx = ctx or make_ctx()
+    return commands.dispatch(argv, ctx=ctx, get=ctx.get_config, interactive=interactive)
+
+
+def test_register_wires_providers_and_both_command_surfaces():
+    ctx = make_ctx()
+    PLUGIN.register(ctx)
+    assert isinstance(ctx.registered["image"], providers.HiggsfieldImageProvider)
+    assert isinstance(ctx.registered["video"], providers.HiggsfieldVideoProvider)
+    assert ctx.registered["cli"]["name"] == "higgsfield"
+    assert ctx.registered["cli"]["handler_fn"] is not None
+    assert ctx.registered["command"]["name"] == "higgsfield"
+    assert "model" in ctx.registered["command"]["args_hint"]
+
+
+def test_status_shows_route_models_and_cap():
+    text = run(["status"], ctx=make_ctx(auth_mode="api", api_key="abcdef12:secret"))
+    assert "Route: api" in text
+    assert "API key: abcd…12" in text
+    assert "secret" not in text
+    assert "Cost cap: off" in text
+    assert "Image model: higgsfield-ai/soul/v2/standard" in text
+
+
+def test_status_warns_about_credits_on_the_cli_route(monkeypatch):
+    monkeypatch.setattr(PLUGIN.settings.shutil, "which", lambda name: "/usr/bin/higgsfield")
+    text = run(["status"], ctx=make_ctx(auth_mode="cli"))
+    assert "Route: cli" in text
+    assert "deducts plan credits" in text
+
+
+def test_status_explains_an_unconfigured_install(monkeypatch):
+    monkeypatch.setattr(PLUGIN.settings.shutil, "which", lambda name: None)
+    text = run(["status"], ctx=make_ctx())
+    assert "Route: unavailable" in text
+    assert "hermes higgsfield setup" in text
+
+
+def test_models_lists_only_the_active_route(monkeypatch):
+    monkeypatch.setattr(PLUGIN.settings.shutil, "which", lambda name: "/usr/bin/higgsfield")
+    text = run(["models"], ctx=make_ctx(auth_mode="cli"))
+    assert "gpt_image_2_5" in text
+    assert "seedance_2_5" in text
+    assert "higgsfield-ai/soul/v2/standard" not in text
+    assert "* gpt_image_2_5" in text  # the current default is marked
+
+
+def test_models_for_one_kind_only():
+    text = run(["models", "video"], ctx=make_ctx(auth_mode="cli"))
+    assert "seedance_2_5" in text
+    assert "gpt_image_2_5" not in text
+
+
+def test_model_sets_the_setting():
+    ctx = make_ctx(auth_mode="cli")
+    text = run(["model", "image", "nano_banana_2"], ctx=ctx)
+    assert "✓" in text
+    assert ctx.writes["image_model"] == "nano_banana_2"
+
+
+def test_model_rejects_a_foreign_id_and_lists_the_catalog():
+    ctx = make_ctx(auth_mode="cli")
+    text = run(["model", "image", "google/gemini-2.5-flash-image"], ctx=ctx)
+    assert "not a cli image model" in text
+    assert "gpt_image_2_5" in text
+    assert "image_model" not in ctx.writes
+
+
+def test_model_rejects_a_bad_kind_and_missing_arguments():
+    assert "Unknown kind" in run(["model", "audio", "x"], ctx=make_ctx(auth_mode="cli"))
+    assert "Usage:" in run(["model", "image"], ctx=make_ctx(auth_mode="cli"))
+
+
+def test_mode_sets_the_setting_and_warns_about_credits():
+    ctx = make_ctx()
+    text = run(["mode", "cli"], ctx=ctx)
+    assert ctx.writes["auth_mode"] == "cli"
+    assert "deducts plan credits" in text
+
+
+def test_mode_rejects_an_unknown_value():
+    ctx = make_ctx()
+    text = run(["mode", "mcp"], ctx=ctx)
+    assert "Unknown mode" in text
+    assert "auth_mode" not in ctx.writes
+
+
+def test_mode_without_an_argument_reports_the_route():
+    assert "Current route:" in run(["mode"], ctx=make_ctx(auth_mode="cli"))
+
+
+def test_setup_is_refused_from_chat():
+    text = run(["setup"], ctx=make_ctx(), interactive=False)
+    assert "needs a terminal" in text
+    assert "hermes higgsfield setup" in text
+
+
+def test_setup_is_refused_when_stdin_is_not_a_tty(monkeypatch):
+    # pytest's stdin is not a TTY, which is exactly the gateway/cron case.
+    text = run(["setup"], ctx=make_ctx(), interactive=True)
+    assert "needs an interactive terminal" in text
+
+
+def test_unknown_verb_prints_help():
+    text = run(["banana"], ctx=make_ctx())
+    assert "Unknown verb" in text
+    assert "hermes higgsfield status" in text
+
+
+def test_cli_parser_and_handler_round_trip(capsys):
+    ctx = make_ctx(auth_mode="cli")
+    commands.register(ctx, ctx.get_config)
+    parser = argparse.ArgumentParser()
+    ctx.registered["cli"]["setup_fn"](parser)
+    args = parser.parse_args(["model", "video", "kling3_0"])
+    code = ctx.registered["cli"]["handler_fn"](args)
+    out = capsys.readouterr().out
+    assert code == 0
+    assert "kling3_0" in out
+    assert ctx.writes["video_model"] == "kling3_0"
+
+
+def test_cli_handler_returns_a_nonzero_code_on_a_bad_request(capsys):
+    ctx = make_ctx(auth_mode="cli")
+    commands.register(ctx, ctx.get_config)
+    parser = argparse.ArgumentParser()
+    ctx.registered["cli"]["setup_fn"](parser)
+    code = ctx.registered["cli"]["handler_fn"](parser.parse_args(["model", "image", "nope"]))
+    assert code == 1
+    assert "not a cli image model" in capsys.readouterr().out
+
+
+def test_slash_handler_returns_text_without_printing(capsys):
+    ctx = make_ctx(auth_mode="cli")
+    commands.register(ctx, ctx.get_config)
+    text = ctx.registered["command"]["handler"]("model image flux_2")
+    assert ctx.writes["image_model"] == "flux_2"
+    assert capsys.readouterr().out == ""
+    assert isinstance(text, str) and text
+
+
+def test_slash_handler_defaults_to_status():
+    ctx = make_ctx(auth_mode="cli")
+    commands.register(ctx, ctx.get_config)
+    assert "Route:" in ctx.registered["command"]["handler"]("")

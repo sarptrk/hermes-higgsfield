@@ -15,7 +15,7 @@ marked ``verify_live`` where the docs and the openapi disagree.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Optional
+from typing import Any
 
 # Hermes' three abstract image ratios. Anything else the tool sends is treated
 # as an explicit ratio and kept when the model documents it.
@@ -60,7 +60,7 @@ class ModelSpec:
             row["modalities"] = list(self.modalities)
         return row
 
-    def pick_aspect(self, value: Optional[str]) -> str:
+    def pick_aspect(self, value: str | None) -> str:
         """Map Hermes' abstract ratios (or a raw ratio) onto this model's enum."""
         raw = (value or "").strip()
         wanted = ASPECT_TO_RATIO.get(raw.lower(), raw) or "16:9"
@@ -74,7 +74,7 @@ class ModelSpec:
                 return candidate
         return self.aspect_ratios[0]
 
-    def clamp_duration(self, value: Optional[int]) -> Optional[int]:
+    def clamp_duration(self, value: int | None) -> int | None:
         """Snap a requested duration to the model's enum or its documented bounds."""
         if value is None:
             return None
@@ -88,7 +88,7 @@ class ModelSpec:
             return max(self.min_duration, min(self.max_duration, seconds))
         return seconds
 
-    def pick_resolution(self, value: Optional[str]) -> Optional[str]:
+    def pick_resolution(self, value: str | None) -> str | None:
         """Map a requested resolution onto the model's enum, case-insensitively."""
         raw = (value or "").strip()
         if not self.resolutions:
@@ -297,7 +297,7 @@ def default_model(mode: str, kind: str) -> str:
     return CLI_DEFAULT_IMAGE if kind == IMAGE else CLI_DEFAULT_VIDEO
 
 
-def lookup(mode: str, kind: str, model_id: Optional[str]) -> ModelSpec:
+def lookup(mode: str, kind: str, model_id: str | None) -> ModelSpec:
     """The spec for ``model_id`` on this route; falls back to the route default.
 
     A foreign id (an OpenRouter slug under ``image_gen.model``, say) is ignored
