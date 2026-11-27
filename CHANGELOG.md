@@ -26,6 +26,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   `true`, a negative) refuses every paid generation on both routes and the desktop half before
   any HTTP call or subprocess; `status` prints `Cost cap: BROKEN — ...` and `doctor` names the
   key to fix.
+- **`auto` says why.** An `auto` result carries `auto_reason`, the router's own one-line
+  explanation of the pick (the sentence `auto explain` prints); a pinned model carries none.
 - **`status` and `auto explain` reflect the configured router.** `auto` reads
   `auto (picked per request)` plus the empty-request pick; `auto explain` uses the configured
   `auto_quality` unless `--quality` is given; a forced `cli` route with no binary gets
@@ -33,12 +35,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Fixed
 
+- **A broken cap refuses before discovery.** The CLI route checks the cap first, before it
+  refreshes the model list or reads a discovered model's schema, so a broken cap spawns nothing.
 - **An ambiguous submit is never re-sent.** A read timeout or HTTP 500/502/504 on a submit now
   raises an error that says the job may have been accepted and to check the Higgsfield dashboard
   before retrying, so a second charge is not risked. 429, 503 and connection errors raised
   before the request was sent still retry.
-- **Wan 3.0 takes audio on the API route.** The catalog marks it audio-capable and `audio` maps
-  to `generate_audio` (true or false); the other API video models keep their endpoint default.
+- **Audio follows each model's own switch.** Every API video model that documents `sound` or
+  `generate_audio` is audio-capable and the tool's `audio` sets that field — `generate_audio`
+  true/false (Wan 3.0, Seedance 2.0/2.5, PixVerse V6, LTX-2.5 Fast), `sound` on/off (Kling 3.0).
+  Asking Seedance, Kling 3.0 or PixVerse for audio is submitted again; `audio=True` is refused
+  only on a model that documents no audio field.
 - **Desktop half.** Prompts up to 4000 characters reach the provider instead of 400; "CLI ready"
   means the login probe says logged in, not merely installed; the palette command reveals the
   pane through `host.revealPane` instead of closing the sidebar; the estimate prices the model

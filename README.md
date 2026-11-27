@@ -12,7 +12,7 @@ MIT license · Python 3.11–3.14 · requires Hermes `>=0.23.4` · status: beta
 - **Two routes:** the **API** (`HIGGSFIELD_API_KEY`, prepaid USD) and the **CLI** (the official `higgsfield` binary, your plan credits). `auth_mode` picks one; the default `auto` uses the API key only and never the CLI.
 - **Model catalogs:** 14 hand-checked CLI ids and 35 hand-checked API paths (10 image, 25 video), plus — beside them — `auto`, a router entry that picks per request. On the CLI route the ids the CLI itself lists: 76 of the 125 listed on 2026-11-27, narrowing to the 49 whose own schemas the plugin can drive once every schema has been read. Both numbers follow the live list; the cache lasts 24 hours. See [Model discovery (CLI route)](#model-discovery-cli-route).
 - **Billing:** every generation is billed immediately, with no approval prompt from Hermes. `max_cost_usd` is a per-generation guard on the API route, `max_credits` the same in plan credits on the CLI route; both are off by default.
-- **Switching models:** the agent does not choose models per request. You set one in `hermes tools` (Hermes' `image_gen.model` / `video_gen.model`, which wins) or with `/higgsfield model image|video <id>`, or you set it to `auto` and the plugin picks per request — by need, then price, refusing rather than downgrading — and says why. See [precedence](#switching-models-in-chat) and [`auto`](#auto-the-model-that-picks-itself).
+- **Switching models:** the agent does not choose models per request. You set one in `hermes tools` (Hermes' `image_gen.model` / `video_gen.model`, which wins) or with `/higgsfield model image|video <id>`, or you set it to `auto` and the plugin picks per request — by need, then price, refusing rather than downgrading — and says why: an `auto` result carries `auto_reason`. See [precedence](#switching-models-in-chat) and [`auto`](#auto-the-model-that-picks-itself).
 - **Desktop app:** the same package carries a pane (readiness, models, estimate-then-generate, media inline) that ships disabled by default. See [Desktop app](#desktop-app).
 - **Disclosure:** network, subprocess, file and credential behaviour is listed under [Disclosure](#disclosure).
 
@@ -201,7 +201,7 @@ video_generate(prompt="A street at night, rain", duration=10, audio=True, negati
 
 - A duration the model does not offer snaps to the nearest one it does (`7` becomes `6` on Hailuo and Veo), and one outside a model's range is clamped into it (`1` becomes `4` on Seedance 2.5). A model with no documented durations advertises no duration bounds.
 - Aspect ratio and resolution are sent only to models that have them; the CLI refuses unknown parameters.
-- `audio=True` or `False` is sent only to models with an audio switch (Wan 3.0 on the API; several CLI models); `audio=None` sends nothing, and on models without a switch the flag is dropped.
+- `audio=True` or `False` is sent only to models with an audio switch — every API video model that documents `sound` or `generate_audio` (Wan 3.0, Kling 3.0, Seedance 2.0/2.5, PixVerse V6, LTX-2.5 Fast) and several CLI models — set on that model's own field (`sound` on/off, `generate_audio` true/false). `audio=None` sends nothing. On a model with no switch `audio=True` is refused before any call, because it always produces a silent video; `audio=False` is a no-op there.
 - Kling 2.5 Turbo and Hailuo 2.3 have no `aspect_ratio` or sound field on the API; Hailuo is fixed at 768p. The plugin does not send those fields.
 - Image-to-video on the API route needs a model whose path ends in `image-to-video`. On the CLI route the first source image goes out as `--start-image`.
 
@@ -245,7 +245,9 @@ Precedence for a generation, first hit wins, and each candidate counts only if i
 
 Most people do not want to memorise 35 model ids to find out which one takes a source image and
 sound. Set `image_model: auto` (or `video_model: auto`, `/higgsfield model image auto`) and the
-plugin picks per request — visibly, and by rules you can read:
+plugin picks per request — visibly, and by rules you can read. Every result it produces carries
+`auto_reason`: the router's one-line explanation of the pick, the same sentence `auto explain`
+prints.
 
 1. **Filter by what the request needs.** Reference images (and how many), sound, aspect ratio,
    duration. A model that cannot serve the request is dropped with a named reason, never
@@ -256,9 +258,12 @@ plugin picks per request — visibly, and by rules you can read:
    cheapest qualifying model on the same price basis the cap check uses: the price for the
    requested duration when it is known, else the model's documented default, else its shortest
    listed duration, else its lower bound; an undocumented price ranks last, and the curated
-   ladder only breaks ties. `high` walks the curated ladder in `auto.py` from the best end down,
-   one price-and-speed comment per rung. A discovered (unverified) id never outranks a curated
-   rung.
+   ladder only breaks ties. For a price *range* that basis is the range's floor — its
+   lowest-resolution rate — while the payload goes out at the model's default resolution, so a
+   range-priced model can cost more than its rank suggests (Wan 3.0 ranks at its 480p rate but is
+   sent at 720p); with a cap, the live estimate still decides what is submitted. `high` walks the
+   curated ladder in `auto.py` from the best end down, one price-and-speed comment per rung. A
+   discovered (unverified) id never outranks a curated rung.
 3. **Check the route's own cap.** The API route checks `max_cost_usd`, the CLI route checks
    `max_credits`, and neither reads the other's cap. On the CLI route a candidate whose credit
    price for this request is unknown or above `max_credits` is dropped. On the API route only a
@@ -429,7 +434,7 @@ These are model **paths**, not interchangeable with the CLI ids. All 35 entries 
 
 Veo is CLI-only: Higgsfield's API docs list no Veo model, and the estimate endpoint answered `model_not_found` for `google/veo-3.1/text-to-video` and similar paths on 2026-11-27.
 
-Some API video models generate native audio by default: Kling 3.0 Standard and Pro, Seedance 2.0 and 2.5, PixVerse V6, LTX-2.5 Fast and Wan 3.0. Wan 3.0 is the one with an audio switch in the catalog: the tool's `audio` maps to `generate_audio`. On the others the endpoint default applies, and `model_params` can override the documented field (`sound` for Kling, `generate_audio` for the others). Aspect ratio and resolution are sent only where the page documents them, so image-to-video usually takes its framing from the source image. LTX-2.5 is the exception that always needs a duration.
+Some API video models generate native audio by default: Kling 3.0 Standard and Pro, Seedance 2.0 and 2.5, PixVerse V6, LTX-2.5 Fast and Wan 3.0. Each has an audio switch in the catalog, and the tool's `audio` maps onto it: `generate_audio` (true or false) on Wan 3.0, Seedance, PixVerse and LTX-2.5 Fast, `sound` (on or off) on Kling 3.0. `audio=None` keeps the documented default (audio on), and `model_params` can override that field. A model with no such field is silent, and `audio=True` on it is refused before any call. Aspect ratio and resolution are sent only where the page documents them, so image-to-video usually takes its framing from the source image. LTX-2.5 is the exception that always needs a duration.
 
 </details>
 
@@ -521,7 +526,7 @@ Every key lives under `plugins.entries.higgsfield.settings.` in `config.yaml` an
 | `cli_path` | string | `""` | Path to the `higgsfield` binary. `~` and relative paths are expanded and resolved to an absolute path (relative to Hermes' working directory, so prefer an absolute path). Empty = look it up on `PATH`. Honoured by generation, `status` and the wizard. |
 | `model_params` | dict | `{}` | Extra flags per model id, e.g. `{"kling3_0": {"mode": "pro"}}`. Sent as given, not validated. |
 
-A cap that cannot be read — `ten`, `true`, a negative or infinite number — is not treated as off. Both routes refuse every paid generation with `cost_limit` before any HTTP call or subprocess; `status` prints `Cost cap: BROKEN — <reason>; every paid generation is refused until fixed`, and `doctor` names the key to fix.
+A cap that cannot be read — `ten`, `true`, a negative or infinite number — is not treated as off. Both routes refuse every paid generation with `cost_limit` before any HTTP call or subprocess — on the CLI route before it even refreshes the model list or reads a discovered model's schema; `status` prints `Cost cap: BROKEN — <reason>; every paid generation is refused until fixed`, and `doctor` names the key to fix.
 
 ```sh
 hermes config set plugins.entries.higgsfield.settings.video_model minimax/hailuo-2.3/standard/image-to-video

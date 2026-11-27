@@ -668,6 +668,19 @@ API_VIDEO_MODELS: dict[str, ModelSpec] = {
     ),
 }
 
+# The API's audio switch is the endpoint's own param: ``sound`` (Kling 3.0) or
+# ``generate_audio`` (Seedance, PixVerse, LTX, Wan). A model that documents one
+# makes sound by default, so it is audio-capable and the API path sets that key;
+# a model with neither is silent and ``audio=True`` is refused. Derived rather
+# than hand-copied so the flag and the field cannot drift apart — the same rule
+# discovery applies to the CLI's schemas.
+def _mark_audio_capable() -> None:
+    for spec in API_VIDEO_MODELS.values():
+        spec.supports_audio = bool({"sound", "generate_audio"} & set(spec.params))
+
+
+_mark_audio_capable()
+
 CLI_DEFAULT_IMAGE = "gpt_image_2_5"
 # Veo 3.1 Lite (confirmed live 2026-11-27): 6 credits for 4 s; Seedance 2.5 costs 28, and the
 # CLI route has no cost cap. Veo is not on the API, so the API default stays Hailuo.
