@@ -121,9 +121,15 @@ class _HiggsfieldBase:
         in this route's catalog), else the plugin setting, else the route default.
         The host builds the tool schema from ``<kind>_gen.model or
         default_model()``; returning the bare route default here would describe
-        a different model than the one ``generate()`` runs.
+        a different model than the one ``generate()`` runs. Under ``auto`` the
+        honest answer is ``"auto"``: the pick depends on the request, so the
+        schema has to describe the whole candidate set (see ``capabilities()``)
+        and ``generate()`` has to receive ``auto`` back to route per request.
         """
-        return self._resolve(self.settings()).id
+        settings = self.settings()
+        if settings.wants_auto(self.kind):
+            return auto.AUTO
+        return self._resolve(settings).id
 
     def list_models(self) -> list[dict[str, Any]]:
         settings = self.settings()
@@ -390,6 +396,57 @@ def _takes_hermes_resolution(spec: ModelSpec) -> bool:
     return any(value.lower() in _HERMES_IMAGE_RESOLUTIONS for value in spec.resolutions)
 
 
+def _union(groups: Any) -> list[Any]:
+    """Every value once, in first-seen order, so the advertised schema is stable."""
+    seen: dict[Any, None] = {}
+    for group in groups:
+        for value in group:
+            seen.setdefault(value, None)
+    return list(seen)
+
+
+def _envelope_capabilities(specs: list[ModelSpec], kind: str) -> dict[str, Any]:
+    """What the tool schema must advertise while ``auto`` picks per request.
+
+    ``auto`` may run *any* candidate of this route, so the schema has to describe
+    the union of what they accept. Describing only the default model would make
+    reference editing unreachable from chat: Hermes hides ``image_url`` when the
+    advertised model is text-only, and the router never sees the request.
+    """
+    if not specs:
+        return {}
+    if kind == IMAGE:
+        return {
+            "modalities": _union(spec.modalities for spec in specs),
+            "max_reference_images": max(spec.extra_references for spec in specs),
+            "creative_controls": ["resolution"]
+            if any(_takes_hermes_resolution(spec) for spec in specs)
+            else [],
+        }
+    caps: dict[str, Any] = {
+        "modalities": _union(spec.modalities for spec in specs),
+        "aspect_ratios": _union(spec.aspect_ratios for spec in specs),
+        "resolutions": _union(spec.resolutions for spec in specs),
+        "supports_audio": any(spec.supports_audio for spec in specs),
+        "supports_negative_prompt": any(spec.supports_negative_prompt for spec in specs),
+        "supports_seed": any(spec.supports_seed for spec in specs),
+        "supports_upscale": False,
+        "max_reference_images": max(spec.extra_references for spec in specs),
+    }
+    lows: list[int] = []
+    highs: list[int] = []
+    for spec in specs:
+        durations = [value for value in spec.durations if value > 0]
+        if spec.min_duration or durations:
+            lows.append(spec.min_duration or min(durations))
+        if spec.max_duration or durations:
+            highs.append(spec.max_duration or max(durations))
+    if lows or highs:
+        caps["min_duration"] = min(lows) if lows else 1
+        caps["max_duration"] = max(highs) if highs else caps["min_duration"]
+    return caps
+
+
 # -- image ------------------------------------------------------------------
 
 
@@ -399,7 +456,10 @@ class HiggsfieldImageProvider(_HiggsfieldBase, ImageGenProvider):
     kind = IMAGE
 
     def capabilities(self) -> dict[str, Any]:
-        spec = self._resolve(self.settings())
+        settings = self.settings()
+        if settings.wants_auto(self.kind):
+            return _envelope_capabilities(list(settings.models(self.kind).values()), IMAGE)
+        spec = self._resolve(settings)
         return {
             "modalities": list(spec.modalities),
             # Hermes counts these on top of image_url; the catalog counts all inputs.
@@ -532,7 +592,10 @@ class HiggsfieldVideoProvider(_HiggsfieldBase, VideoGenProvider):
     kind = VIDEO
 
     def capabilities(self) -> dict[str, Any]:
-        spec = self._resolve(self.settings())
+        settings = self.settings()
+        if settings.wants_auto(self.kind):
+            return _envelope_capabilities(list(settings.models(self.kind).values()), VIDEO)
+        spec = self._resolve(settings)
         durations = [value for value in spec.durations if value > 0]
         caps: dict[str, Any] = {
             "modalities": list(spec.modalities),

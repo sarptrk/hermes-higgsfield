@@ -303,8 +303,15 @@ class Settings:
         the router. A caller passing ``model="auto"`` asks for the router
         directly; the comparison is case-insensitive.
         """
-        if (requested or "").strip().lower() == AUTO:
+        requested_id = (requested or "").strip()
+        if requested_id.lower() == AUTO:
             return True
+        if requested_id and requested_id in self.models(kind):
+            # An explicit id this route can actually run beats the plugin's
+            # ``auto``: the caller asked for that model, so honour it. A
+            # *foreign* id (another route's, or another provider's) falls
+            # through, so it can never silently disable the router.
+            return False
         host = self.host_model(kind).strip().lower()
         if host == AUTO:
             return True
