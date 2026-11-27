@@ -38,12 +38,12 @@ config_schema:
     type: float
     default: 300.0
     label: "Image deadline (seconds)"
-    description: "API route: how long to poll a submitted image before giving up (minimum 30)."
+    description: "API route: hard limit for polling a submitted image; each status request and retry pause is capped by the time left (minimum 30)."
   video_timeout_s:
     type: float
     default: 900.0
     label: "Video deadline (seconds)"
-    description: "API route: how long to poll a submitted video before giving up (minimum 30)."
+    description: "API route: hard limit for polling a submitted video, like image_timeout_s (minimum 30)."
   cli_timeout_s:
     type: float
     default: 1200.0
