@@ -5,8 +5,3 @@ __pycache__/
 .venv/
 *.egg-info/
 .env
-
-# private project notes, never published
-AGENTS.md
-SPEC.md
-STATUS.md
