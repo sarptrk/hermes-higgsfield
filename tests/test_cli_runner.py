@@ -275,3 +275,38 @@ def test_params_are_skipped_when_they_collide_with_first_class_flags():
     assert argv.count("--resolution") == 1
     assert argv[argv.index("--resolution") + 1] == "1k"
     assert "ignored" not in argv
+
+
+def test_real_looking_secrets_in_the_environment_never_reach_the_child(monkeypatch):
+    """Every spawn, not just _env(): a real-shaped key in os.environ stays here."""
+    secrets = {
+        "HIGGSFIELD_API_KEY": "3f2a9c1e5b7d4e8a:9c0f1a2b3c4d5e6f7a8b9c0d1e2f3a4b",
+        "OPENAI_API_KEY": "sk-proj-Ab12Cd34Ef56Gh78Ij90Kl12Mn34Op56",
+        "ANTHROPIC_API_KEY": "sk-ant-api03-Zz9Yy8Xx7Ww6Vv5Uu4",
+        "FAL_KEY": "fal-0123456789abcdef",
+        "GITHUB_TOKEN": "ghp_0123456789abcdefghijklmnopqrstuv",
+        "AWS_SECRET_ACCESS_KEY": "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+    }
+    for name, value in secrets.items():
+        monkeypatch.setenv(name, value)
+    network = {
+        "HTTPS_PROXY": "http://proxy.corp:3128",
+        "no_proxy": "localhost,127.0.0.1",
+        "SSL_CERT_FILE": "/etc/ssl/corp-ca.pem",
+        "HIGGSFIELD_CONFIG_PATH": "/home/u/.cfg/higgsfield/config.json",
+    }
+    for name, value in network.items():
+        monkeypatch.setenv(name, value)
+    recorder = Recorder(FakeCompleted(0, json.dumps({"status": "completed"})))
+    cli = make_cli(recorder)
+    cli.generate(image_spec(), prompt="x", aspect_ratio="1:1")
+    cli.readiness()
+    assert len(recorder.calls) == 2
+    for _argv, kwargs in recorder.calls:
+        env = kwargs["env"]
+        assert not set(secrets) & set(env)
+        assert not any(value in " ".join(env.values()) for value in secrets.values())
+        for name, value in network.items():
+            assert env[name] == value
+        assert env["HIGGSFIELD_NO_UPDATE_CHECK"] == "1"
+        assert env["HIGGSFIELD_DISABLE_TELEMETRY"] == "1"

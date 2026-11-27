@@ -42,16 +42,29 @@ _BALANCE_MARKERS = ("insufficient", "balance", "out of credits", "payment requir
 _TIMEOUT_MARKERS = ("timed out", "timeout", "deadline exceeded")
 
 #: The only environment a child process needs; everything else (including every
-#: ``*_KEY``/``*_TOKEN``/``*_SECRET``) is withheld from a third-party binary.
-#: The last four tell the CLI *where* its own login and workspace live (names
-#: found in the 1.2.2 binary; ``HIGGSFIELD_WORKSPACE_ID`` was confirmed to skip
-#: the workspace check). They are locations and ids, not secrets. Without
-#: ``XDG_CONFIG_HOME`` a user who relocated their config would look logged out.
+#: ``*_KEY``/``*_TOKEN``/``*_SECRET`` and ``HIGGSFIELD_API_KEY``) is withheld from
+#: a third-party binary.
+#: * ``XDG_CONFIG_HOME`` and the ``HIGGSFIELD_*`` pointers tell the CLI *where*
+#:   its own login and workspace live (names found in the 1.2.2 binary;
+#:   ``HIGGSFIELD_WORKSPACE_ID`` was confirmed to skip the workspace check).
+#:   They are locations and ids, not secrets. Without them a user who relocated
+#:   their config would look logged out.
+#: * Proxy and CA-bundle variables (read by Go's net/http and crypto/x509):
+#:   behind a corporate proxy or TLS inspection the CLI cannot reach Higgsfield
+#:   without them. A proxy URL may embed proxy credentials; it is passed only
+#:   because the network needs it, exactly as every other process gets it.
 _CHILD_ENV_KEYS = (
     "PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE", "TZ", "TERM", "USER",
     "XDG_CONFIG_HOME", "HIGGSFIELD_CONFIG_PATH", "HIGGSFIELD_CREDENTIALS_PATH",
     "HIGGSFIELD_WORKSPACE_ID",
+    "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "NO_PROXY", "no_proxy",
+    "SSL_CERT_FILE", "SSL_CERT_DIR",
 )
+#: Always set for the child: no telemetry, no self-update probe.
+_CHILD_ENV_FORCED = {
+    "HIGGSFIELD_DISABLE_TELEMETRY": "1",
+    "HIGGSFIELD_NO_UPDATE_CHECK": "1",
+}
 _REMOTE_PREFIXES = ("data:", "http://", "https://")
 _UUID_RE = re.compile(
     r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.IGNORECASE
@@ -129,7 +142,7 @@ class HiggsfieldCLI:
 
     @staticmethod
     def _env() -> dict[str, str]:
-        """A minimal child environment plus the telemetry opt-out.
+        """A minimal child environment plus the telemetry and update-check opt-outs.
 
         The child gets the handful of variables any CLI needs to find its own
         config, and nothing else: no Hermes secret, no ``HIGGSFIELD_API_KEY``,
@@ -137,7 +150,7 @@ class HiggsfieldCLI:
         this plugin never reads or copies (catalog rule 11).
         """
         env = {name: os.environ[name] for name in _CHILD_ENV_KEYS if name in os.environ}
-        env["HIGGSFIELD_DISABLE_TELEMETRY"] = "1"
+        env.update(_CHILD_ENV_FORCED)
         env.setdefault("NO_COLOR", "1")
         return env
 
