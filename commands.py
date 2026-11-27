@@ -1,0 +1,402 @@
+"""The user-facing surfaces: ``hermes higgsfield ...`` and ``/higgsfield ...``.
+
+Both share :func:`dispatch`, so a verb behaves the same from a terminal and from
+a chat. The wizard is the only thing that stays terminal-only: it prompts, and a
+gateway or cron session has no one to answer (``/higgsfield setup`` therefore
+points at the terminal command instead of blocking a bot).
+
+Nothing here reads a secret: the key is written through Hermes' own env writer
+and afterwards only ever shown masked.
+"""
+
+from __future__ import annotations
+
+import sys
+from typing import Any, Callable, Sequence
+
+from .catalog import IMAGE, VIDEO, ModelSpec, catalog
+from .cli_runner import HiggsfieldCLI
+from .settings import API_KEY_ENV, MODES, Getter, Settings
+
+PLUGIN_KEY = "higgsfield"
+DISCLAIMER = (
+    "Every CLI/agent generation deducts plan credits at standard rates. "
+    "Unlimited and free generations apply only on higgsfield.ai web. "
+    "Higgsfield Developer Terms apply; you are responsible for what the agent generates."
+)
+_VERBS = ("setup", "status", "models", "model", "mode", "help")
+_CONSOLE_URL = "https://console.higgsfield.ai"
+
+
+def register(ctx: Any, get: Getter) -> None:
+    """Wire the CLI subcommand and the slash command."""
+    ctx.register_cli_command(
+        PLUGIN_KEY,
+        "Higgsfield image/video setup, status and model switching",
+        _cli_setup,
+        _cli_handler(ctx, get),
+        description="Higgsfield providers: auth route, models, cost cap.",
+    )
+    ctx.register_command(
+        PLUGIN_KEY,
+        _slash_handler(ctx, get),
+        description="Higgsfield: status, models, model <kind> <id>, mode <api|cli>",
+        args_hint="<status|models|model|mode>",
+        argument_mode="text",
+    )
+
+
+# -- entry points -----------------------------------------------------------
+
+
+def _cli_setup(parser: Any) -> None:
+    """``hermes higgsfield <verb>`` argument surface."""
+    subs = parser.add_subparsers(dest="action")
+    subs.add_parser("setup", help="Interactive wizard: route, key, models, provider")
+    subs.add_parser("status", help="Show route, models, cap and provider selection")
+    models = subs.add_parser("models", help="List the active route's models")
+    models.add_argument("kind", nargs="?", choices=[IMAGE, VIDEO], default="")
+    model = subs.add_parser("model", help="Pin an image or video model")
+    model.add_argument("kind", choices=[IMAGE, VIDEO])
+    model.add_argument("model_id")
+    mode = subs.add_parser("mode", help="Force the api or cli route")
+    mode.add_argument("name", choices=list(MODES))
+
+
+def _cli_handler(ctx: Any, get: Getter) -> Callable[[Any], int]:
+    def handler(args: Any) -> int:
+        verb = getattr(args, "action", None) or "status"
+        argv = _argv_from_args(verb, args)
+        text = dispatch(argv, ctx=ctx, get=get, interactive=True)
+        print(text)
+        return 0 if not _failed(text) else 1
+
+    return handler
+
+
+def _slash_handler(ctx: Any, get: Getter) -> Callable[[str], str]:
+    def handler(raw_args: str) -> str:
+        argv = _split(raw_args) or ["status"]
+        return dispatch(argv, ctx=ctx, get=get, interactive=False)
+
+    return handler
+
+
+def dispatch(
+    argv: Sequence[str], *, ctx: Any, get: Getter, interactive: bool
+) -> str:
+    """Run one verb and return the text to show (never prints, never raises)."""
+    verb = (argv[0] if argv else "status").strip().lower()
+    rest = [part for part in argv[1:] if part]
+    settings = Settings.load(get)
+    if verb in ("help", "-h", "--help"):
+        return _help_text()
+    if verb == "status":
+        return _status_text(settings)
+    if verb == "models":
+        return _models_text(settings, rest[0] if rest else "")
+    if verb == "model":
+        return _model_text(settings, rest, ctx)
+    if verb == "mode":
+        return _mode_text(settings, rest, ctx)
+    if verb == "setup":
+        if not interactive:
+            return (
+                "The setup wizard needs a terminal: run `hermes higgsfield setup`.\n"
+                "From chat you can use `/higgsfield mode api|cli` and "
+                "`/higgsfield model image|video <id>`."
+            )
+        return _setup_text(ctx, get)
+    return f"Unknown verb {verb!r}.\n\n{_help_text()}"
+
+
+# -- read-only verbs --------------------------------------------------------
+
+
+def _status_text(settings: Settings) -> str:
+    mode, reason = settings.availability()
+    lines = ["Higgsfield", ""]
+    lines.append(f"Route: {mode or 'unavailable'} — {reason}")
+    lines.append(f"Mode setting: {settings.auth_mode}")
+    lines.append(f"API key: {settings.masked_key()}")
+    lines.append(f"CLI binary: {settings.binary or '(not found on PATH)'}")
+    for kind in (IMAGE, VIDEO):
+        spec = settings.resolve_model(kind)
+        lines.append(f"{kind.title()} model: {spec.id} — {spec.display}")
+    cap = f"${settings.max_cost_usd:.2f}" if settings.max_cost_usd else "off"
+    lines.append(f"Cost cap: {cap} per generation")
+    lines.append(
+        f"Timeouts: image {int(settings.image_timeout_s)}s, "
+        f"video {int(settings.video_timeout_s)}s, CLI {int(settings.cli_timeout_s)}s"
+    )
+    if mode == "cli":
+        lines += ["", DISCLAIMER]
+    configured = _configured_providers()
+    if configured:
+        lines += [
+            "",
+            f"image_gen.provider: {configured.get('image') or '(unset)'}",
+            f"video_gen.provider: {configured.get('video') or '(unset)'}",
+        ]
+    return "\n".join(lines)
+
+
+def _models_text(settings: Settings, kind: str) -> str:
+    if kind and kind not in (IMAGE, VIDEO):
+        return f"Unknown kind {kind!r}; use `image` or `video`."
+    mode = settings.mode or "cli"
+    lines = [f"{kind or 'all'} models for the {mode} route", ""]
+    for one in ([kind] if kind else [IMAGE, VIDEO]):
+        lines.append(f"{one.title()}:")
+        for spec in catalog(mode, one).values():
+            lines.append(f"  {_model_line(spec, settings)}")
+        lines.append("")
+    if mode == "cli":
+        lines.append(DISCLAIMER)
+    else:
+        lines.append("API ids are model paths; CLI ids are job_set_type values.")
+    return "\n".join(lines).rstrip()
+
+
+def _model_line(spec: ModelSpec, settings: Settings) -> str:
+    chosen = "*" if settings.resolve_model(spec.kind).id == spec.id else " "
+    bits = [spec.display]
+    if spec.speed:
+        bits.append(spec.speed)
+    features = []
+    if "image" in spec.modalities:
+        features.append(f"{spec.max_reference_images} refs")
+    if spec.supports_audio:
+        features.append("audio")
+    if spec.supports_negative_prompt:
+        features.append("negative prompt")
+    if spec.verify_live:
+        features.append("verify live")
+    if features:
+        bits.append(", ".join(features))
+    return f"{chosen} {spec.id}  —  {' · '.join(bits)}"
+
+
+# -- mutating verbs ---------------------------------------------------------
+
+
+def _model_text(settings: Settings, rest: Sequence[str], ctx: Any) -> str:
+    if len(rest) < 2:
+        return "Usage: `/higgsfield model image|video <id>` (see `models`)."
+    kind, model_id = rest[0].lower(), rest[1]
+    if kind not in (IMAGE, VIDEO):
+        return f"Unknown kind {kind!r}; use `image` or `video`."
+    mode = settings.mode or "cli"
+    models = catalog(mode, kind)
+    if model_id not in models:
+        known = ", ".join(sorted(models))
+        return f"{model_id!r} is not a {mode} {kind} model. Known ids: {known}."
+    ctx.set_config(f"{kind}_model", model_id)
+    spec = models[model_id]
+    return (
+        f"✓ {kind.title()} model set to {spec.id} — {spec.display} ({mode} route).\n"
+        "Takes effect on the next generation; no restart needed."
+    )
+
+
+def _mode_text(settings: Settings, rest: Sequence[str], ctx: Any) -> str:
+    if not rest:
+        mode, reason = settings.availability()
+        return f"Current route: {mode or 'unavailable'} — {reason}"
+    name = rest[0].lower()
+    if name not in MODES:
+        return f"Unknown mode {name!r}; use one of: {', '.join(MODES)}."
+    ctx.set_config("auth_mode", name)
+    settings = Settings.load(ctx.get_config)
+    mode, reason = settings.availability()
+    lines = [f"✓ auth_mode set to {name}.", f"Route now: {mode or 'unavailable'} — {reason}"]
+    if name in ("cli", "auto"):
+        lines += ["", DISCLAIMER]
+    if mode is None:
+        lines.append("Fix: `hermes higgsfield setup`.")
+    return "\n".join(lines)
+
+
+# -- wizard -----------------------------------------------------------------
+
+
+def _setup_text(ctx: Any, get: Getter) -> str:
+    """Interactive wizard. Terminal only; every step is skippable."""
+    if not _is_interactive():
+        return (
+            "The setup wizard needs an interactive terminal (stdin is not a TTY).\n"
+            "Run `hermes higgsfield setup` from a shell, or use "
+            "`hermes higgsfield mode api|cli` and `hermes higgsfield model ...`."
+        )
+    from hermes_cli.setup import prompt_choice, prompt_yes_no
+
+    settings = Settings.load(get)
+    mode, reason = settings.availability()
+    out = [
+        "Higgsfield setup",
+        f"Current route: {mode or 'unavailable'} — {reason}",
+        "",
+        "Routes:",
+        "  1. Cloud API — prepaid USD credit on your Higgsfield account",
+        "  2. Higgsfield CLI — plan credits, billed per generation",
+        "  3. Auto — key first, else the CLI",
+        "",
+        DISCLAIMER,
+        "",
+    ]
+    choice = prompt_choice(
+        "Which route should Hermes use?",
+        ["Cloud API (prepaid USD)", "Higgsfield CLI (plan credits)", "Auto"],
+        default=MODES.index(settings.auth_mode) if settings.auth_mode in MODES else 2,
+    )
+    selected = ("api", "cli", "auto")[choice]
+    ctx.set_config("auth_mode", selected)
+    out.append(f"✓ auth_mode = {selected}")
+
+    if selected in ("api", "auto"):
+        out.append(_maybe_store_key(settings))
+    if selected in ("cli", "auto"):
+        out.append(_cli_check())
+
+    settings = Settings.load(get)
+    for kind in (IMAGE, VIDEO):
+        out.append(_pick_model(ctx, settings, kind))
+    out.append(_offer_provider_switch())
+    out += ["", "Done. `hermes higgsfield status` shows the result."]
+    return "\n".join(out)
+
+
+def _maybe_store_key(settings: Settings) -> str:
+    from hermes_cli.gateway_setup_wizard import save_env_values
+    from hermes_cli.setup import prompt, prompt_yes_no
+
+    if settings.has_key and not prompt_yes_no("An API key is already stored. Replace it?", default=False):
+        return "• kept the stored API key"
+    if not prompt_yes_no(f"Store an API key now? (create one at {_CONSOLE_URL})", default=True):
+        return "• skipped the API key; `/higgsfield mode cli` uses plan credits instead"
+    value = prompt("Higgsfield API key (key_id:key_secret)", password=True).strip()
+    if not value:
+        return "• no key entered"
+    if ":" not in value:
+        return "✗ that does not look like key_id:key_secret; nothing was saved"
+    save_env_values(**{API_KEY_ENV: value})
+    return f"✓ stored {API_KEY_ENV} (masked as {_mask(value)})"
+
+
+def _cli_check() -> str:
+    binary = HiggsfieldCLI.find("")
+    if not binary:
+        return (
+            "✗ the `higgsfield` binary is not on PATH. Install it:\n"
+            "  npm install -g @higgsfield/cli\n"
+            "  higgsfield auth login"
+        )
+    cli = HiggsfieldCLI(binary)
+    state = cli.logged_in()
+    if state is True:
+        return f"✓ CLI found at {binary} and logged in"
+    if state is False:
+        return f"✓ CLI found at {binary}; not logged in — run `higgsfield auth login`"
+    return f"✓ CLI found at {binary}; could not verify login (run `higgsfield auth login` if jobs fail)"
+
+
+def _pick_model(ctx: Any, settings: Settings, kind: str) -> str:
+    from hermes_cli.setup import prompt_choice
+
+    mode = settings.mode or "cli"
+    specs = list(catalog(mode, kind).values())
+    current = settings.resolve_model(kind)
+    labels = [f"{spec.id} — {spec.display}" for spec in specs]
+    index = prompt_choice(
+        f"Default {kind} model?",
+        labels,
+        default=next((i for i, s in enumerate(specs) if s.id == current.id), 0),
+        description=f"Route: {mode}. Change later with `/higgsfield model {kind} <id>`.",
+    )
+    chosen = specs[index]
+    ctx.set_config(f"{kind}_model", chosen.id)
+    return f"✓ {kind} model = {chosen.id} ({chosen.display})"
+
+
+def _offer_provider_switch() -> str:
+    from hermes_cli.config import set_config_value
+    from hermes_cli.setup import prompt_yes_no
+
+    lines = []
+    if prompt_yes_no(
+        "Make Higgsfield the active image and video provider?", default=True,
+        description="Sets image_gen.provider and video_gen.provider.",
+    ):
+        set_config_value("image_gen.provider", PLUGIN_KEY)
+        set_config_value("video_gen.provider", PLUGIN_KEY)
+        lines.append("✓ image_gen.provider and video_gen.provider = higgsfield")
+    else:
+        lines.append("• kept the current provider selection")
+    return "\n".join(lines)
+
+
+# -- helpers ----------------------------------------------------------------
+
+
+def _help_text() -> str:
+    return "\n".join(
+        [
+            "Higgsfield commands:",
+            "  `hermes higgsfield setup`      wizard: route, key, models, provider",
+            "  `hermes higgsfield status`     route, models, cap, provider selection",
+            "  `hermes higgsfield models [image|video]`",
+            "  `hermes higgsfield model image|video <id>`",
+            "  `hermes higgsfield mode api|cli|auto`",
+            "",
+            "The same verbs work in chat: `/higgsfield status`, `/higgsfield models video`,",
+            "`/higgsfield model image gpt_image_2_5`, `/higgsfield mode cli`.",
+        ]
+    )
+
+
+def _argv_from_args(verb: str, args: Any) -> list[str]:
+    if verb == "models":
+        kind = getattr(args, "kind", "") or ""
+        return [verb, kind] if kind else [verb]
+    if verb == "model":
+        return [verb, getattr(args, "kind", ""), getattr(args, "model_id", "")]
+    if verb == "mode":
+        return [verb, getattr(args, "name", "")]
+    return [verb]
+
+
+def _split(raw: str) -> list[str]:
+    return [part for part in (raw or "").replace("\n", " ").split(" ") if part.strip()]
+
+
+def _failed(text: str) -> bool:
+    return text.lstrip().startswith(("✗", "Unknown verb", "Unknown kind", "Usage:"))
+
+
+def _configured_providers() -> dict[str, str]:
+    """Current provider selection, read-only; ``{}`` when config is unavailable."""
+    try:
+        from hermes_cli.config import load_config_readonly
+
+        config = load_config_readonly() or {}
+    except (ImportError, OSError, ValueError):
+        return {}
+    image = config.get("image_gen") or {}
+    video = config.get("video_gen") or {}
+    return {
+        "image": str((image or {}).get("provider") or ""),
+        "video": str((video or {}).get("provider") or ""),
+    }
+
+
+def _mask(value: str) -> str:
+    key_id = (value or "").split(":", 1)[0]
+    return f"{key_id[:4]}…{key_id[-2:]}" if len(key_id) > 6 else f"{key_id[:2]}…"
+
+
+def _is_interactive() -> bool:
+    """A wizard needs a human: stdin must be a TTY (gateway/cron sessions are not)."""
+    try:
+        return bool(sys.stdin and sys.stdin.isatty())
+    except (AttributeError, ValueError):
+        return False

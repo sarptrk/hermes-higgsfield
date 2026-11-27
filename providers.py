@@ -1,0 +1,428 @@
+"""The two Hermes providers: ``image_generate`` and ``video_generate``.
+
+Both routes end in the same place — a result URL and a cost note — so the
+providers share the request shaping and only branch on how a job is submitted
+(Cloud API: POST + poll; CLI: one blocking ``--wait`` subprocess).
+
+Declared capabilities are what the *active route's catalog* actually offers, not
+a union of every model: the video tool gates ``duration``/``audio``/refs on
+these, and claiming a feature a route cannot honour is worse than omitting it.
+"""
+
+from __future__ import annotations
+
+import logging
+from typing import Any, Callable, Optional
+
+import httpx
+
+from agent.image_gen_provider import (
+    ImageGenProvider,
+    error_response,
+    save_url_image,
+    success_response,
+)
+from agent.video_gen_provider import (
+    VideoGenProvider,
+    error_response as video_error_response,
+    save_url_video,
+    success_response as video_success_response,
+)
+
+from .api_client import HiggsfieldAPI, extract_media, job_summary
+from .catalog import IMAGE, VIDEO, ModelSpec, catalog, default_model
+from .cli_runner import HiggsfieldCLI
+from .errors import HiggsfieldError
+from .settings import PROVIDER_NAME, Getter, Settings
+
+logger = logging.getLogger(__name__)
+
+DISPLAY_NAME = "Higgsfield"
+MAX_IMAGE_REFERENCES = 16  # gpt_image_2_5, the widest image model in the CLI
+API_MAX_VIDEO_SECONDS = 10
+CLI_MAX_VIDEO_SECONDS = 12
+
+# What the host's save helpers can raise when a result URL is not fetchable.
+# Falling back to the bare URL is better than failing a job that already ran.
+_SAVE_FAILURES = (ValueError, OSError, RuntimeError, httpx.HTTPError)
+
+
+class _HiggsfieldBase:
+    """Identity, availability and settings shared by both providers."""
+
+    def __init__(self, get: Getter) -> None:
+        self._get = get
+
+    @property
+    def name(self) -> str:
+        return PROVIDER_NAME
+
+    @property
+    def display_name(self) -> str:
+        return DISPLAY_NAME
+
+    def settings(self) -> Settings:
+        return Settings.load(self._get)
+
+    def is_available(self) -> bool:
+        """Offline: a stored key or the binary on PATH. No network, no spawn."""
+        return self.settings().mode is not None
+
+    def get_setup_schema(self) -> dict[str, Any]:
+        mode, reason = self.settings().availability()
+        route = f"Active route: {mode}." if mode else reason
+        return {
+            "name": DISPLAY_NAME,
+            "badge": "paid",
+            "tag": (
+                "Image and video generation on Higgsfield. Two routes: a Cloud API "
+                "key on prepaid USD, or plan credits through the official "
+                f"`higgsfield` CLI. {route} Run `hermes higgsfield setup` to switch "
+                "or pick models."
+            ),
+            "env_vars": [
+                {
+                    "key": "HIGGSFIELD_API_KEY",
+                    "prompt": "Higgsfield API key (key_id:key_secret)",
+                    "url": "https://console.higgsfield.ai",
+                }
+            ],
+        }
+
+    # -- shared plumbing ----------------------------------------------------
+
+    def _unavailable(self, prompt: str, aspect: str, kind: str) -> dict[str, Any]:
+        reason = self.settings().availability()[1]
+        return _error(kind, reason, "auth_required", prompt, aspect, "")
+
+    def _reference_values(self, spec: ModelSpec, sources: list[str]) -> list[str]:
+        limit = spec.max_reference_images or (1 if sources else 0)
+        return sources[:limit] if limit else []
+
+
+def _error(
+    kind: str, message: str, error_type: str, prompt: str, aspect: str, model: str
+) -> dict[str, Any]:
+    if kind == VIDEO:
+        return video_error_response(
+            error=message,
+            error_type=error_type,
+            provider=PROVIDER_NAME,
+            model=model,
+            prompt=prompt,
+            aspect_ratio=aspect,
+        )
+    return error_response(
+        error=message,
+        error_type=error_type,
+        provider=PROVIDER_NAME,
+        model=model,
+        prompt=prompt,
+        aspect_ratio=aspect,
+    )
+
+
+def _guard_cost(settings: Settings, estimate: Optional[float], kind: str) -> None:
+    """Refuse a job priced above ``max_cost_usd`` (0 disables the check)."""
+    cap = settings.max_cost_usd
+    if not cap or estimate is None:
+        return
+    if estimate > cap:
+        raise HiggsfieldError(
+            f"Estimated {kind} cost ${estimate:.2f} is above max_cost_usd ${cap:.2f}.",
+            "cost_limit",
+            hint="Raise max_cost_usd in settings, or pick a cheaper model.",
+        )
+
+
+def _status_url(job: dict[str, Any], model_path: str) -> str:
+    for key in ("status_url", "statusUrl", "poll_url"):
+        value = job.get(key)
+        if isinstance(value, str) and value:
+            return value
+    request_id = job.get("request_id") or job.get("id")
+    if isinstance(request_id, str) and request_id:
+        return f"{model_path.rstrip('/')}/requests/{request_id}"
+    raise HiggsfieldError(
+        "Higgsfield accepted the job but returned no way to poll it.",
+        "invalid_response",
+    )
+
+
+def _save(kind: str, url: str) -> str:
+    """Cache the result; an unfetchable URL is reported as-is (the job ran)."""
+    try:
+        path = save_url_image(url, prefix="higgsfield") if kind == IMAGE else (
+            save_url_video(url, prefix="higgsfield")
+        )
+        return str(path)
+    except _SAVE_FAILURES as exc:
+        logger.debug("Higgsfield result could not be cached (%s); returning URL", exc)
+        return url
+
+
+def _extra(mode: str, spec: ModelSpec, job: dict[str, Any]) -> dict[str, Any]:
+    extra: dict[str, Any] = {"mode": mode, "route": mode, "model": spec.id}
+    extra.update(job_summary(job))
+    return extra
+
+
+# -- image ------------------------------------------------------------------
+
+
+class HiggsfieldImageProvider(_HiggsfieldBase, ImageGenProvider):
+    """``image_generate`` on Higgsfield: text-to-image and reference editing."""
+
+    def list_models(self) -> list[dict[str, Any]]:
+        mode = self.settings().mode or "cli"
+        return [spec.row() for spec in catalog(mode, IMAGE).values()]
+
+    def default_model(self) -> Optional[str]:
+        mode = self.settings().mode or "cli"
+        return default_model(mode, IMAGE)
+
+    def capabilities(self) -> dict[str, Any]:
+        return {
+            "modalities": ["text", "image"],
+            "max_reference_images": MAX_IMAGE_REFERENCES,
+            "creative_controls": ["resolution"],
+        }
+
+    def generate(
+        self,
+        prompt: str,
+        aspect_ratio: str = "landscape",
+        *,
+        image_url: Optional[str] = None,
+        reference_image_urls: Optional[list[str]] = None,
+        **kwargs: Any,
+    ) -> dict[str, Any]:
+        settings = self.settings()
+        spec = settings.resolve_model(IMAGE, kwargs.get("model"))
+        mode = settings.mode
+        if mode is None:
+            return self._unavailable(prompt, aspect_ratio, IMAGE)
+        aspect = spec.pick_aspect(aspect_ratio)
+        resolution = spec.pick_resolution(
+            kwargs.get("resolution") or settings.extra_params(spec).get("resolution")
+        )
+        sources = [value for value in (image_url, *(reference_image_urls or [])) if value]
+        try:
+            job = (
+                self._api(settings, spec, prompt, aspect, resolution, sources)
+                if mode == "api"
+                else self._cli(settings, spec, prompt, aspect, resolution, sources)
+            )
+            url = extract_media(job, IMAGE)
+        except HiggsfieldError as exc:
+            return _error(IMAGE, str(exc), exc.kind, prompt, aspect_ratio, spec.id)
+        return success_response(
+            image=_save(IMAGE, url),
+            model=spec.id,
+            prompt=prompt,
+            aspect_ratio=aspect_ratio,
+            modality="image" if sources else "text",
+            provider=PROVIDER_NAME,
+            extra={"url": url, **_extra(mode, spec, job)},
+        )
+
+    def _api(
+        self,
+        settings: Settings,
+        spec: ModelSpec,
+        prompt: str,
+        aspect: str,
+        resolution: Optional[str],
+        sources: list[str],
+    ) -> dict[str, Any]:
+        client = HiggsfieldAPI(settings.api_key)
+        try:
+            payload: dict[str, Any] = {"prompt": prompt, "aspect_ratio": aspect}
+            if resolution:
+                payload["resolution"] = resolution
+            payload.update(settings.extra_params(spec))
+            refs = [client.reference_url(value) for value in self._reference_values(spec, sources)]
+            if refs:
+                # The console's edit models take one source image plus extras; the
+                # exact list key is unverified against the live API (see SPEC).
+                payload["image_url"] = refs[0]
+                if len(refs) > 1:
+                    payload["reference_image_urls"] = refs[1:]
+            _guard_cost(settings, client.estimate(spec.id, payload) if settings.max_cost_usd else None, IMAGE)
+            job = client.submit(spec.id, payload)
+            final = client.poll(_status_url(job, spec.id), timeout_s=settings.image_timeout_s, kind=IMAGE)
+            return {**final, "job_id": job_summary(job).get("job_id", "")}
+        finally:
+            client.close()
+
+    def _cli(
+        self,
+        settings: Settings,
+        spec: ModelSpec,
+        prompt: str,
+        aspect: str,
+        resolution: Optional[str],
+        sources: list[str],
+    ) -> dict[str, Any]:
+        cli = HiggsfieldCLI(settings.binary or "", timeout_s=settings.cli_timeout_s)
+        params = settings.extra_params(spec)
+        if settings.max_cost_usd:
+            _guard_cost(settings, cli.cost(spec, prompt=prompt), IMAGE)
+        return cli.generate(
+            spec,
+            prompt=prompt,
+            aspect_ratio=aspect,
+            resolution=resolution,
+            image_url=sources[0] if sources else None,
+            reference_image_urls=sources[1:] if len(sources) > 1 else None,
+            params=params,
+        )
+
+
+# -- video ------------------------------------------------------------------
+
+
+class HiggsfieldVideoProvider(_HiggsfieldBase, VideoGenProvider):
+    """``video_generate`` on Higgsfield: text-to-video and image-to-video."""
+
+    def list_models(self) -> list[dict[str, Any]]:
+        mode = self.settings().mode or "cli"
+        return [spec.row() for spec in catalog(mode, VIDEO).values()]
+
+    def default_model(self) -> Optional[str]:
+        mode = self.settings().mode or "cli"
+        return default_model(mode, VIDEO)
+
+    def capabilities(self) -> dict[str, Any]:
+        mode = self.settings().mode or "cli"
+        specs = list(catalog(mode, VIDEO).values())
+        if mode == "api":
+            return {
+                "modalities": ["text", "image"],
+                "aspect_ratios": ["16:9", "9:16", "1:1"],
+                "resolutions": [],
+                "max_duration": API_MAX_VIDEO_SECONDS,
+                "min_duration": 5,
+                "supports_audio": False,
+                "supports_negative_prompt": all(s.supports_negative_prompt for s in specs),
+                "supports_seed": all(s.supports_seed for s in specs),
+                "supports_upscale": False,
+                "max_reference_images": max((s.max_reference_images for s in specs), default=1),
+            }
+        return {
+            "modalities": ["text", "image"],
+            "aspect_ratios": ["16:9", "9:16", "1:1"],
+            "resolutions": ["480p", "720p", "1080p"],
+            "max_duration": CLI_MAX_VIDEO_SECONDS,
+            "min_duration": 1,
+            "supports_audio": any(s.supports_audio for s in specs),
+            "supports_negative_prompt": any(s.supports_negative_prompt for s in specs),
+            "supports_seed": any(s.supports_seed for s in specs),
+            "supports_upscale": False,
+            "max_reference_images": max((s.max_reference_images for s in specs), default=1),
+        }
+
+    def generate(
+        self,
+        prompt: str,
+        *,
+        model: Optional[str] = None,
+        image_url: Optional[str] = None,
+        reference_image_urls: Optional[list[str]] = None,
+        duration: Optional[int] = None,
+        aspect_ratio: str = "16:9",
+        resolution: str = "720p",
+        negative_prompt: Optional[str] = None,
+        audio: Optional[bool] = None,
+        seed: Optional[int] = None,
+        **kwargs: Any,
+    ) -> dict[str, Any]:
+        settings = self.settings()
+        spec = settings.resolve_model(VIDEO, model)
+        mode = settings.mode
+        if mode is None:
+            return self._unavailable(prompt, aspect_ratio, VIDEO)
+        aspect = spec.pick_aspect(aspect_ratio)
+        picked_resolution = spec.pick_resolution(resolution)
+        seconds = spec.clamp_duration(duration)
+        sources = [value for value in (image_url, *(reference_image_urls or [])) if value]
+        request = {
+            "prompt": prompt,
+            "aspect_ratio": aspect,
+            "resolution": picked_resolution,
+            "duration": seconds,
+            "negative_prompt": negative_prompt,
+            "audio": audio,
+            "seed": seed,
+            "image_url": sources[0] if sources else None,
+            "reference_image_urls": sources[1:] if len(sources) > 1 else None,
+        }
+        try:
+            job = (
+                self._api(settings, spec, request)
+                if mode == "api"
+                else self._cli(settings, spec, request)
+            )
+            url = extract_media(job, VIDEO)
+        except HiggsfieldError as exc:
+            return _error(VIDEO, str(exc), exc.kind, prompt, aspect_ratio, spec.id)
+        return video_success_response(
+            video=_save(VIDEO, url),
+            model=spec.id,
+            prompt=prompt,
+            modality="image" if sources else "text",
+            aspect_ratio=aspect_ratio,
+            duration=int(seconds or 0),
+            provider=PROVIDER_NAME,
+            extra={"url": url, **_extra(mode, spec, job)},
+        )
+
+    def _api(
+        self, settings: Settings, spec: ModelSpec, request: dict[str, Any]
+    ) -> dict[str, Any]:
+        client = HiggsfieldAPI(settings.api_key)
+        try:
+            payload: dict[str, Any] = {"prompt": request["prompt"]}
+            if request.get("aspect_ratio"):
+                payload["aspect_ratio"] = request["aspect_ratio"]
+            if request.get("duration"):
+                payload["duration"] = request["duration"]
+            if request.get("resolution"):
+                payload["resolution"] = request["resolution"]
+            if request.get("negative_prompt") and spec.supports_negative_prompt:
+                payload["negative_prompt"] = request["negative_prompt"]
+            if request.get("seed") is not None and spec.supports_seed:
+                payload["seed"] = request["seed"]
+            payload.update(settings.extra_params(spec))
+            if request.get("image_url"):
+                refs = [request["image_url"], *(request.get("reference_image_urls") or [])]
+                payload["image_url"] = client.reference_url(refs[0])
+                if len(refs) > 1:
+                    payload["reference_image_urls"] = [
+                        client.reference_url(value) for value in refs[1:]
+                    ]
+            _guard_cost(settings, client.estimate(spec.id, payload) if settings.max_cost_usd else None, VIDEO)
+            job = client.submit(spec.id, payload)
+            return client.poll(_status_url(job, spec.id), timeout_s=settings.video_timeout_s, kind=VIDEO)
+        finally:
+            client.close()
+
+    def _cli(
+        self, settings: Settings, spec: ModelSpec, request: dict[str, Any]
+    ) -> dict[str, Any]:
+        cli = HiggsfieldCLI(settings.binary or "", timeout_s=settings.cli_timeout_s)
+        if settings.max_cost_usd:
+            _guard_cost(settings, cli.cost(spec, prompt=request["prompt"]), VIDEO)
+        return cli.generate(
+            spec,
+            prompt=request["prompt"],
+            aspect_ratio=request["aspect_ratio"],
+            resolution=request.get("resolution"),
+            duration=request.get("duration"),
+            image_url=request.get("image_url"),
+            reference_image_urls=request.get("reference_image_urls"),
+            negative_prompt=request.get("negative_prompt"),
+            audio=request.get("audio"),
+            seed=request.get("seed"),
+            params=settings.extra_params(spec),
+        )
