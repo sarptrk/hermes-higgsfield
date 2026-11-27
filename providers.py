@@ -95,6 +95,20 @@ class _HiggsfieldBase:
         only describe a model (``capabilities()``, ``default_model()``) use the
         route default then, which is what an empty request would route to.
         """
+        spec, refusal, refusal_kind, _reason = self._choose(settings, requested, requirements)
+        return spec, refusal, refusal_kind
+
+    def _choose(
+        self,
+        settings: Settings,
+        requested: str | None = None,
+        requirements: auto.Requirements | None = None,
+    ) -> tuple[ModelSpec, str, str, str]:
+        """``(spec, refusal, refusal_kind, auto_reason)``; the reason is ``""`` unless ``auto`` ran.
+
+        ``auto_reason`` is the router's own sentence for the pick (A10), so a
+        generated result can say why that model ran.
+        """
         models = settings.models(self.kind)
         if settings.wants_auto(self.kind, requested):
             choice = auto.choose(
@@ -111,9 +125,10 @@ class _HiggsfieldBase:
                     models[default_model(settings.route_hint, self.kind)],
                     choice.refused,
                     choice.refused_kind or "invalid_input",
+                    "",
                 )
-            return models[choice.model_id], "", ""
-        return settings.resolve_model(self.kind, requested), "", ""
+            return models[choice.model_id], "", "", choice.reason
+        return settings.resolve_model(self.kind, requested), "", "", ""
 
     def default_model(self) -> str | None:
         """The model ``generate()`` runs when Hermes passes no model of ours.
@@ -189,6 +204,19 @@ def _error(
         prompt=prompt,
         aspect_ratio=aspect,
     )
+
+
+def _cap_refusal(kind: str, settings: Settings, prompt: str, aspect: str) -> dict[str, Any] | None:
+    """The refusal dict for an unreadable cap, or ``None``.
+
+    D-CAP-2: checked first in both ``generate()`` methods, so a broken cap
+    refuses before discovery, any client or any subprocess.
+    """
+    try:
+        _refuse_unreadable_cap(settings)
+    except HiggsfieldError as exc:
+        return _error(kind, str(exc), exc.kind, prompt, aspect, "")
+    return None
 
 
 def _text_only_message(
@@ -361,6 +389,27 @@ def _extra(mode: str, spec: ModelSpec, job: dict[str, Any]) -> dict[str, Any]:
     return extra
 
 
+def _audio_field(spec: ModelSpec, settings: Settings) -> str:
+    """The model's own audio switch: ``sound``, ``generate_audio`` or ``""``.
+
+    ``settings.extra_params`` includes the catalog defaults and the user's
+    ``model_params``, so an override that adds the field also makes it present.
+    Only a model with one can make sound; a silent one gets no field at all.
+    """
+    params = settings.extra_params(spec)
+    for key in ("sound", "generate_audio"):
+        if key in params:
+            return key
+    return ""
+
+
+def _with_auto_reason(extra: dict[str, Any], reason: str) -> dict[str, Any]:
+    """Add the router's why-this-model line (A10) when ``auto`` ran; nothing when pinned."""
+    if reason:
+        extra["auto_reason"] = reason
+    return extra
+
+
 def _reported_duration(job: dict[str, Any], seconds: int | None, spec: ModelSpec) -> int | None:
     """The seconds to report for a finished video, or ``None`` when unknown.
 
@@ -478,8 +527,11 @@ class HiggsfieldImageProvider(_HiggsfieldBase, ImageGenProvider):
         **kwargs: Any,
     ) -> dict[str, Any]:
         settings = self.settings()
+        refused = _cap_refusal(IMAGE, settings, prompt, aspect_ratio)
+        if refused is not None:
+            return refused
         sources = [value for value in (image_url, *(reference_image_urls or [])) if value]
-        spec, refusal, refusal_kind = self._resolve_choice(
+        spec, refusal, refusal_kind, auto_reason = self._choose(
             settings,
             kwargs.get("model"),
             auto.Requirements(
@@ -526,7 +578,7 @@ class HiggsfieldImageProvider(_HiggsfieldBase, ImageGenProvider):
             aspect_ratio=aspect_ratio,
             modality="image" if sources else "text",
             provider=PROVIDER_NAME,
-            extra={"url": url, **_extra(mode, spec, job)},
+            extra=_with_auto_reason({"url": url, **_extra(mode, spec, job)}, auto_reason),
         )
 
     def _api(
@@ -565,14 +617,7 @@ class HiggsfieldImageProvider(_HiggsfieldBase, ImageGenProvider):
         resolution: str | None,
         sources: list[str],
     ) -> dict[str, Any]:
-        if settings.cap_error:
-            # A cap that cannot be read is not the same as no cap: the CLI route
-            # would otherwise spend plan credits unchecked.
-            raise HiggsfieldError(
-                f"Refusing to generate: {settings.cap_error}.",
-                "cost_limit",
-                hint="Fix the cap in the plugin settings; 0 turns it off.",
-            )
+        _refuse_unreadable_cap(settings)
         cli = HiggsfieldCLI(settings.binary or "", timeout_s=settings.cli_timeout_s)
         params = settings.extra_params(spec, with_sources=bool(sources))
         # max_credits prices this exact call (`generate cost`) before spending.
@@ -637,8 +682,11 @@ class HiggsfieldVideoProvider(_HiggsfieldBase, VideoGenProvider):
         **kwargs: Any,
     ) -> dict[str, Any]:
         settings = self.settings()
+        refused = _cap_refusal(VIDEO, settings, prompt, aspect_ratio)
+        if refused is not None:
+            return refused
         sources = [value for value in (image_url, *(reference_image_urls or [])) if value]
-        spec, refusal, refusal_kind = self._resolve_choice(
+        spec, refusal, refusal_kind, auto_reason = self._choose(
             settings,
             model,
             auto.Requirements(
@@ -656,9 +704,11 @@ class HiggsfieldVideoProvider(_HiggsfieldBase, VideoGenProvider):
         mode = settings.mode
         if mode is None:
             return self._unavailable(prompt, aspect_ratio, VIDEO)
-        if mode == "api" and audio and not spec.supports_audio:
-            # Asking a silent API model for sound would otherwise return a
+        if mode == "api" and audio and not _audio_field(spec, settings):
+            # Asking a truly silent API model for sound would otherwise return a
             # silent video without saying so; refuse before any client is built.
+            # A model that documents ``sound``/``generate_audio`` makes sound by
+            # default, so ``audio=True`` is accepted there (S1).
             return _error(
                 VIDEO,
                 f"{spec.id} has no audio output: it always produces a silent "
@@ -709,7 +759,7 @@ class HiggsfieldVideoProvider(_HiggsfieldBase, VideoGenProvider):
             aspect_ratio=aspect_ratio,
             duration=reported or 0,
             provider=PROVIDER_NAME,
-            extra={"url": url, **_extra(mode, spec, job)},
+            extra=_with_auto_reason({"url": url, **_extra(mode, spec, job)}, auto_reason),
         )
         if reported is None:
             # The helper defaults to 0; an unknown duration is omitted instead.
@@ -738,9 +788,14 @@ class HiggsfieldVideoProvider(_HiggsfieldBase, VideoGenProvider):
             if request.get("seed") is not None and spec.supports_seed:
                 payload["seed"] = request["seed"]
             payload.update(settings.extra_params(spec))
-            if request.get("audio") is not None and spec.supports_audio:
-                # The catalog default is the model's own; an explicit flag wins.
-                payload["generate_audio"] = bool(request["audio"])
+            if request.get("audio") is not None:
+                # The catalog default is the model's own; an explicit flag wins,
+                # set on that model's own switch and never on a field it lacks.
+                field = _audio_field(spec, settings)
+                if field == "sound":
+                    payload["sound"] = "on" if request["audio"] else "off"
+                elif field == "generate_audio":
+                    payload["generate_audio"] = bool(request["audio"])
             _price_then_attach(settings, client, spec, payload, wanted, VIDEO)
             job = client.submit(spec.id, payload)
             return client.poll(client.status_target(job), timeout_s=settings.video_timeout_s, kind=VIDEO)
@@ -750,12 +805,7 @@ class HiggsfieldVideoProvider(_HiggsfieldBase, VideoGenProvider):
     def _cli(
         self, settings: Settings, spec: ModelSpec, request: dict[str, Any]
     ) -> dict[str, Any]:
-        if settings.cap_error:
-            raise HiggsfieldError(
-                f"Refusing to generate: {settings.cap_error}.",
-                "cost_limit",
-                hint="Fix the cap in the plugin settings; 0 turns it off.",
-            )
+        _refuse_unreadable_cap(settings)
         cli = HiggsfieldCLI(settings.binary or "", timeout_s=settings.cli_timeout_s)
         return cli.generate(
             spec,
