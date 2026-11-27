@@ -21,7 +21,7 @@ Higgsfield image and video generation as a native Hermes backend, through the Cl
 
 ![Hailuo 2.3 image-to-video, 6 s, boomerang loop](assets/demo.gif)
 
-*A still made with `higgsfield-ai/soul/standard` ($0.094), animated with `minimax/hailuo-2.3/standard/image-to-video` for 6 s ($0.28), shown as a 480 px boomerang loop. Both made by this plugin.*
+*A still made with `higgsfield-ai/soul/standard` ($0.094), animated with `minimax/hailuo-2.3/standard/image-to-video` for 6 s ($0.28), shown as a 400 px boomerang loop. Both made by this plugin.*
 
 Text-to-image, image editing with a source image, text-to-video and image-to-video, on both routes. Output is downloaded into the Hermes media cache and returned in the usual result dict (`success`, `image` or `video`, `modality`, `model`, `extra`), so switching providers does not change how the agent handles a result.
 
