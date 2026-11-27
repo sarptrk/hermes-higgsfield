@@ -129,6 +129,18 @@ def test_api_dry_run_prints_the_requests_and_sends_none(tmp_path):
     assert "dry-run:dry-run" not in done.stdout  # the placeholder key never shows
 
 
+def test_prompt_and_aspect_ratio_flags_override_the_defaults(tmp_path):
+    binary, calls = fake_cli(tmp_path)
+    home = hermes_home(tmp_path, cli_path=str(binary))
+    done = run_script("--hermes-home", str(home), "--route", "cli", "--kind", "image", "--dry-run",
+                      "--prompt", "A banner for the README", "--aspect-ratio", "16:9")
+    assert done.returncode == 0, done.stderr
+    assert not calls.exists()
+    assert '"A banner for the README"' in done.stdout
+    assert "paper boat" not in done.stdout
+    assert '"aspect_ratio": "16:9"' in done.stdout
+
+
 def test_model_must_be_in_the_route_catalog(tmp_path):
     home = hermes_home(tmp_path)
     done = run_script("--hermes-home", str(home), "--route", "cli", "--kind", "image",
