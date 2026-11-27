@@ -4,10 +4,7 @@
 
 Higgsfield image and video generation as a native Hermes backend, through the Cloud API on prepaid USD or through the official Higgsfield CLI on your plan credits.
 
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](https://www.python.org/downloads/)
-[![Hermes >= 0.23.4](https://img.shields.io/badge/hermes-%3E%3D0.23.4-6f42c1.svg)](https://github.com/NousResearch/hermes-agent)
-[![Status: beta](https://img.shields.io/badge/status-beta-orange.svg)](#status)
+MIT license · Python 3.11+ · requires Hermes `>=0.23.4` · status: beta
 
 ## At a glance
 
@@ -153,9 +150,7 @@ There is no `hermes auth` flow for Higgsfield: a plugin can only register an OAu
 
 The plugin never runs `higgsfield auth login` itself. If the CLI is not logged in, a generation fails with `workspace_missing` or `auth_required` and the fix in the message.
 
-> [!WARNING]
-> **Plan credits are spent by the CLI, at standard rates.**
-> Every generation the plugin runs through the CLI, including one the agent starts on its own, deducts plan credits at Higgsfield's standard rates. Unlimited and free generations apply only on the higgsfield.ai website; they do not apply to the CLI, to MCP, or to anything an agent does. The Higgsfield Developer Terms apply to what you generate, and you are responsible for it. The CLI login is yours and host-wide: anything the agent generates is billed to the account (or the workspace from `higgsfield workspace set` / `HIGGSFIELD_WORKSPACE_ID`) that CLI is logged into, and every Hermes profile on the machine that sets `auth_mode: cli` uses that same login. It is not profile-scoped. `max_cost_usd` covers the API route only, so watch the first CLI runs yourself.
+**Plan credits are spent by the CLI, at standard rates.** Every generation the plugin runs through the CLI, including one the agent starts on its own, deducts plan credits at Higgsfield's standard rates. Unlimited and free generations apply only on the higgsfield.ai website; they do not apply to the CLI, to MCP, or to anything an agent does. The Higgsfield Developer Terms apply to what you generate, and you are responsible for it. The CLI login is yours and host-wide: anything the agent generates is billed to the account (or the workspace from `higgsfield workspace set` / `HIGGSFIELD_WORKSPACE_ID`) that CLI is logged into, and every Hermes profile on the machine that sets `auth_mode: cli` uses that same login. It is not profile-scoped. `max_cost_usd` covers the API route only, so watch the first CLI runs yourself.
 
 ### Login from a headless server
 
