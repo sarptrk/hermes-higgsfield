@@ -18,7 +18,8 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
-from . import discovery
+from . import auto, discovery
+from .auto import AUTO, AUTO_SUMMARY, QUALITY_LEVELS
 from .catalog import IMAGE, VIDEO, ModelSpec, catalog
 from .cli_runner import HiggsfieldCLI, Readiness
 from .settings import API_KEY_ENV, CLI_LOGIN_SCOPE, MODES, Getter, Settings, mask_key
@@ -65,9 +66,25 @@ def _cli_setup(parser: Any) -> None:
         action="store_true",
         help="CLI route: re-read `higgsfield model list --json` for discovered models",
     )
-    model = subs.add_parser("model", help="Pin an image or video model")
+    model = subs.add_parser("model", help="Pin an image or video model, or auto")
     model.add_argument("kind", choices=[IMAGE, VIDEO])
-    model.add_argument("model_id")
+    model.add_argument("model_id", help="A catalog id, or `auto` to let the router pick")
+    auto_parser = subs.add_parser("auto", help="Explain what `auto` would pick")
+    auto_subs = auto_parser.add_subparsers(dest="auto_action")
+    explain = auto_subs.add_parser("explain", help="Show the filter, ladder order and pick")
+    explain.add_argument("kind", choices=[IMAGE, VIDEO])
+    explain.add_argument(
+        "--reference", action="store_true", help="the request carries a source image"
+    )
+    explain.add_argument(
+        "--audio", action="store_true", help="the video needs sound (ignored for images)"
+    )
+    explain.add_argument("--aspect", default="", help="a ratio such as 16:9, or landscape/square/portrait")
+    explain.add_argument("--duration", type=int, default=None, help="clip length in seconds")
+    explain.add_argument(
+        "--quality", choices=list(QUALITY_LEVELS), default="standard",
+        help="standard walks the ladder from the cheap end; high from the best end",
+    )
     mode = subs.add_parser("mode", help="Force the api or cli route")
     mode.add_argument("name", choices=list(MODES))
 
@@ -106,6 +123,8 @@ def dispatch(
         return _models_text(settings, rest)
     if verb == "model":
         return _model_text(settings, rest, ctx)
+    if verb == "auto":
+        return _auto_text(settings, rest)
     if verb == "mode":
         return _mode_text(settings, rest, ctx)
     if verb == "setup":
@@ -171,8 +190,13 @@ def _models_text(settings: Settings, args: Sequence[str]) -> str:
     cache = discovery.cache_for(settings) if mode == "cli" else None
     for one in [kind] if kind else [IMAGE, VIDEO]:
         lines.append(f"{one.title()}:")
+        lines.append(f"  {_auto_line(settings, one)}")
         for spec in settings.models(one).values():
-            lines.append(f"  {_model_line(spec, settings)}  [{discovery.source_label(spec, cache)}]")
+            star = not settings.wants_auto(one)
+            lines.append(
+                f"  {_model_line(spec, settings, star=star)}  "
+                f"[{discovery.source_label(spec, cache)}]"
+            )
         lines.append("")
     if mode == "cli":
         lines += _discovery_lines(cache)
@@ -242,8 +266,14 @@ def _discovery_lines(cache: discovery.ModelCache | None) -> list[str]:
     return lines
 
 
-def _model_line(spec: ModelSpec, settings: Settings) -> str:
-    chosen = "*" if settings.resolve_model(spec.kind).id == spec.id else " "
+def _auto_line(settings: Settings, kind: str) -> str:
+    """The ``auto`` row: first in the list, always present, marked when it is active."""
+    chosen = "*" if settings.wants_auto(kind) else " "
+    return f"{chosen} {AUTO}  —  {AUTO_SUMMARY[kind]}"
+
+
+def _model_line(spec: ModelSpec, settings: Settings, *, star: bool = True) -> str:
+    chosen = "*" if star and settings.resolve_model(spec.kind).id == spec.id else " "
     bits = [spec.display]
     if spec.speed:
         bits.append(spec.speed)
@@ -268,11 +298,21 @@ def _model_line(spec: ModelSpec, settings: Settings) -> str:
 
 def _model_text(settings: Settings, rest: Sequence[str], ctx: Any) -> str:
     if len(rest) < 2:
-        return "✗ Usage: `/higgsfield model image|video <id>` (see `models`)."
+        return "✗ Usage: `/higgsfield model image|video <id|auto>` (see `models`)."
     kind, model_id = rest[0].lower(), rest[1]
     if kind not in (IMAGE, VIDEO):
         return f"✗ Unknown kind {kind!r}; use `image` or `video`."
     mode = settings.route_hint
+    if model_id.strip().lower() == AUTO:
+        # `auto` is an entry beside the ids, not a catalog id: it never goes
+        # through the model lookup (which would refuse it as unknown).
+        ctx.set_config(f"{kind}_model", AUTO)
+        text = (
+            f"✓ {kind.title()} model set to {AUTO} — {AUTO_SUMMARY[kind]}.\n"
+            "Takes effect on the next generation; no restart needed."
+        )
+        host = _host_model_note(settings, kind, AUTO, mode)
+        return f"{text}\n{host}" if host else text
     models = settings.models(kind)
     if model_id not in models:
         known = ", ".join(sorted(models))
@@ -297,6 +337,106 @@ def _model_text(settings: Settings, rest: Sequence[str], ctx: Any) -> str:
     host = _host_model_note(settings, kind, model_id, mode)
     tail = "\n".join(part for part in (note, host) if part)
     return f"{text}\n{tail}" if tail else text
+
+
+_USAGE_AUTO = (
+    "✗ Usage: `hermes higgsfield auto explain image|video [--reference] [--audio] "
+    "[--aspect 16:9] [--duration 8] [--quality high]`."
+)
+
+
+def _auto_text(settings: Settings, rest: Sequence[str]) -> str:
+    """``auto explain <kind> [flags]``: filter result, ladder order and pick.
+
+    Pure like the router it explains: it reads the route's catalog and calls
+    :func:`auto.choose`, the same function the providers use. No network, no
+    spawn, no config write — so the output is a forecast, not a generation.
+    """
+    if not rest or rest[0].lower() != "explain":
+        return _USAGE_AUTO
+    words = list(rest[1:])
+    kind = ""
+    reference = audio = False
+    aspect, quality = "", "standard"
+    duration: int | None = None
+    index = 0
+    while index < len(words):
+        word = words[index]
+        option, separator, inline = word.partition("=")
+        if separator and option in ("--aspect", "--duration", "--quality"):
+            words[index : index + 1] = [option, inline]
+            continue
+        if word == "--reference":
+            reference = True
+        elif word == "--audio":
+            audio = True
+        elif word in ("--aspect", "--duration", "--quality"):
+            if index + 1 >= len(words):
+                return f"✗ {word} needs a value.\n{_USAGE_AUTO}"
+            value = words[index + 1]
+            index += 1
+            if word == "--aspect":
+                aspect = value
+            elif word == "--duration":
+                try:
+                    duration = int(value)
+                except ValueError:
+                    return f"✗ --duration must be a whole number of seconds (got {value!r})."
+            elif value not in QUALITY_LEVELS:
+                return f"✗ --quality must be one of {', '.join(QUALITY_LEVELS)}."
+            else:
+                quality = value
+        elif word in (IMAGE, VIDEO) and not kind:
+            kind = word
+        else:
+            return f"✗ Unknown argument {word!r}.\n{_USAGE_AUTO}"
+        index += 1
+    if not kind:
+        return _USAGE_AUTO
+
+    requirements = auto.Requirements(
+        needs_reference=reference, wants_audio=audio, aspect=aspect, duration_s=duration
+    )
+    candidates = settings.models(kind)
+    choice = auto.choose(
+        kind,
+        requirements,
+        candidates,
+        cap_credits=settings.max_credits,
+        cap_usd=settings.max_cost_usd,
+        quality=quality,
+    )
+    ladder = auto.LADDERS[kind]
+    caps = []
+    if settings.max_credits:
+        caps.append(f"max_credits {settings.max_credits:g}")
+    if settings.max_cost_usd:
+        caps.append(f"max_cost_usd ${settings.max_cost_usd:g}")
+    end = "best end first" if quality == "high" else "cheap/fast end first"
+    lines = [
+        f"Auto router — {kind}, quality {quality} ({end})",
+        f"Route: {settings.route_hint} — {len(candidates)} models in this catalog",
+        f"Caps: {', '.join(caps) if caps else 'none (0 = off)'}",
+        f"Request: {requirements.summary(kind)}",
+    ]
+    if kind == IMAGE and audio:
+        lines.append("Note: audio is a video requirement; --audio changes nothing for images.")
+    lines += ["", "Ladder (cheap/fast → best, this catalog only):"]
+    for position, candidate in enumerate(choice.candidates, start=1):
+        mark = "✓" if candidate.kept else "✗"
+        detail = candidate.price if candidate.kept else candidate.dropped
+        note = "" if candidate.rank < len(ladder) else "  (unranked: not on the ladder)"
+        lines.append(f" {mark} {position:>3}. {candidate.model_id}  —  {detail}{note}")
+    kept = sum(1 for candidate in choice.candidates if candidate.kept)
+    lines += [
+        "",
+        f"{len(candidates)} models, {kept} kept, {len(choice.candidates) - kept} dropped.",
+    ]
+    if choice.refused:
+        lines.append(f"Pick: none — {choice.refused}")
+    else:
+        lines.append(f"Pick: {choice.model_id} — {choice.reason}")
+    return "\n".join(lines)
 
 
 def _learn_model(settings: Settings, kind: str, model_id: str) -> tuple[ModelSpec | None, str]:
@@ -605,11 +745,13 @@ def _help_text() -> str:
             "  `hermes higgsfield setup`      wizard: route, key, models, provider",
             "  `hermes higgsfield status`     route, models, cap, provider selection",
             "  `hermes higgsfield models [image|video] [--refresh]`",
-            "  `hermes higgsfield model image|video <id>`",
+            "  `hermes higgsfield model image|video <id|auto>`",
+            "  `hermes higgsfield auto explain image|video [--reference] [--audio]`",
             "  `hermes higgsfield mode api|cli|auto`",
             "",
             "The same verbs work in chat: `/higgsfield status`, `/higgsfield models video`,",
-            "`/higgsfield model image gpt_image_2_5`, `/higgsfield mode cli`.",
+            "`/higgsfield model image gpt_image_2_5`, `/higgsfield model image auto`,",
+            "`/higgsfield auto explain video --audio --duration 8`, `/higgsfield mode cli`.",
         ]
     )
 
@@ -623,6 +765,19 @@ def _argv_from_args(verb: str, args: Any) -> list[str]:
         return argv
     if verb == "model":
         return [verb, getattr(args, "kind", ""), getattr(args, "model_id", "")]
+    if verb == "auto":
+        argv = [verb, getattr(args, "auto_action", "") or "", getattr(args, "kind", "") or ""]
+        if getattr(args, "reference", False):
+            argv.append("--reference")
+        if getattr(args, "audio", False):
+            argv.append("--audio")
+        if getattr(args, "aspect", ""):
+            argv += ["--aspect", args.aspect]
+        if getattr(args, "duration", None) is not None:
+            argv += ["--duration", str(args.duration)]
+        if getattr(args, "quality", "standard") != "standard":
+            argv += ["--quality", args.quality]
+        return [part for part in argv if part]
     if verb == "mode":
         return [verb, getattr(args, "name", "")]
     return [verb]
