@@ -10,10 +10,21 @@ import os
 import subprocess
 import sys
 import textwrap
+import tomllib
 from pathlib import Path
 from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_pytest_addopts_does_not_silence_the_summary():
+    """A bare ``pytest tests`` must print ``N passed``, not only dots (C14)."""
+    config = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    ini = config["tool"]["pytest"]["ini_options"]
+    assert "addopts" not in ini, (
+        "addopts adds to the command line: with `pytest -q` it becomes -qq and "
+        "hides the summary and skip reasons"
+    )
 
 
 def _finder():
