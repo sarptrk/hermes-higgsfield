@@ -21,7 +21,7 @@ from typing import Any
 
 from agent.secret_scope import UnscopedSecretError, get_secret_str
 
-from .catalog import IMAGE, ModelSpec, catalog, default_model
+from .catalog import IMAGE, VIDEO, ModelSpec, catalog, default_model
 
 API_KEY_ENV = "HIGGSFIELD_API_KEY"
 DEFAULT_BINARY = "higgsfield"
@@ -60,6 +60,10 @@ class Settings:
     #: Set when the secret scope refused the key read (multiplexed gateway with no
     #: profile scope). The route is then unknown, never silently the CLI.
     secret_error: str = ""
+    #: Hermes' own ``image_gen.model`` / ``video_gen.model``. Used only when the
+    #: plugin setting is empty and the id belongs to the active route's catalog.
+    host_image_model: str = ""
+    host_video_model: str = ""
 
     # -- construction -------------------------------------------------------
 
@@ -81,6 +85,8 @@ class Settings:
             cli_timeout_s=max(60.0, _as_float(get("cli_timeout_s", 1200.0), 1200.0)),
             cli_path=str(get("cli_path", "") or "").strip(),
             model_params=raw_params,
+            host_image_model=_host_model(IMAGE),
+            host_video_model=_host_model(VIDEO),
         )
 
     # -- route --------------------------------------------------------------
@@ -139,10 +145,16 @@ class Settings:
     def resolve_model(
         self, kind: str, requested: str | None = None, *, route: str | None = None
     ) -> ModelSpec:
-        """Plugin setting > the tool's configured model (when it is ours) > default."""
+        """Plugin setting > the tool's configured model (when it is ours) > default.
+
+        ``requested`` is what the host passed to ``generate()``; without one (in
+        ``capabilities()``, ``default_model()``, ``status``) the host's configured
+        ``<kind>_gen.model`` stands in, so the schema and the call agree.
+        """
         mode = route or self.mode or "cli"
         models = catalog(mode, kind)
-        for candidate in (self._configured(kind), requested):
+        host = requested or (self.host_image_model if kind == IMAGE else self.host_video_model)
+        for candidate in (self._configured(kind), host):
             name = (candidate or "").strip()
             if name and name in models:
                 return models[name]
@@ -186,6 +198,21 @@ def _api_key(use_secret_scope: bool) -> tuple[str, str]:
         return (get_secret_str(API_KEY_ENV) or "").strip(), ""
     except UnscopedSecretError as exc:
         return "", str(exc) or "no profile secret scope is active"
+
+
+def _host_model(kind: str) -> str:
+    """Hermes' ``<kind>_gen.model`` (read-only, cached by Hermes), or ``""``.
+
+    The same public helpers the bundled image/video plugins use. A missing or
+    unreadable config only means "no host preference", never a failed load.
+    """
+    try:
+        from hermes_cli.config import cfg_get, load_config_readonly
+
+        value = cfg_get(load_config_readonly(), f"{kind}_gen", "model")
+    except Exception:  # noqa: BLE001 - optional context; any config error = no preference
+        return ""
+    return value.strip() if isinstance(value, str) else ""
 
 
 def _is_executable(path: str) -> bool:

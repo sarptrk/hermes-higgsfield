@@ -399,3 +399,71 @@ def test_an_image_only_model_without_a_source_is_refused_on_the_api_route(
     assert result["error_type"] == "invalid_input"
     assert "only works on a source image" in result["error"]
     assert session.calls == [] and session.puts == []
+
+
+# -- capabilities() and generate() use the same model (S6) ---------------------
+
+
+def _host_models(monkeypatch, image="", video=""):
+    models = {"image": image, "video": video}
+    monkeypatch.setattr(PLUGIN.settings, "_host_model", lambda kind: models[kind])
+
+
+def test_capabilities_follow_the_host_model_like_generate_does(monkeypatch, getter):
+    _host_models(monkeypatch, video="kling-video/v2.5-turbo/pro/image-to-video")
+    session = patch_api(
+        monkeypatch,
+        [
+            FakeResponse(200, {"request_id": "r1", "status_url": "https://api/s/1"}),
+            FakeResponse(200, {"status": "completed", "video": {"url": "https://cdn/v.mp4"}}),
+        ],
+    )
+    provider = providers.HiggsfieldVideoProvider(api_settings(getter))
+    caps = provider.capabilities()
+    assert caps["modalities"] == ["image"]  # the host model, not the route default
+    result = provider.generate(
+        "pan", model="kling-video/v2.5-turbo/pro/image-to-video", image_url="https://cdn/a.png"
+    )
+    assert result["model"] == "kling-video/v2.5-turbo/pro/image-to-video"
+    assert session.calls[0]["url"].endswith("/kling-video/v2.5-turbo/pro/image-to-video")
+
+
+def test_image_capabilities_follow_the_host_model(monkeypatch, getter):
+    _host_models(monkeypatch, image="xai/grok-imagine-image-2.0")
+    caps = providers.HiggsfieldImageProvider(api_settings(getter)).capabilities()
+    assert caps["modalities"] == ["text", "image"]
+
+
+def test_the_plugin_setting_still_beats_the_host_model(monkeypatch, getter):
+    _host_models(monkeypatch, video="kling-video/v2.5-turbo/pro/image-to-video")
+    provider = providers.HiggsfieldVideoProvider(
+        api_settings(getter, video_model="minimax/hailuo-2.3/standard/text-to-video")
+    )
+    assert provider.capabilities()["modalities"] == ["text"]
+    assert provider.default_model() == "minimax/hailuo-2.3/standard/text-to-video"
+
+
+def test_a_foreign_host_model_is_ignored_by_capabilities(monkeypatch, getter):
+    _host_models(monkeypatch, image="google/gemini-2.5-flash-image")
+    provider = providers.HiggsfieldImageProvider(api_settings(getter))
+    assert provider.capabilities()["modalities"] == ["text"]  # soul/standard, the default
+    assert provider.default_model() == catalog.API_DEFAULT_IMAGE
+
+
+def test_host_model_is_read_from_hermes_config(monkeypatch):
+    import sys
+    import types
+
+    monkeypatch.undo()  # restore the real reader the conftest stubbed
+    fake = types.ModuleType("hermes_cli.config")
+    fake.cfg_get = lambda cfg, *keys, default=None: (cfg.get(keys[0]) or {}).get(keys[1], default)
+    fake.load_config_readonly = lambda: {"video_gen": {"model": " kling3_0 "}}
+    monkeypatch.setitem(sys.modules, "hermes_cli.config", fake)
+    assert PLUGIN.settings._host_model("video") == "kling3_0"
+    assert PLUGIN.settings._host_model("image") == ""
+
+    def broken():
+        raise OSError("config unreadable")
+
+    fake.load_config_readonly = broken
+    assert PLUGIN.settings._host_model("video") == ""

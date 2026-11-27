@@ -34,6 +34,13 @@ def no_live_secret(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def no_host_config(monkeypatch):
+    """Never read the operator's real config.yaml: no host image/video model by default."""
+    monkeypatch.setattr(PLUGIN.settings, "_host_model", lambda kind: "", raising=False)
+    return None
+
+
+@pytest.fixture(autouse=True)
 def no_real_cli_probe(monkeypatch):
     """``status`` probes the CLI; a test must never spawn the real binary for it."""
     monkeypatch.setattr(

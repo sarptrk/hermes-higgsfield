@@ -52,6 +52,7 @@ def _status_with_cli_output(monkeypatch, code, stderr):
     """`status` through the real probe, with a fake subprocess behind the CLI wrapper."""
     monkeypatch.undo()  # drop the conftest stub that skips the probe
     monkeypatch.setattr(PLUGIN.settings, "get_secret_str", lambda name: "")
+    monkeypatch.setattr(PLUGIN.settings, "_host_model", lambda kind: "")
     monkeypatch.setattr(PLUGIN.settings.shutil, "which", lambda name: "/usr/bin/higgsfield")
     calls = []
 

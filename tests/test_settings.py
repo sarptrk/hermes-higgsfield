@@ -89,6 +89,13 @@ def test_tool_model_used_only_when_empty_setting(getter):
     assert settings.resolve_model("image", "seedream_v4_5").id == "seedream_v4_5"
 
 
+def test_the_host_model_stands_in_when_no_model_is_requested(getter, monkeypatch):
+    monkeypatch.setattr(settings_mod, "_host_model", lambda kind: "seedream_v4_5" if kind == "image" else "")
+    settings = settings_mod.Settings.load(getter({"auth_mode": "cli"}), use_secret_scope=False)
+    assert settings.resolve_model("image").id == "seedream_v4_5"
+    assert settings.resolve_model("video").id == catalog.CLI_DEFAULT_VIDEO
+
+
 def test_foreign_model_id_is_ignored(getter):
     get = getter({"auth_mode": "cli"})
     settings = settings_mod.Settings.load(get, use_secret_scope=False)
