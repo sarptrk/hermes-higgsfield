@@ -5,3 +5,7 @@ __pycache__/
 .venv/
 *.egg-info/
 .env
+AGENTS.md
+STATUS.md
+SPEC.md
+catalog-entry-draft.yaml

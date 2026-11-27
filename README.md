@@ -4,7 +4,7 @@
 
 Higgsfield image and video generation as a native Hermes backend, through the Cloud API on prepaid USD or through the official Higgsfield CLI on your plan credits.
 
-MIT license · Python 3.11+ · requires Hermes `>=0.23.4` · status: beta
+MIT license · Python 3.11–3.14 · requires Hermes `>=0.23.4` · status: beta
 
 ## At a glance
 
@@ -44,7 +44,7 @@ Text-to-image, image editing with a source image, text-to-video and image-to-vid
 | | Requirement | Notes |
 |---|---|---|
 | Hermes | **0.23.4 or newer** | `requires_hermes` in `plugin.yaml`. |
-| Python | **3.11+** | Same range as Hermes (`requires-python` in `pyproject.toml`). The plugin imports `requests` and `httpx`; `pyproject.toml` declares them with ranges that include Hermes' own pins, so installing the plugin does not move them. |
+| Python | **3.11–3.14** | Same range as Hermes (`requires-python` `>=3.11,<3.15` in `pyproject.toml`). The plugin imports `requests` and `httpx`; `pyproject.toml` declares them with ranges that include Hermes' own pins, so installing the plugin does not move them. |
 | Higgsfield account | One of the two routes | Cloud API key, or the CLI logged into a plan. |
 | Higgsfield CLI | **Only for CLI mode** | `npm install -g @higgsfield/cli`; binary `higgsfield`. The argv was checked against 1.2.2. |
 | Network | Outbound HTTPS | `api.higgsfield.ai` in API mode; the CLI's own endpoints in CLI mode. |
@@ -59,7 +59,7 @@ hermes plugins install sarptrk/hermes-higgsfield
 
 That clones the default branch into `~/.hermes/plugins/hermes-higgsfield/` and asks two questions: whether to install the plugin's Python dependencies, and whether to enable it. Answer yes to both. On a headless box, `--yes-deps --enable` answers them for you.
 
-The name to enable is `higgsfield` (the manifest name), and the loader accepts the directory name too. To install a frozen commit instead of the branch tip, pin it — `--ref` takes a full 40-character SHA and refuses branches, tags and short SHAs. The pin below is a frozen release commit — the one the catalog entry points at. `main` may be a couple of docs-only commits ahead of it, because this line is itself a doc change:
+The name to enable is `higgsfield` (the manifest name), and the loader accepts the directory name too. To install a frozen commit instead of the branch tip, pin it — `--ref` takes a full 40-character SHA and refuses branches, tags and short SHAs. The pin below is a frozen release commit — the one the catalog entry points at:
 
 ```sh
 hermes plugins install sarptrk/hermes-higgsfield --ref 73c289984907647683130f50e388f1916f933fc6 --enable
@@ -85,12 +85,12 @@ hermes higgsfield status      # or /higgsfield status in a chat
 It prints, one line each:
 
 - **Route** the plugin would use (`api`, `cli` or `unavailable`) and why, plus the `auth_mode` setting.
-- **API key:** `stored` or `not set`. The value is never printed, not even a mask — a mask over an empty value was how a fresh install used to look authenticated.
+- **API key:** `stored`, `not set`, or `unavailable — <secret_error>` when Hermes' secret scope cannot be read. The value is never printed, not even a mask — a mask over a partial key was how a broken credential used to look authenticated.
 - **CLI binary:** the resolved path (from `cli_path` or `PATH`), or `(not found on PATH)`.
-- **Image model** and **video model** that would run, **both cost caps** (`$N.NN (API), N credits (CLI) per generation`), any cap it had to ignore because it could not be read, and the three timeouts.
-- **CLI login**, only when the active route is `cli`: one free `higgsfield model list --json` probe, reported as `ready`, `not logged in` or `not found`, with the probe's own explanation after a dash. It never generates and never spends. An API-only box is not told about a login it cannot use.
+- **Image model** and **video model** that would run (under `auto`: `auto (picked per request)` plus a separate `pick (empty request): <id>` line), **both cost caps** (`$N.NN (API), N credits (CLI) per generation`) or `Cost cap: BROKEN — <reason>; every paid generation is refused until fixed` when a cap cannot be read, and the three timeouts.
+- **CLI login**, only when the active route is `cli`: one free `higgsfield model list --json` probe, reported as `ready` or `not logged in` (with `could not verify: ...` when the probe could not answer), plus the probe's own detail after a dash. It never generates and never spends. An API-only box is not told about a login it cannot use.
 - The configured `image_gen.provider` and `video_gen.provider`.
-- Exactly one `Next: <command>` line last, chosen by what is actually missing: `hermes higgsfield setup` when nothing is configured, the CLI's login command when the binary is there but logged out, `hermes higgsfield models` when the install is ready. Never more than one.
+- Exactly one `Next: <command>` line last, chosen by what is actually missing: `hermes higgsfield setup` when nothing is configured, `npm install -g @higgsfield/cli` when `auth_mode: cli` is forced but the binary is missing, `higgsfield auth login` when the binary is there but logged out, `hermes higgsfield models` when the install is ready. Never more than one.
 
 The API route is not probed on the network by `status`; a bad key shows up on the first generation as `auth_required`.
 
@@ -115,7 +115,7 @@ If Hermes' secret scope is unavailable (a multiplexed session without a profile 
 ### API mode, prepaid USD
 
 1. Create an API key at [console.higgsfield.ai](https://console.higgsfield.ai) and copy it as `key_id:key_secret`. The wallet behind it is separate from any plan.
-2. Run the wizard and choose API (`hermes higgsfield setup`), or enter the key in `hermes tools` under Image Generation, Higgsfield. The key lands in the profile's `.env` as `HIGGSFIELD_API_KEY` and is read per request through `agent.secret_scope.get_secret()`.
+2. Run the wizard and choose API (`hermes higgsfield setup`), or enter the key in `hermes tools` under Image Generation, Higgsfield. The key lands in the profile's `.env` as `HIGGSFIELD_API_KEY` and is read per request through `agent.secret_scope.get_secret_str()`.
 3. Pick an image model and a video model in the wizard, and say yes when it offers to set `image_gen.provider` and `video_gen.provider`.
 4. Optional: cap the spend per generation.
 
@@ -201,7 +201,7 @@ video_generate(prompt="A street at night, rain", duration=10, audio=True, negati
 
 - A duration the model does not offer snaps to the nearest one it does (`7` becomes `6` on Hailuo and Veo), and one outside a model's range is clamped into it (`1` becomes `4` on Seedance 2.5). A model with no documented durations advertises no duration bounds.
 - Aspect ratio and resolution are sent only to models that have them; the CLI refuses unknown parameters.
-- `audio=True` is sent only to models with native sound; on the others it is dropped.
+- `audio=True` or `False` is sent only to models with an audio switch (Wan 3.0 on the API; several CLI models); `audio=None` sends nothing, and on models without a switch the flag is dropped.
 - Kling 2.5 Turbo and Hailuo 2.3 have no `aspect_ratio` or sound field on the API; Hailuo is fixed at 768p. The plugin does not send those fields.
 - Image-to-video on the API route needs a model whose path ends in `image-to-video`. On the CLI route the first source image goes out as `--start-image`.
 
@@ -232,14 +232,14 @@ hermes higgsfield doctor
 | Command | What it does |
 |---|---|
 | `status` | See [Check readiness](#check-readiness) |
-| `doctor [--refresh]` | Preflight, one independent line per check with its fix: API key stored, CLI binary and version, CLI login, model-cache age, both cost caps, and whether each configured model exists in the active route's catalog. Exit 0 when no line is broken, 1 otherwise. Free by construction: the only subprocesses are the CLI's own `--version` and its cached `model list`; `--refresh` adds one more list call, off by default |
+| `doctor [--refresh]` | Preflight, one independent line per check with its fix: API key stored, CLI binary and version, CLI login, model-cache age, both cost caps, and whether each configured model exists in the active route's catalog. Exit 0 when no line is broken, 1 otherwise. Free by construction: the only subprocesses are the CLI's own `--version` and its cached `model list`; `--refresh` adds one more list call on the CLI route, and says so when there is nothing to refresh (API route, discovery off, no binary) |
 | `models [image\|video] [--refresh]` | The ids the active route exposes, with name, speed and what each accepts. On the CLI route the source of each id is shown: `[curated]`, `[discovered (unverified)]`, or `[not listed by Higgsfield on <date>]`. `--refresh` asks the CLI for the current list once (see [Model discovery (CLI route)](#model-discovery-cli-route)) |
 | `model <image\|video> <id>` | Sets `image_model` / `video_model`. Rejects an id that is not in the active route's catalog. A discovered id is accepted once its schema is read (`higgsfield model get`), and an id whose schema cannot be driven is refused with the reason |
 | `mode <api\|cli\|auto>` | Sets `auth_mode` and prints the route it resolves to |
-| `auto explain <image\|video> [--reference] [--audio] [--aspect] [--duration] [--quality high]` | Prints how `auto` would choose for that request: the filter result, the ladder order, the pick and its reason. Sends nothing |
+| `auto explain <image\|video> [--reference] [--audio] [--aspect] [--duration] [--quality high]` | Prints how `auto` would choose for that request: the filter result, the order it walks, the pick and its reason. `--quality` defaults to the configured `auto_quality`. Sends nothing |
 | `setup` | The wizard: route, credential, models, provider selection. Terminal only; `/higgsfield setup` points you to it |
 
-Precedence for a generation, first hit wins, and each candidate counts only if it is in the active route's catalog: (1) the model Hermes passes to the provider, (2) Hermes' `image_gen.model` / `video_gen.model` (what `hermes tools` writes), (3) the plugin's `image_model` / `video_model`, (4) the route default. Hermes itself calls the provider with `<kind>_gen.model` and builds the tool schema from it, so the plugin follows the same order: the capabilities and default model it reports, and the model that runs, always agree, and a selected image-to-video model gets an `image_url` parameter in the tool schema. `/higgsfield model` and the setup wizard say so when `<kind>_gen.model` names a different Higgsfield model; the plugin never writes `<kind>_gen.model` itself. A foreign id (an OpenRouter slug in `image_gen.model`, say) is skipped rather than sent to Higgsfield. A model set for one route is not carried to the other, because the ids differ.
+Precedence for a generation, first hit wins, and each candidate counts only if it is in the active route's catalog: (1) the model Hermes passes to the provider, (2) Hermes' `image_gen.model` / `video_gen.model` (what `hermes tools` writes), (3) the plugin's `image_model` / `video_model`, (4) the route default. Hermes itself calls the provider with `<kind>_gen.model` and builds the tool schema from it, so the plugin follows the same order: the capabilities and default model it reports, and the model that runs, always agree, and a selected image-to-video model gets an `image_url` parameter in the tool schema. `/higgsfield model` and the setup wizard say so when `<kind>_gen.model` names a different Higgsfield model; the plugin never writes `<kind>_gen.model` itself. A foreign id (an OpenRouter slug in `image_gen.model`, say) is skipped rather than sent to Higgsfield, and it does not turn `auto` off; an explicit id this route can run beats a plugin setting of `auto`. A model set for one route is not carried to the other, because the ids differ.
 
 ### `auto`: the model that picks itself
 
@@ -247,34 +247,49 @@ Most people do not want to memorise 35 model ids to find out which one takes a s
 sound. Set `image_model: auto` (or `video_model: auto`, `/higgsfield model image auto`) and the
 plugin picks per request — visibly, and by rules you can read:
 
-1. **Filter by what the request needs.** Reference images, sound, aspect ratio, duration. A model
-   that cannot serve the request is dropped with a named reason, never silently.
-2. **Walk a quality ladder.** `auto_quality: standard` (the default) starts at the cheapest
-   qualifying model and moves up; `high` starts at the best and moves down. The ladder is a
-   curated list in `auto.py`, one price-and-speed comment per rung. A discovered (unverified) id
-   never outranks a curated rung.
-3. **Check the price against the cap.** The catalog's documented price is used, with a per-second
-   rate multiplied by the duration (or by the model's usual duration when none is sent). A pick
-   over `max_cost_usd` / `max_credits` is **refused** and the refusal names the cheapest
-   qualifying alternative — it never silently downgrades to fit. If the price is not documented
-   and a cap is set, that is a refusal too: a cap you cannot verify is not a cap.
+1. **Filter by what the request needs.** Reference images (and how many), sound, aspect ratio,
+   duration. A model that cannot serve the request is dropped with a named reason, never
+   silently; a model that takes fewer source images than the call carries is dropped with
+   `takes at most N source images; M were given`, and when nothing fits the refusal names the
+   route's limit.
+2. **Order by price, or by the ladder.** `auto_quality: standard` (the default) picks the
+   cheapest qualifying model on the same price basis the cap check uses: the price for the
+   requested duration when it is known, else the model's documented default, else its shortest
+   listed duration, else its lower bound; an undocumented price ranks last, and the curated
+   ladder only breaks ties. `high` walks the curated ladder in `auto.py` from the best end down,
+   one price-and-speed comment per rung. A discovered (unverified) id never outranks a curated
+   rung.
+3. **Check the route's own cap.** The API route checks `max_cost_usd`, the CLI route checks
+   `max_credits`, and neither reads the other's cap. On the CLI route a candidate whose credit
+   price for this request is unknown or above `max_credits` is dropped. On the API route only a
+   candidate whose lowest documented USD price is above `max_cost_usd` is dropped; unknown and
+   range-spanning prices stay, and the live `/estimate` before submitting decides. A pick over
+   the cap is **refused** and the refusal names the cheapest qualifying alternative — it never
+   silently downgrades to fit.
 
 The choice is made offline from the catalog already in hand: no extra network call, no model
-round-trip, and the same request always picks the same model.
+round-trip, and the same request always picks the same model. Under `auto` the host is told the
+model is `auto`: `default_model()` returns `auto`, and `capabilities()` describes the union of
+the route's candidates — editing and image-to-video included, the largest reference count, audio
+if any candidate has it — so Hermes' tool schema can express a request any candidate could serve.
+An explicit model id this route can run still wins over `auto`; a foreign id is ignored and does
+not turn the router off.
 
 ```sh
 hermes higgsfield auto explain image --reference --aspect 16:9
 hermes higgsfield auto explain video --audio --duration 8 --quality high
 ```
 
-`auto explain` prints the filter result, the ladder order and the pick with its reason, and sends
-nothing. `status` shows `auto` as `auto` — never as if a model were pinned — with the baseline it
-falls back to when it has to describe one (`capabilities()`, `default_model()`). Explicit ids keep
-exactly the behaviour they had before; `auto` is opt-in and changes no default.
+`auto explain` prints the filter result, the order it walks and the pick with its reason, and
+sends nothing; `--quality` defaults to the configured `auto_quality`. `status` shows `auto` as
+`auto (picked per request)` plus a separate `pick (empty request): <id>` line, never as if a
+model were pinned. Explicit ids keep exactly the behaviour they had before; `auto` is opt-in and
+changes no default.
 
-One honest limit: on the API route the catalog advertises no sound support for video models (the
-API takes `generate_audio`, not an `audio` flag), so `video_model: auto` with audio refuses there
-instead of pretending it can.
+On the API route, Wan 3.0 is the one video model with an audio switch: `audio=True` or `False`
+is sent as `generate_audio`. The other API video models have no switch in the catalog — some
+produce sound by their own default, others are silent — so `video_model: auto` with audio picks
+Wan 3.0 when it fits and refuses otherwise instead of pretending.
 
 ### Model discovery (CLI route)
 
@@ -414,7 +429,7 @@ These are model **paths**, not interchangeable with the CLI ids. All 35 entries 
 
 Veo is CLI-only: Higgsfield's API docs list no Veo model, and the estimate endpoint answered `model_not_found` for `google/veo-3.1/text-to-video` and similar paths on 2026-11-27.
 
-Some API video models generate native audio by default: Kling 3.0 Standard and Pro, Seedance 2.0 and 2.5, PixVerse V6, LTX-2.5 Fast and Wan 3.0. The API route has no audio switch, so the endpoint default applies; `model_params` can override the documented field (`sound` for Kling, `generate_audio` for the others). Aspect ratio and resolution are sent only where the page documents them, so image-to-video usually takes its framing from the source image. LTX-2.5 is the exception that always needs a duration.
+Some API video models generate native audio by default: Kling 3.0 Standard and Pro, Seedance 2.0 and 2.5, PixVerse V6, LTX-2.5 Fast and Wan 3.0. Wan 3.0 is the one with an audio switch in the catalog: the tool's `audio` maps to `generate_audio`. On the others the endpoint default applies, and `model_params` can override the documented field (`sound` for Kling, `generate_audio` for the others). Aspect ratio and resolution are sent only where the page documents them, so image-to-video usually takes its framing from the source image. LTX-2.5 is the exception that always needs a duration.
 
 </details>
 
@@ -463,8 +478,9 @@ own, and the pane only appears once you enable it in the app's Plugins settings.
 
 What the pane does:
 
-- **Shows readiness first.** Route, whether a key is stored, whether the CLI is ready, and which
-  model each kind resolves to, `auto` included.
+- **Shows readiness first.** Route, whether a key is stored, whether the CLI's login probe says
+  `ready` (installed but not logged in is not ready), and which model each kind resolves to,
+  `auto` included.
 - **Prices before it spends.** *Estimate* calls the same free pricing path the agent uses
   (`POST /estimate/<model>` on the API route, `higgsfield generate cost` on the CLI route) and
   shows the number. *Generate* stays disabled until an estimate is on screen.
@@ -474,6 +490,11 @@ What the pane does:
   Python at the moment of the call, not in the pane.
 - **Never sees the key.** The backend reads it through the plugin's own secret scope; it is not
   returned to the renderer, not logged, and not present in the JavaScript.
+- **Takes a full prompt.** The pane accepts up to 4000 characters; longer is a 400 refusal. (The
+  CLI's short text fields keep the 400-character limit.)
+- **Reachable from the palette.** The `Higgsfield: generate image` palette command focuses the
+  pane and reveals it through the desktop's `host.revealPane`; on a desktop without that API it
+  logs a warning and changes nothing.
 
 The pane's backend (`dashboard/plugin_api.py`) is served by the plugin host under the plugin's own
 namespace and reuses the same modules as the agent side — one implementation of the HTTP client,
@@ -495,10 +516,12 @@ Every key lives under `plugins.entries.higgsfield.settings.` in `config.yaml` an
 | `video_timeout_s` | float | `900.0` | API: how long to poll one video, a hard limit like `image_timeout_s`. Minimum 30. |
 | `cli_timeout_s` | float | `1200.0` | Hard limit for one `higgsfield generate create ... --wait` subprocess. Minimum 60. |
 | `model_cache_ttl_hours` | float | `24.0` | CLI route: how long the cached `model list` counts as fresh. A generation of a **discovered** model past it refreshes the list once before running; a curated model never triggers a refresh. `0` turns discovery off: only the curated 14 ids, and no list call. Never read from a spawn-free surface. See [Model discovery (CLI route)](#model-discovery-cli-route). |
-| `auto_quality` | string | `"standard"` | Only read when a model is `auto`: `standard` walks the quality ladder from the cheapest qualifying model up, `high` from the best down. Caps still refuse an over-cap pick; a typo reads as `standard` rather than inverting the ladder |
+| `auto_quality` | string | `"standard"` | Only read when a model is `auto`: `standard` picks the cheapest qualifying model on the same price basis the cap check uses, `high` walks the curated ladder from the best down. Caps still refuse an over-cap pick; a typo reads as `standard` rather than inverting the ladder |
 | `max_credits` | float | `0.0` | CLI route only. Refuse a generation priced above this in plan credits, or whose price cannot be read, or when the price call fails. `0` disables the check and the `generate cost` call. See [`max_credits`](#max_credits). |
 | `cli_path` | string | `""` | Path to the `higgsfield` binary. `~` and relative paths are expanded and resolved to an absolute path (relative to Hermes' working directory, so prefer an absolute path). Empty = look it up on `PATH`. Honoured by generation, `status` and the wizard. |
 | `model_params` | dict | `{}` | Extra flags per model id, e.g. `{"kling3_0": {"mode": "pro"}}`. Sent as given, not validated. |
+
+A cap that cannot be read — `ten`, `true`, a negative or infinite number — is not treated as off. Both routes refuse every paid generation with `cost_limit` before any HTTP call or subprocess; `status` prints `Cost cap: BROKEN — <reason>; every paid generation is refused until fixed`, and `doctor` names the key to fix.
 
 ```sh
 hermes config set plugins.entries.higgsfield.settings.video_model minimax/hailuo-2.3/standard/image-to-video
@@ -510,7 +533,7 @@ Secrets are not set with `hermes config set`; use `hermes higgsfield setup` or `
 
 ## Costs
 
-Every generation is billed: to the API wallet in API mode, to your plan credits in CLI mode. Hermes asks for no approval, and a run that times out locally may still finish and be billed. Whether a failed or rejected job is refunded is Higgsfield's policy, not the plugin's; check your wallet.
+Every generation is billed: to the API wallet in API mode, to your plan credits in CLI mode. Hermes asks for no approval, and a run that times out locally may still finish and be billed. The plugin never re-sends a submit whose answer it did not see (a read timeout, or 500/502/504): it says so and sends you to the dashboard first. Whether a failed or rejected job is refunded is Higgsfield's policy, not the plugin's; check your wallet.
 
 **CLI route, live estimates (2026-11-27).** `higgsfield generate cost` priced the plugin's own CLI calls in plan credits, free of charge: see the Credits column in the [CLI catalog](#models). The cheapest image is `text2image_soul_v2` at 0.12 credits (`gpt_image_2_5`, the default, 0.25), the cheapest video `wan2_7` at 3 credits for 2 s. The default video, `veo3_1_lite`, costs 6 credits for 4 s; `seedance_2_5` is the most expensive at 28.
 
@@ -556,14 +579,14 @@ Every error the plugin raises carries a stable `error_type`; the one-line fix fo
 | `invalid_input` (400, 422, or raised by the plugin) | Bad argument; a blank or whitespace-only prompt; a source image sent to a text-only model; no source image for an edit / image-to-video model; more images than the model takes; an unreadable or blocked reference path | Read the message: it names a model that can do the job or the limit that was exceeded |
 | `insufficient_balance` (HTTP 403) | API wallet empty | Top up in `console.higgsfield.ai`. Plan credits do not pay API calls |
 | `account_queue_full` (429) | Higgsfield's generation queue for your account is full | Wait for the `Retry-After` the error names. Nothing was created or charged |
-| `rate_limited` (429) | Too many requests | Wait out `Retry-After`; the plugin already retries 408, 429 and 5xx itself, three attempts |
+| `rate_limited` (429) | Too many requests | Wait out `Retry-After`; the plugin retries 429 itself, three attempts, and 503 on a submit; GET polls retry 408, 429 and 5xx |
 | `content_policy` | The safety filter rejected the prompt or the result | Rephrase; drop the source image if that triggered it |
-| `timeout` | A deadline passed (also HTTP 504 and a stuck CLI) | Raise `image_timeout_s` / `video_timeout_s` / `cli_timeout_s`. The job may still finish and bill; check before resubmitting |
+| `timeout` | A deadline passed, including a read timeout on a submit, or a stuck CLI | Raise `image_timeout_s` / `video_timeout_s` / `cli_timeout_s`. A submit that timed out is never re-sent: check the job in the Higgsfield dashboard before retrying, because it may have been accepted and a second submit may charge twice |
 | `model_unavailable` (423, 503) | The model is temporarily blocked or disabled | Retry later or switch model |
 | `model_not_found` (404 on a submit or estimate) | The service has no model at that path (`{"detail":"model_not_found"}`) | `hermes higgsfield models` for the ids this plugin knows; check the exact path in the console |
 | `request_not_found` (404 on a status poll) | The request id or status URL is unknown or no longer kept | Check the job in the Higgsfield dashboard before submitting again |
 | `api_error` (405) | The plugin called an endpoint that does not take that method. This is a wrong endpoint, not a missing model | Update the plugin; report the model id and route |
-| `api_error` (other) | 409, 5xx, network failure, failed upload, or an unrecognised CLI failure. Non-JSON error bodies are shown as a text slice (300 characters) | Retry; for the CLI, run the same command in a terminal |
+| `api_error` (other) | 409, 5xx, network failure, failed upload, or an unrecognised CLI failure. Non-JSON error bodies are shown as a text slice (300 characters) | Retry; for the CLI, run the same command in a terminal. A submit that answered 500, 502 or 504 is never re-sent: check the dashboard first |
 | `invalid_response` | The job completed without a file URL, or the CLI printed no parseable JSON | Check the job in the dashboard |
 | `provider_error` / `canceled` | The job ended `failed` / `canceled` on Higgsfield's side | Retry, or try another model |
 | `missing_dependency` | The CLI binary could not be run | `npm install -g @higgsfield/cli`, or set `cli_path` to the absolute path |
@@ -599,7 +622,7 @@ Real API key, real money, 2026-11-27, four generations, **$0.448** in total; eve
 - **CLI route: no paid generation yet, and none on a free trial.** Schemas and prices were checked live for free (Status above); a free-trial account cannot generate from the CLI at all (`plan_required`), so use a paid plan or the API route.
 - **Minimax Hailuo on the CLI has no resolution control.** Its `resolution` is a string enum of digits (`"512"`, `"768"`, `"1080"`) and the CLI parses a numeric-looking flag value as a number, so `--resolution 768` fails with "should be string, got number" and a quoted value is refused too. The plugin sends no resolution and the CLI default, 768, applies. The same holds for any string parameter whose value is all digits, including in `model_params`.
 - **`hermes higgsfield ...` depends on how Hermes loads plugins.** With `plugins.isolation: host` a plugin cannot add `hermes <name>` subcommands; use `/higgsfield ...` in a chat, or `hermes plugins config higgsfield` for the settings screen.
-- **One model per modality, chosen by you.** The agent cannot pick a model per request.
+- **One model (or `auto`) per modality, chosen by you.** The agent cannot pick a model per request; `auto` makes the plugin pick per request.
 - **`max_cost_usd` is API-only and fails closed.** It refuses what it cannot price, for example a token-priced description, a resolution the rate table does not list or a missing duration. Per-second descriptions (Kling, Seedance, Wan) are now priced from their rate table. See [Costs](#costs). The CLI route has its own cap in credits, [`max_credits`](#max_credits), off by default.
 - **A discovered model is unverified.** Its parameters are read from the CLI's own schema, never from a generation this plugin ran, and the schema's CEL rules are not evaluated: a call can still be refused by the service. That surfaces as `invalid_input` with the CLI's message, and nothing is charged. Seven ids that could only ever be refused for that reason are excluded outright, listed under [Model discovery (CLI route)](#model-discovery-cli-route).
 - **A discovered video model usually has no duration control.** The schema has no duration enum and does not state the server's bounds, so the plugin advertises no duration and sends no `--duration`; the model runs at its own default length. A duration in `model_params` is still sent as given.
@@ -617,7 +640,7 @@ Real API key, real money, 2026-11-27, four generations, **$0.448** in total; eve
 Higgsfield ships an MCP server. This plugin takes a different path on purpose.
 
 - **Native tool, no MCP hop.** `image_generate` and `video_generate` call the provider in-process: no MCP server process, no extra `mcp__higgsfield__*` tool names, no second schema to keep in sync.
-- **Capabilities are declared per model.** The plugin tells Hermes the selected model's modalities, aspect ratios, durations, resolutions, audio support and reference-image limit, so the tool schema describes the model that will run.
+- **Capabilities are declared per model.** The plugin tells Hermes the selected model's modalities, aspect ratios, durations, resolutions, audio support and reference-image limit, so the tool schema describes the model that will run. Under `auto` it reports the union of the route's candidates instead, so the schema still offers editing and image-to-video.
 - **The MCP route is not usable here.** Direct Higgsfield MCP auth fails in Hermes ([hermes-agent#82416](https://github.com/NousResearch/hermes-agent/issues/82416)), and the working connector goes through Nous Portal, which a third-party plugin cannot borrow. MCP mode is on the [roadmap](#roadmap).
 
 ### Why the CLI route is allowed (catalog rule 11)
@@ -629,7 +652,7 @@ Catalog rule 11 says a plugin never reads another tool's login, such as a vendor
 - It never opens, copies, parses or stores the CLI's credentials. It runs Higgsfield's own official, open-source CLI as a subprocess, and the CLI uses its own login for its own user, exactly as if you ran it in a shell. The plugin only passes through `HIGGSFIELD_CONFIG_PATH`, `HIGGSFIELD_CREDENTIALS_PATH` and `HIGGSFIELD_WORKSPACE_ID` to the CLI child, and only when you set them, as pointers so the CLI can find its own config; the plugin never reads them or opens the files they point to.
 - No Higgsfield secret is passed to it; a proxy URL can carry its own credentials, which the allowlist in Disclosure names. The child environment is an allowlist, not a copy of yours.
 - The plugin never runs `higgsfield auth login`. There is no browser flow from the agent: an unattended run (cron, gateway) fails cleanly with the login hint instead of waiting on a person (catalog rule 12). Every CLI subprocess the plugin runs is listed under [Disclosure](#disclosure) → Subprocess, and nothing else is spawned.
-- The API route reads `HIGGSFIELD_API_KEY` only through `agent.secret_scope.get_secret`.
+- The API route reads `HIGGSFIELD_API_KEY` only through `agent.secret_scope.get_secret_str`.
 
 ## Disclosure
 
@@ -642,7 +665,7 @@ What a user should know before installing, in the terms of the plugin catalog ru
 - **Child environment.** An allowlist, never a copy of yours: `PATH`, `HOME`, `TMPDIR`, locale (`LANG`, `LC_ALL`, `LC_CTYPE`), `TZ`, `TERM`, `USER`, `XDG_CONFIG_HOME`, the CLI's own config pointers (`HIGGSFIELD_CONFIG_PATH`, `HIGGSFIELD_CREDENTIALS_PATH`, `HIGGSFIELD_WORKSPACE_ID`; locations and an id, not secrets, passed only when you set them and never read by the plugin), `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY` (both cases) and `SSL_CERT_FILE` / `SSL_CERT_DIR`. A proxy URL can carry proxy credentials; it is passed because the network needs it. `HIGGSFIELD_API_KEY` and every other `*_KEY` or token variable are withheld. The plugin sets `HIGGSFIELD_DISABLE_TELEMETRY=1`, `HIGGSFIELD_NO_UPDATE_CHECK=1` and `NO_COLOR=1`.
 - **What is sent.** The prompt, the parameters you set (aspect ratio, duration, resolution, negative prompt, audio, seed), the model's own catalog defaults where its spec fixes them (`quality`, `variant`, `mode`, `sound`, `generate_audio`, `cfg_scale`, `bitrate_mode`, `prompt_optimizer`) and any source images. Nothing goes to the plugin author, and the plugin has no telemetry.
 - **Spend.** Every generation is billed immediately, with no approval prompt from Hermes. `max_cost_usd` refuses an over-cap generation before submitting, on the API route; `max_credits` does the same in plan credits on the CLI route with a free `generate cost` call first. Both are off by default.
-- **Credentials.** `HIGGSFIELD_API_KEY` is read through `agent.secret_scope.get_secret()`, which honours the active profile, and is never logged, cached to disk or written into the repository. Setup writes it to the profile's `.env` through Hermes' own helper. The CLI's credential stays with the CLI; the plugin never reads or writes the CLI's config or token file.
+- **Credentials.** `HIGGSFIELD_API_KEY` is read through `agent.secret_scope.get_secret_str()`, which honours the active profile, and is never logged, cached to disk or written into the repository. Setup writes it to the profile's `.env` through Hermes' own helper. The CLI's credential stays with the CLI; the plugin never reads or writes the CLI's config or token file.
 - **Files.** Results land in the Hermes media cache. A local reference path is resolved (`~` and symlinks) and checked against Hermes' file-safety guard, then read and uploaded (API) or handed to the CLI (CLI). That guard blocks Hermes credential stores and `.env` files, not every secret on disk. On the CLI route, `data:` and `http(s)` references become temporary files under `TMPDIR`, removed after the call. On the API route nothing is staged on disk.
 - **Local state.** Two files under `<hermes home>/cache/higgsfield/`: `cli-models.json` (the CLI's model list and parameter schemas, the CLI version, when they were fetched) and `cli-readiness.json` (the last readiness probe: binary path, state, detail, timestamp, good for 300 s). No prompt, image or credential goes into either, and deleting them costs one free refresh.
 - **Nothing else.** No shell commands beyond the CLI subprocess, no background processes, no file reads beyond the two caches above, Hermes' own config and profile secret (through its helpers) and the reference images you pass, no core overrides, and **no self-update**: updates arrive by installing a new pinned commit.
@@ -657,7 +680,7 @@ Two scripts in `scripts/` are maintainer tooling for checking the plugin; the pl
 HERMES_HOME=/path/to/throwaway-home python3 scripts/offline_e2e.py
 ```
 
-**`scripts/live_smoke.py`** is a gated live test that drives the plugin's real providers with settings from a Hermes home's `config.yaml`. `--model auto` routes the run through `auto.choose` and prints the pick and its reason before pricing it, so the router can be exercised against the live catalog. Nothing runs unless you say so. The script never reads the API key itself: the plugin's own lookup (`agent.secret_scope.get_secret`) finds it, and with no profile scope active that falls through to the process environment, so for a single-profile run you export `HIGGSFIELD_API_KEY` in the shell. Whether a key is there is the plugin's own availability check; without one the API route is refused before any HTTP call. Only `--dry-run` uses a placeholder key, because it sends nothing. The key is never printed or logged. Flags: `--route api|cli`, `--kind image|video|both`, `--model`, `--prompt`, `--aspect-ratio`, `--start-image` (local image for edit or image-to-video), `--hermes-home`, `--dry-run`, `--estimate-only`, `--i-accept-spend` (required to generate), `--max-usd` (API, default 0.25, checked against the estimate before submitting), `--max-credits` (CLI, checked against `higgsfield generate cost`), `--allow-unknown-cost`, `--no-cost-probe`, `--log` (JSONL, one line per paid call, default `<HERMES_HOME>/higgsfield-live-smoke.jsonl`). The API runs recorded under "Tested against the live service" follow this pattern:
+**`scripts/live_smoke.py`** is a gated live test that drives the plugin's real providers with settings from a Hermes home's `config.yaml`. `--model auto` routes the run through `auto.choose` and prints the pick and its reason before pricing it, so the router can be exercised against the live catalog. Nothing runs unless you say so. The script never reads the API key itself: the plugin's own lookup (`agent.secret_scope.get_secret_str`) finds it, and with no profile scope active that falls through to the process environment, so for a single-profile run you export `HIGGSFIELD_API_KEY` in the shell. Whether a key is there is the plugin's own availability check; without one the API route is refused before any HTTP call. Only `--dry-run` uses a placeholder key, because it sends nothing. The key is never printed or logged. Flags: `--route api|cli`, `--kind image|video|both`, `--model`, `--prompt`, `--aspect-ratio`, `--start-image` (local image for edit or image-to-video), `--hermes-home`, `--dry-run`, `--estimate-only`, `--i-accept-spend` (required to generate), `--max-usd` (API, default 0.25, checked against the estimate before submitting), `--max-credits` (CLI, checked against `higgsfield generate cost`), `--allow-unknown-cost`, `--no-cost-probe`, `--log` (JSONL, one line per paid call, default `<HERMES_HOME>/higgsfield-live-smoke.jsonl`). The API runs recorded under "Tested against the live service" follow this pattern:
 
 ```sh
 # free: show exactly what would be sent, no HTTP, no subprocess
@@ -682,7 +705,7 @@ The CLI route of the script has been tested only against a fake binary, never ag
 - **A paid CLI run.** The CLI login is done and its schemas, model list and prices were read live on 2026-11-27; the remaining blocker is a paid plan, because the Higgsfield free trial refuses CLI generation with `plan_required`. So the `--json` payload of a finished CLI job is still unverified.
 - **Marketing Studio, presets and Soul ID.** Need surfaces Hermes' tools do not have.
 - **Audio and 3D.** The CLI exposes these job types; Hermes' tools do not.
-- **An API audio switch.** Some API video models generate sound by default; the route exposes no toggle yet.
+- **An API audio switch for more models.** Wan 3.0 takes `audio`; the others generate sound by default with no toggle.
 
 ## Contributing
 
