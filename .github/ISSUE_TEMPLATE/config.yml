@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security vulnerability
+    url: https://github.com/sarptrk/hermes-higgsfield/security/advisories/new
+    about: Report it privately through GitHub security advisories. Do not open a public issue.
+  - name: Hermes Agent
+    url: https://github.com/NousResearch/hermes-agent/issues
+    about: Bugs in Hermes itself, or in how it calls image_generate / video_generate.

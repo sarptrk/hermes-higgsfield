@@ -1,0 +1,80 @@
+name: Bug report
+description: Something in the plugin does not work as documented.
+title: "[bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. Never paste a Higgsfield API key (`key_id:key_secret`)
+        or a CLI token into this issue, a log or an attachment. Nothing else here is
+        secret.
+  - type: input
+    id: plugin_version
+    attributes:
+      label: Plugin version
+      description: The `version` in plugin.yaml, or the line `hermes plugins list` shows.
+      placeholder: "0.2.0"
+    validations:
+      required: true
+  - type: input
+    id: hermes_version
+    attributes:
+      label: Hermes Agent version
+      description: Output of `hermes --version`.
+      placeholder: "0.23.4"
+    validations:
+      required: true
+  - type: dropdown
+    id: route
+    attributes:
+      label: Route
+      description: The configured `auth_mode`.
+      options:
+        - api (Cloud API key, prepaid USD)
+        - cli (higgsfield CLI login, plan credits)
+        - auto (default)
+        - not sure
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: OS and Python version
+      placeholder: "Ubuntu 24.04, Python 3.14.0"
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: Output of `hermes higgsfield doctor`
+      description: Paste it unedited. Doctor reports only whether a key is stored ("stored", "not set", "unreadable"), never the key itself, so there is nothing secret in it to redact.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Set auth_mode to ...
+        2. Run ...
+        3. ...
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected
+      description: What you expected to happen.
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual
+      description: What happened instead. Error text is already masked by the plugin, so paste it as shown.
+      render: text
+    validations:
+      required: true
