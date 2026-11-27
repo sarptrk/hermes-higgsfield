@@ -51,6 +51,42 @@ def api_settings(getter, **extra):
     return getter({"auth_mode": "api", "api_key": "kid:secret", **extra})
 
 
+def _http_status_error(status=403):
+    import httpx
+
+    request = httpx.Request("GET", "https://cdn/out.png")
+    return httpx.HTTPStatusError(
+        f"HTTP {status}", request=request, response=httpx.Response(status, request=request)
+    )
+
+
+@pytest.mark.parametrize("kind", ["image", "video"])
+def test_a_download_http_error_returns_the_url_not_a_failure(kind, monkeypatch, getter):
+    """The job ran and billed: a CDN 403/404 on the download must not turn it into an error (review #2 missing test 6)."""
+    done = (
+        {"status": "completed", "images": [{"url": "https://cdn/out.png"}]}
+        if kind == "image"
+        else {"status": "completed", "video": {"url": "https://cdn/out.png"}}
+    )
+    patch_api(
+        monkeypatch,
+        [
+            FakeResponse(200, {"request_id": "r1", "status_url": "https://api.higgsfield.ai/requests/r1/status"}),
+            FakeResponse(200, done),
+        ],
+    )
+
+    def refuse(url, prefix="higgsfield"):
+        raise _http_status_error(403)
+
+    monkeypatch.setattr(providers, "save_url_image", refuse)
+    monkeypatch.setattr(providers, "save_url_video", refuse)
+    cls = providers.HiggsfieldImageProvider if kind == "image" else providers.HiggsfieldVideoProvider
+    result = cls(api_settings(getter)).generate("a cat")
+    assert result["success"] is True, result
+    assert result[kind] == "https://cdn/out.png"
+
+
 def test_image_api_happy_path(monkeypatch, getter):
     session = patch_api(
         monkeypatch,
