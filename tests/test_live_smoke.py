@@ -158,6 +158,34 @@ def test_prompt_and_aspect_ratio_flags_override_the_defaults(tmp_path):
     assert '"aspect_ratio": "16:9"' in done.stdout
 
 
+def test_auto_is_routed_by_the_router_and_the_pick_is_printed(tmp_path):
+    """`--model auto` must go through auto.choose, not fail the catalog check."""
+    home = hermes_home(tmp_path)
+    sitecustomize = tmp_path / "sitecustomize.py"
+    sitecustomize.write_text(
+        "import requests\n"
+        "def _no(*a, **k):\n    raise SystemExit('real HTTP attempted in a dry run')\n"
+        "requests.Session.request = _no\nrequests.Session.put = _no\n"
+    )
+    done = run_script("--hermes-home", str(home), "--route", "api", "--kind", "image",
+                      "--model", "auto", "--aspect-ratio", "16:9", "--dry-run",
+                      env_extra={"PYTHONPATH": str(tmp_path)})
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "auto -> higgsfield-ai/soul/v2/standard" in done.stdout
+    assert "why: " in done.stdout
+    # The routed id is the one that actually gets priced and sent.
+    assert "estimate/higgsfield-ai/soul/v2/standard" in done.stdout
+
+
+def test_auto_never_sends_the_word_auto_to_the_api(tmp_path):
+    home = hermes_home(tmp_path)
+    done = run_script("--hermes-home", str(home), "--route", "api", "--kind", "image",
+                      "--model", "auto", "--dry-run")
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "estimate/auto" not in done.stdout
+    assert "api.higgsfield.ai/auto" not in done.stdout
+
+
 def test_model_must_be_in_the_route_catalog(tmp_path):
     home = hermes_home(tmp_path)
     done = run_script("--hermes-home", str(home), "--route", "cli", "--kind", "image",

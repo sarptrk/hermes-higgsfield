@@ -116,7 +116,7 @@ def load_plugin(hermes_src: str):
     module.__package__ = name
     sys.modules[name] = module
     spec.loader.exec_module(module)
-    for sub in ("catalog", "settings", "api_client", "cli_runner", "providers", "errors"):
+    for sub in ("catalog", "settings", "api_client", "cli_runner", "providers", "auto", "errors"):
         importlib.import_module(f"{name}.{sub}")
     return module
 
@@ -403,6 +403,33 @@ def build_parser() -> argparse.ArgumentParser:
 def pick_model(plugin, args, route: str, kind: str) -> tuple[str, int | None]:
     models = plugin.catalog.catalog(route, kind)
     model, duration = DEFAULTS[(route, kind)]
+    if args.model == "auto" and args.kind != "both":
+        # Route exactly as a chat-triggered generation would: same module, same
+        # requirements, same caps. The smoke run then proves the pick works live.
+        auto = importlib.import_module(f"{plugin.__name__}.auto")
+        settings = plugin.settings
+        choice = auto.choose(
+            kind,
+            auto.Requirements(
+                needs_reference=bool(args.start_image),
+                wants_audio=bool(getattr(args, "sound", False)),
+                aspect=args.aspect_ratio or "",
+            ),
+            models,
+            cap_credits=getattr(settings, "max_cost_credits", None) or None,
+            cap_usd=getattr(settings, "max_cost_usd", None) or None,
+            quality=getattr(settings, "auto_quality", "standard"),
+        )
+        print(f"auto -> {choice.model_id}")
+        print(f"  why: {choice.reason}")
+        spec = models.get(choice.model_id)
+        model = choice.model_id
+        if kind == "video" and spec is not None:
+            if spec.durations:
+                duration = min(spec.durations)
+            elif spec.min_duration:
+                duration = spec.min_duration
+        return model, duration
     if args.model and args.kind != "both":
         model = args.model
         duration = DEFAULTS[(route, kind)][1]
