@@ -88,9 +88,9 @@ def dispatch(
     """Run one verb and return the text to show (never prints, never raises)."""
     verb = (argv[0] if argv else "status").strip().lower()
     rest = [part for part in argv[1:] if part]
-    settings = Settings.load(get)
     if verb in ("help", "-h", "--help"):
-        return _help_text()
+        return _help_text()  # needs no settings, so it works even when they cannot load
+    settings = Settings.load(get)
     if verb == "status":
         return _status_text(settings)
     if verb == "models":
@@ -166,7 +166,9 @@ def _model_line(spec: ModelSpec, settings: Settings) -> str:
         bits.append(spec.speed)
     features = []
     if "image" in spec.modalities:
-        features.append(f"{spec.max_reference_images} refs")
+        # Hermes' tool schema counts references on top of ``image_url``.
+        extra = spec.extra_references
+        features.append(f"image_url + {extra} refs" if extra else "image_url only")
     if spec.supports_audio:
         features.append("audio")
     if spec.supports_negative_prompt:

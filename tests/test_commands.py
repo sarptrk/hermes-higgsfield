@@ -130,6 +130,30 @@ def test_models_lists_only_the_active_route(monkeypatch):
     assert "* gpt_image_2_5" in text  # the current default is marked
 
 
+def test_model_lines_count_references_the_hermes_way(monkeypatch):
+    """Hermes' schema offers image_url + max_reference_images refs; the list says the same (review #2 nit)."""
+    monkeypatch.setattr(PLUGIN.settings.shutil, "which", lambda name: "/usr/bin/higgsfield")
+    text = run(["models", "image"], ctx=make_ctx(auth_mode="cli"))
+    line = next(row for row in text.splitlines() if " nano_banana_2 " in row)
+    spec = catalog.CLI_IMAGE_MODELS["nano_banana_2"]
+    assert spec.max_reference_images == 14
+    assert "image_url + 13 refs" in line
+    assert "14 refs" not in line
+
+
+def test_help_works_even_when_the_settings_cannot_load(monkeypatch):
+    """`help` needs no settings, so a broken settings load cannot hide it (review #2 nit)."""
+
+    def broken(cls, get, **kwargs):
+        raise RuntimeError("settings exploded")
+
+    monkeypatch.setattr(commands.Settings, "load", classmethod(broken))
+    text = run(["help"])
+    assert "settings exploded" not in text
+    assert "/higgsfield" in text or "higgsfield" in text.lower()
+    assert "model" in text and "mode" in text
+
+
 def test_models_for_one_kind_only():
     text = run(["models", "video"], ctx=make_ctx(auth_mode="cli"))
     assert "seedance_2_5" in text
