@@ -35,6 +35,14 @@ Higgsfield ships an MCP server, and Hermes can already talk to it through Nous P
 
 v1, private beta. The code, the manifest and the tests were built against Higgsfield's published docs, the Cloud API's `openapi.json`, the CLI's own help output and mocked HTTP — **no generation has been run against a live account yet**. Model ids, prices and API paths are the documented ones; anything that could not be confirmed is marked † below. Treat the first live run as the real test, and check the cost before you start.
 
+## Known limitations (v1)
+
+- **No live run yet.** Everything above is documented behaviour verified against mocks; see Status.
+- **`hermes higgsfield …` depends on how Hermes loads plugins.** Under `plugins.isolation: host` (the default) a plugin cannot add `hermes <name>` subcommands, so use `/higgsfield …` in a chat, or `hermes plugins config higgsfield` for the settings screen. In a plugin-process setup the subcommand exists.
+- **One model per modality, chosen by you.** The agent cannot pick a model per request — a deliberate upstream rule, so switching is a command.
+- **No MCP-only features.** Presets, Soul ID training, Marketing Studio, Genjutsu/workflows, audio and 3D are not part of this plugin; the Higgsfield MCP connector still covers those.
+- **Route-dependent capabilities.** Video length, resolution and audio support differ between the API and CLI catalogs; the tools' schemas follow the active route.
+
 ## Requirements
 
 | | Requirement | Notes |
@@ -271,6 +279,8 @@ hermes higgsfield model image higgsfield-ai/soul/v2/standard
 hermes higgsfield mode cli
 hermes higgsfield setup
 ```
+
+If `hermes higgsfield` is not a known command on your machine, the plugin is running with `plugins.isolation: host`; use the same verbs as `/higgsfield status`, `/higgsfield models video`, `/higgsfield model image …`, `/higgsfield mode cli` in a chat, and `hermes plugins config higgsfield` for the settings screen.
 
 | Command | What it does |
 |---|---|
