@@ -161,15 +161,29 @@ def _status_text(settings: Settings) -> str:
     lines.append(f"API key: {_key_state(settings)}")
     lines.append(f"CLI binary: {settings.binary or '(not found on PATH)'}")
     for kind in (IMAGE, VIDEO):
-        spec = settings.resolve_model(kind)
         if settings.wants_auto(kind):
-            baseline = spec.id if spec.id != auto.AUTO else settings.host_model(kind) or "(route default)"
-            lines.append(
-                f"{kind.title()} model: auto — picked per request from "
-                f"{len(settings.models(kind))} ids (baseline {baseline}); "
-                f"`hermes higgsfield auto explain {kind}` shows the reasoning"
+            # The empty-request pick, computed exactly as `generate()` would: no
+            # `default_model()` here, because that answers "auto" once the router
+            # owns the default (A9/S3). Each route caps only its own currency.
+            route = settings.route_hint
+            pick = auto.choose(
+                kind,
+                auto.Requirements(),
+                settings.models(kind),
+                cap_credits=settings.max_credits if route == "cli" else None,
+                cap_usd=settings.max_cost_usd if route == "api" else None,
+                quality=settings.auto_quality,
             )
+            lines.append(
+                f"{kind.title()} model: auto (picked per request) — "
+                f"`hermes higgsfield auto explain {kind}` for the reasoning"
+            )
+            if pick.model_id:
+                lines.append(f"{kind.title()} pick (empty request): {pick.model_id}")
+            else:
+                lines.append(f"{kind.title()} pick (empty request): none — {pick.reason}")
         else:
+            spec = settings.resolve_model(kind)
             lines.append(f"{kind.title()} model: {spec.id} — {spec.display}")
     usd = f"${settings.max_cost_usd:.2f}" if settings.max_cost_usd else "off"
     credits = (
@@ -360,7 +374,9 @@ def _check_binary(settings: Settings, cache: discovery.ModelCache) -> str:
             if settings.cli_path
             else "not on PATH"
         )
-        return _check(CROSS, "CLI", where, "npm install -g @higgsfield/cli")
+        # The API route does not need the CLI: a missing binary only warns there.
+        mark = WARN if settings.availability()[0] == "api" else CROSS
+        return _check(mark, "CLI", where, "npm install -g @higgsfield/cli")
     version = _cached_version(cache) or _cli_version(binary)
     shown = f"higgsfield {version} at {binary}" if version else f"found at {binary}"
     return _check(TICK, "CLI", shown)
@@ -452,13 +468,15 @@ def _check_model(settings: Settings, kind: str) -> str:
     pinned = settings.image_model if kind == IMAGE else settings.video_model
     host = settings.host_model(kind).strip()
     label = f"{kind.title()} model"
-    if host and host not in models:
+    if host and host.lower() != auto.AUTO and host not in models:
         return _check(
             WARN, label,
             f"Hermes' {kind}_gen.model {host!r} is not in the {route} catalog, "
             f"so {chosen.id} runs",
             f"hermes config set {kind}_gen.model {chosen.id}",
         )
+    if settings.wants_auto(kind):
+        return _check(TICK, label, f"auto (picked per request; fallback {chosen.id})")
     if pinned and pinned not in models:
         return _check(
             CROSS, label,

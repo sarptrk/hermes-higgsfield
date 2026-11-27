@@ -501,16 +501,30 @@ def test_setup_wizard_on_auto_offers_the_api_catalog_after_storing_a_key(monkeyp
     assert "kid:secret" not in text
 
 
-def test_status_says_auto_and_names_the_baseline_it_would_fall_back_to():
-    """A router setting must never look like a pinned model in `status`."""
+def test_status_says_auto_and_names_the_empty_request_pick():
+    """A router setting must never look like a pinned model in `status`.
+
+    Replaces ``…names_the_baseline_it_would_fall_back_to``: the old wording
+    printed ``resolve_model``, while the router's real empty-request pick is
+    ``auto.choose``'s (A9/S3), and under ``auto`` ``default_model()`` answers
+    ``"auto"`` rather than an id. The pick is now its own labelled line.
+    """
     ctx = make_ctx(auth_mode="api", key="kid:secret", image_model="auto", video_model="auto")
-    text = commands._status_text(commands.Settings.load(ctx.get_config))
-    flat = text.replace("\n", " ")
+    settings = commands.Settings.load(ctx.get_config)
+    text = commands._status_text(settings)
+    flat = " ".join(text.split())
     image_line = next(line for line in text.splitlines() if line.startswith("Image model:"))
-    assert "auto" in image_line
-    assert "baseline" in image_line
+    assert image_line.startswith("Image model: auto (picked per request)")
     assert "auto explain" in flat
-    assert "Video model: auto" in flat
+    pick_line = next(
+        line for line in text.splitlines() if line.startswith("Image pick (empty request):")
+    )
+    expected = PLUGIN.auto.choose(
+        "image", PLUGIN.auto.Requirements(), settings.models("image"),
+        cap_usd=settings.max_cost_usd, quality=settings.auto_quality,
+    )
+    assert expected.model_id in pick_line
+    assert "Video model: auto (picked per request)" in flat
     # an explicit pin still reads as the model, not as the router
     pinned = make_ctx(auth_mode="api", key="kid:secret", image_model="higgsfield-ai/soul/v2/standard")
     pinned_text = commands._status_text(commands.Settings.load(pinned.get_config))
