@@ -32,6 +32,7 @@ from agent.video_gen_provider import (
     success_response as video_success_response,
 )
 
+from . import auto
 from .api_client import (
     HiggsfieldAPI,
     estimate_stand_in,
@@ -39,7 +40,7 @@ from .api_client import (
     job_summary,
     prepare_reference,
 )
-from .catalog import IMAGE, VIDEO, ModelSpec
+from .catalog import IMAGE, VIDEO, ModelSpec, default_model
 from .cli_runner import HiggsfieldCLI
 from .discovery import prepare as prepare_discovered
 from .errors import HiggsfieldError
@@ -78,7 +79,39 @@ class _HiggsfieldBase:
         """The model a call will use. ``default_model()``, ``capabilities()`` and
         ``generate()`` all go through here, so the schema the host builds always
         describes the model that will actually run."""
-        return settings.resolve_model(self.kind, requested)
+        return self._resolve_choice(settings, requested)[0]
+
+    def _resolve_choice(
+        self,
+        settings: Settings,
+        requested: str | None = None,
+        requirements: auto.Requirements | None = None,
+    ) -> tuple[ModelSpec, str, str]:
+        """``(spec, refusal, refusal_kind)``. ``auto`` routes by the request; explicit ids do not.
+
+        With ``auto`` the pick depends on what the call needs (source images,
+        audio, aspect, duration), which is why the requirement travels with the
+        request. A refusal is returned, never a silent downgrade; callers that
+        only describe a model (``capabilities()``, ``default_model()``) use the
+        route default then, which is what an empty request would route to.
+        """
+        models = settings.models(self.kind)
+        if settings.wants_auto(self.kind, requested):
+            choice = auto.choose(
+                self.kind,
+                auto.coerce_requirements(requirements),
+                models,
+                cap_credits=settings.max_credits,
+                cap_usd=settings.max_cost_usd,
+            )
+            if choice.refused:
+                return (
+                    models[default_model(settings.route_hint, self.kind)],
+                    choice.refused,
+                    choice.refused_kind or "invalid_input",
+                )
+            return models[choice.model_id], "", ""
+        return settings.resolve_model(self.kind, requested), "", ""
 
     def default_model(self) -> str | None:
         """The model ``generate()`` runs when Hermes passes no model of ours.
@@ -374,9 +407,16 @@ class HiggsfieldImageProvider(_HiggsfieldBase, ImageGenProvider):
         **kwargs: Any,
     ) -> dict[str, Any]:
         settings = self.settings()
-        spec = self._resolve(settings, kwargs.get("model"))
+        sources = [value for value in (image_url, *(reference_image_urls or [])) if value]
+        spec, refusal, refusal_kind = self._resolve_choice(
+            settings,
+            kwargs.get("model"),
+            auto.Requirements(needs_reference=bool(sources), aspect=aspect_ratio),
+        )
         if not (prompt or "").strip():
             return _blank_prompt(IMAGE, prompt, aspect_ratio, spec.id)
+        if refusal:
+            return _error(IMAGE, refusal, refusal_kind, prompt, aspect_ratio, "")
         mode = settings.mode
         if mode is None:
             return self._unavailable(prompt, aspect_ratio, IMAGE)
@@ -392,7 +432,6 @@ class HiggsfieldImageProvider(_HiggsfieldBase, ImageGenProvider):
         resolution = spec.pick_resolution(
             kwargs.get("resolution") or settings.extra_params(spec).get("resolution")
         )
-        sources = [value for value in (image_url, *(reference_image_urls or [])) if value]
         problem = _source_problem(models, spec, sources)
         if problem:
             return _error(IMAGE, problem, "invalid_input", prompt, aspect_ratio, spec.id)
@@ -519,9 +558,21 @@ class HiggsfieldVideoProvider(_HiggsfieldBase, VideoGenProvider):
         **kwargs: Any,
     ) -> dict[str, Any]:
         settings = self.settings()
-        spec = self._resolve(settings, model)
+        sources = [value for value in (image_url, *(reference_image_urls or [])) if value]
+        spec, refusal, refusal_kind = self._resolve_choice(
+            settings,
+            model,
+            auto.Requirements(
+                needs_reference=bool(sources),
+                wants_audio=bool(audio),
+                aspect=aspect_ratio,
+                duration_s=duration,
+            ),
+        )
         if not (prompt or "").strip():
             return _blank_prompt(VIDEO, prompt, aspect_ratio, spec.id)
+        if refusal:
+            return _error(VIDEO, refusal, refusal_kind, prompt, aspect_ratio, "")
         mode = settings.mode
         if mode is None:
             return self._unavailable(prompt, aspect_ratio, VIDEO)
@@ -534,7 +585,6 @@ class HiggsfieldVideoProvider(_HiggsfieldBase, VideoGenProvider):
         aspect = spec.pick_aspect(aspect_ratio)
         picked_resolution = spec.pick_resolution(resolution)
         seconds = spec.clamp_duration(duration)
-        sources = [value for value in (image_url, *(reference_image_urls or [])) if value]
         problem = _source_problem(models, spec, sources)
         if problem:
             return _error(VIDEO, problem, "invalid_input", prompt, aspect_ratio, spec.id)

@@ -25,6 +25,7 @@ from typing import Any
 
 from agent.secret_scope import UnscopedSecretError, get_secret_str
 
+from .auto import AUTO
 from .catalog import IMAGE, VIDEO, ModelSpec, catalog, default_model
 
 API_KEY_ENV = "HIGGSFIELD_API_KEY"
@@ -267,6 +268,27 @@ class Settings:
     def host_model(self, kind: str) -> str:
         """Hermes' ``<kind>_gen.model`` as read at load time (may be a foreign id)."""
         return self.host_image_model if kind == IMAGE else self.host_video_model
+
+    def wants_auto(self, kind: str, requested: str | None = None) -> bool:
+        """True when ``auto`` is the effective model choice for ``kind``.
+
+        ``auto`` is opt-in and follows today's precedence: an explicit host
+        ``<kind>_gen.model`` that names a model of this route still wins over
+        the plugin's ``<kind>_model`` setting, so setting the plugin to ``auto``
+        never overrides a model the host pinned. A *foreign* host id (an
+        OpenRouter or FAL slug) is ignored here, exactly as ``resolve_model``
+        ignores it — otherwise another provider's choice would silently disable
+        the router. A caller passing ``model="auto"`` asks for the router
+        directly; the comparison is case-insensitive.
+        """
+        if (requested or "").strip().lower() == AUTO:
+            return True
+        host = self.host_model(kind).strip().lower()
+        if host == AUTO:
+            return True
+        if host and self.host_override(kind):
+            return False
+        return self._configured(kind).strip().lower() == AUTO
 
     def host_override(self, kind: str, *, route: str | None = None) -> str:
         """The host's ``<kind>_gen.model`` when it is in this route's catalog, else ``""``.
