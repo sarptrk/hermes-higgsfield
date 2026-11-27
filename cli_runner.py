@@ -101,7 +101,7 @@ LOGIN_FIX = "log in with `higgsfield auth login`, then retry"
 #: one that is logged in without a workspace, so the fix has to name both steps.
 WORKSPACE_FIX = (
     "not logged in yet? run `higgsfield auth login` first (on a headless server "
-    "use the SSH-tunnel recipe in the plugin README); then run "
+    "use the SSH-tunnel recipe in docs/setup.md); then run "
     "`higgsfield workspace list` and `higgsfield workspace set <id>`"
 )
 
