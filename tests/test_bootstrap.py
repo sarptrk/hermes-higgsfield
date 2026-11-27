@@ -10,10 +10,34 @@ import os
 import subprocess
 import sys
 import textwrap
+import tomllib
 from pathlib import Path
 from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_pytest_addopts_does_not_silence_the_summary():
+    """A bare ``pytest tests`` must print ``N passed``, not only dots (C14)."""
+    config = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    ini = config["tool"]["pytest"]["ini_options"]
+    assert "addopts" not in ini, (
+        "addopts adds to the command line: with `pytest -q` it becomes -qq and "
+        "hides the summary and skip reasons"
+    )
+
+
+def test_code_comments_credit_evidence_not_a_person():
+    """A public repo attributes decisions to evidence, not to a first name (C16)."""
+    person = "Sar" + "p"  # split so this check does not match itself
+    offenders = sorted(
+        str(path.relative_to(ROOT))
+        for path in ROOT.rglob("*.py")
+        if ".git" not in path.parts
+        and "__pycache__" not in path.parts
+        and person in path.read_text(encoding="utf-8", errors="replace")
+    )
+    assert offenders == [], f"first name in code: {offenders}"
 
 
 def _finder():

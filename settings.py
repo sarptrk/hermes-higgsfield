@@ -16,6 +16,7 @@ The key is read through Hermes' secret scope, never from a file or
 
 from __future__ import annotations
 
+import os
 import shutil
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
@@ -303,12 +304,18 @@ def _host_model(kind: str) -> str:
 
 
 def _executable_path(path: str) -> str | None:
-    """``path`` expanded and resolved when it is an executable file, else ``None``."""
+    """``path`` expanded and resolved when it is an executable file, else ``None``.
+
+    Windows has no POSIX execute bits: a normal ``.exe`` carries none and is still
+    runnable, so the bit test applies only where the platform defines it.
+    """
     from pathlib import Path
 
     try:
         candidate = Path(path).expanduser().resolve()
-        if candidate.is_file() and candidate.stat().st_mode & 0o111 != 0:
+        if candidate.is_file() and (
+            os.name == "nt" or candidate.stat().st_mode & 0o111 != 0
+        ):
             return str(candidate)
     except (OSError, RuntimeError):  # unreadable, or a symlink loop
         return None

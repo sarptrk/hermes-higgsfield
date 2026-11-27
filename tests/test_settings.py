@@ -71,6 +71,20 @@ def test_cli_path_setting_must_be_executable(getter, tmp_path):
     assert settings.binary == str(binary)
 
 
+def test_a_windows_executable_needs_no_posix_execute_bits(getter, tmp_path, monkeypatch):
+    """On Windows ``.exe`` files have no POSIX execute bits but are runnable (C13)."""
+    from types import SimpleNamespace
+
+    binary = tmp_path / "higgsfield.exe"
+    binary.write_text("MZ")
+    binary.chmod(0o644)
+    # Replace only the plugin module's view of the platform: patching the real
+    # ``os.name`` would make pathlib build a WindowsPath on this POSIX host.
+    monkeypatch.setattr(settings_mod, "os", SimpleNamespace(name="nt"), raising=False)
+    settings = _settings(getter, auth_mode="cli", cli_path=str(binary))
+    assert settings.binary == str(binary)
+
+
 def _executable(path):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("#!/bin/sh\n")

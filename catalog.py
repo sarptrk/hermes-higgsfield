@@ -59,6 +59,9 @@ class ModelSpec:
     reference_params: dict[str, Any] = field(default_factory=dict)
     speed: str = ""
     strengths: str = ""
+    #: What one call costs, as documented: plan credits on the CLI route, the live
+    #: USD estimate on the API route. Empty when no price was recorded; never guessed.
+    price: str = ""
     verify_live: bool = False
     #: API route only: the request field that carries source images, and whether it
     #: takes one URL (``image_url``) or an ordered list (``image_urls``).
@@ -109,6 +112,8 @@ class ModelSpec:
             row["speed"] = self.speed
         if self.strengths:
             row["strengths"] = self.strengths
+        if self.price:
+            row["price"] = self.price
         if self.modalities:
             row["modalities"] = list(self.modalities)
         return row
@@ -187,25 +192,28 @@ CLI_IMAGE_MODELS: dict[str, ModelSpec] = {
         resolutions=("1k", "2k", "4k"), default_resolution="1k",
         params={"quality": "low", "variant": "flare"},
         speed="~30-60s", strengths="Recommended default: design, infographics and on-image text.",
+        price="0.25 credits",
     ),
     "nano_banana_2": ModelSpec(
         id="nano_banana_2", display="Nano Banana Pro", kind=IMAGE,
         aspect_ratios=_CLI_IMAGE_ASPECTS, modalities=("text", "image"),
         max_reference_images=14, resolutions=("1k", "2k", "4k"), default_resolution="2k",
         speed="~20-40s", strengths="Photoreal and reference-guided editing.",
+        price="2 credits",
     ),
     "nano_banana_flash": ModelSpec(
         id="nano_banana_flash", display="Nano Banana 2", kind=IMAGE,
         aspect_ratios=_CLI_IMAGE_ASPECTS, modalities=("text", "image"),
         max_reference_images=8, resolutions=("1k", "2k", "4k"), default_resolution="1k",
         speed="~8-15s", strengths="Fast iteration.",
+        price="1.5 credits",
     ),
     "seedream_v4_5": ModelSpec(
         id="seedream_v4_5", display="Seedream 4.5", kind=IMAGE,
         aspect_ratios=("1:1", "4:3", "16:9", "3:2", "21:9", "3:4", "9:16", "2:3"),
         modalities=("text", "image"), max_reference_images=14,
         params={"quality": "basic"}, speed="~15-30s",
-        strengths="Styled illustration and posters.",
+        strengths="Styled illustration and posters.", price="1 credit",
     ),
     "text2image_soul_v2": ModelSpec(
         id="text2image_soul_v2", display="Higgsfield Soul V2", kind=IMAGE,
@@ -214,6 +222,7 @@ CLI_IMAGE_MODELS: dict[str, ModelSpec] = {
         # which has no 1K, so Hermes' 1K/2K control is not offered.
         modalities=("text", "image"), max_reference_images=1,
         speed="~20-40s", strengths="Higgsfield's own character/portrait model.",
+        price="0.12 credits",
     ),
     "flux_2": ModelSpec(
         id="flux_2", display="FLUX.2", kind=IMAGE,
@@ -221,7 +230,7 @@ CLI_IMAGE_MODELS: dict[str, ModelSpec] = {
         modalities=("text", "image"), max_reference_images=8,
         resolutions=("1k", "2k"), default_resolution="1k",
         params={"variant": "pro"}, speed="~15-40s",
-        strengths="Typography-light, texture-heavy renders.",
+        strengths="Typography-light, texture-heavy renders.", price="1 credit",
     ),
 }
 
@@ -237,6 +246,7 @@ CLI_VIDEO_MODELS: dict[str, ModelSpec] = {
         params={"mode": "t2v", "bitrate_mode": "high"},
         reference_params={"mode": "omni_reference"}, speed="~1-3 min",
         strengths="SOTA general video (CLI README default).", verify_live=True,
+        price="28 credits",
     ),
     "kling3_0": ModelSpec(
         id="kling3_0", display="Kling v3.0", kind=VIDEO,
@@ -244,6 +254,7 @@ CLI_VIDEO_MODELS: dict[str, ModelSpec] = {
         max_reference_images=1, min_duration=3, max_duration=15, supports_audio=True,
         params={"mode": "std", "sound": "on"}, speed="~2-5 min",
         strengths="Cinematic motion, native sound, start image.",
+        price="6 credits",
     ),
     "kling3_0_turbo": ModelSpec(
         id="kling3_0_turbo", display="Kling 3.0 Turbo", kind=VIDEO,
@@ -251,6 +262,7 @@ CLI_VIDEO_MODELS: dict[str, ModelSpec] = {
         max_reference_images=1, min_duration=3, max_duration=15,
         resolutions=("720p", "1080p"),
         default_resolution="720p", speed="~1-2 min", strengths="Fast Kling.",
+        price="4.5 credits",
     ),
     "veo3_1": ModelSpec(
         id="veo3_1", display="Google Veo 3.1", kind=VIDEO,
@@ -259,12 +271,14 @@ CLI_VIDEO_MODELS: dict[str, ModelSpec] = {
         max_reference_images=1, durations=(4, 6, 8),
         params={"quality": "basic", "variant": "veo-3-1-fast"}, speed="~2-5 min",
         strengths="Google's flagship video model.",
+        price="16 credits",
     ),
     "veo3_1_lite": ModelSpec(
         id="veo3_1_lite", display="Google Veo 3.1 Lite", kind=VIDEO,
         aspect_ratios=("auto", "16:9", "9:16"), modalities=("text", "image"),
         max_reference_images=1, durations=(4, 6, 8), supports_audio=True,
         params={"generate_audio": False}, speed="~1-3 min", strengths="Cheapest Veo tier.",
+        price="6 credits",
     ),
     # No aspect_ratio param. Its resolution is a *string* enum of digits
     # ("512", "768", "1080") and the CLI parses a numeric-looking flag value as
@@ -274,7 +288,7 @@ CLI_VIDEO_MODELS: dict[str, ModelSpec] = {
         id="minimax_hailuo", display="Minimax Hailuo", kind=VIDEO,
         modalities=("text", "image"), max_reference_images=1, durations=(6, 10),
         params={"variant": "minimax-2.3"}, speed="~1-3 min",
-        strengths="Expressive character motion.",
+        strengths="Expressive character motion.", price="6 credits",
     ),
     "seedance_2_0": ModelSpec(
         id="seedance_2_0", display="Seedance 2.0", kind=VIDEO,
@@ -286,6 +300,7 @@ CLI_VIDEO_MODELS: dict[str, ModelSpec] = {
         # either; unlike Seedance 2.5 there is no t2v/omni_reference switch.
         params={"mode": "std", "generate_audio": True}, speed="~1-3 min",
         strengths="Multi-reference video with audio.",
+        price="18 credits",
     ),
     "wan2_7": ModelSpec(
         id="wan2_7", display="Wan 2.7", kind=VIDEO,
@@ -294,6 +309,7 @@ CLI_VIDEO_MODELS: dict[str, ModelSpec] = {
         resolutions=("720p", "1080p"), default_resolution="720p",
         min_duration=2, max_duration=15, speed="~1-3 min",
         strengths="Alibaba's open family; start frame only (no end frame via the plugin).",
+        price="3 credits",
     ),
 }
 
@@ -333,11 +349,13 @@ API_IMAGE_MODELS: dict[str, ModelSpec] = {
         aspect_ratios=_SOUL_ASPECTS, modalities=("text",),
         resolutions=("720p", "1080p"),
         speed="~20-40s", strengths="Soul V2: the model the docs' quickstarts use.",
+        price="$0.004",
     ),
     "higgsfield-ai/soul/standard": ModelSpec(
         id="higgsfield-ai/soul/standard", display="Soul Standard", kind=IMAGE,
         aspect_ratios=_SOUL_ASPECTS, modalities=("text",),
         speed="~20-40s", strengths="Higgsfield's own portrait/character model.",
+        price="$0.094",
         verify_live=True,  # model page and openapi disagree on resolution/batch fields
     ),
     "xai/grok-imagine-image-2.0": ModelSpec(
@@ -346,6 +364,7 @@ API_IMAGE_MODELS: dict[str, ModelSpec] = {
         max_reference_images=10, resolutions=("1k", "2k"),
         reference_key="image_urls", reference_list=True,
         strengths="Text-to-image and editing with up to 10 reference images.",
+        price="$0.080 text / $0.070 edit",
         verify_live=True,  # docs: model availability depends on the account
     ),
     "alibaba/qwen-image-3/edit": ModelSpec(
@@ -364,6 +383,7 @@ API_IMAGE_MODELS: dict[str, ModelSpec] = {
         supports_negative_prompt=True, supports_seed=True,
         speed="~10-30s",
         strengths="Alibaba's Qwen text-to-image; prompt enhancement on by default.",
+        price="$0.040",
     ),
     "recraft/v4.1/text-to-image": ModelSpec(
         id="recraft/v4.1/text-to-image", display="Recraft V4.1 (t2i)", kind=IMAGE,
@@ -371,6 +391,7 @@ API_IMAGE_MODELS: dict[str, ModelSpec] = {
         resolutions=("1k",), default_resolution="1k",
         speed="~10-30s",
         strengths="Vector-minded design and brand illustration; 1k only.",
+        price="$0.035",
     ),
     "recraft/v4.1/pro/text-to-image": ModelSpec(
         id="recraft/v4.1/pro/text-to-image", display="Recraft V4.1 Pro (t2i)",
@@ -378,19 +399,21 @@ API_IMAGE_MODELS: dict[str, ModelSpec] = {
         resolutions=("2k",), default_resolution="2k",
         speed="~20-40s",
         strengths="Recraft's higher-detail tier; 2k only.",
+        price="$0.21",
     ),
     "ideogram/v4.0": ModelSpec(
         id="ideogram/v4.0", display="Ideogram 4.0", kind=IMAGE,
         aspect_ratios=_IDEOGRAM_ASPECTS, modalities=("text",),
         speed="~10-30s",
         strengths="Typography-heavy posters and logos; text-to-image only here.",
+        price="$0.060",
     ),
     "z-image/turbo": ModelSpec(
         id="z-image/turbo", display="Z-Image Turbo", kind=IMAGE,
         aspect_ratios=_QWEN_IMAGE_ASPECTS, modalities=("text",),
         resolutions=("1k", "2k"), default_resolution="1k",
         supports_seed=True, speed="~5-20s",
-        strengths="Cheapest fast image tier.",
+        strengths="Cheapest fast image tier.", price="$0.015",
     ),
     "higgsfield-ai/soul/cinema": ModelSpec(
         id="higgsfield-ai/soul/cinema", display="SOUL Cinema", kind=IMAGE,
@@ -398,6 +421,7 @@ API_IMAGE_MODELS: dict[str, ModelSpec] = {
         resolutions=("720p", "1080p"), default_resolution="720p",
         supports_seed=True, speed="~20-40s",
         strengths="Higgsfield's fixed cinematic style; batch_size 1 or 4.",
+        price="$0.004",
         verify_live=True,  # docs: may be absent from model discovery
     ),
 }
@@ -424,12 +448,14 @@ API_VIDEO_MODELS: dict[str, ModelSpec] = {
         kind=VIDEO, modalities=("text",), durations=(5, 10),
         supports_negative_prompt=True, params={"cfg_scale": 0.5},
         speed="~2-5 min", strengths="Kling quality tier, text-to-video.",
+        price="$0.0525/s",
     ),
     "kling-video/v2.5-turbo/pro/image-to-video": ModelSpec(
         id="kling-video/v2.5-turbo/pro/image-to-video", display="Kling 2.5 Turbo Pro (i2v)",
         kind=VIDEO, modalities=("image",), max_reference_images=1, durations=(5, 10),
         supports_negative_prompt=True, params={"cfg_scale": 0.5},
         speed="~2-5 min", strengths="Animate a still at the quality tier (source required).",
+        price="$0.0525/s",
     ),
     "kling-video/v2.5-turbo/standard/image-to-video": ModelSpec(
         id="kling-video/v2.5-turbo/standard/image-to-video",
@@ -437,18 +463,21 @@ API_VIDEO_MODELS: dict[str, ModelSpec] = {
         modalities=("image",), max_reference_images=1, durations=(5, 10),
         supports_negative_prompt=True, params={"cfg_scale": 0.5},
         speed="~1-3 min", strengths="Cheaper Kling image-to-video (source required).",
+        price="$0.0315/s",
     ),
     "minimax/hailuo-2.3/standard/text-to-video": ModelSpec(
         id="minimax/hailuo-2.3/standard/text-to-video", display="Hailuo 2.3 (t2v)",
         kind=VIDEO, modalities=("text",), durations=(6, 10),
         params={"prompt_optimizer": True}, speed="~1-3 min",
         strengths="Expressive motion, prompt optimizer on by default.",
+        price="$0.28 (6 s)",
     ),
     "minimax/hailuo-2.3/standard/image-to-video": ModelSpec(
         id="minimax/hailuo-2.3/standard/image-to-video", display="Hailuo 2.3 (i2v)",
         kind=VIDEO, modalities=("image",), max_reference_images=1, durations=(6, 10),
         params={"prompt_optimizer": True}, speed="~1-3 min",
         strengths="Animate a still with Hailuo (source required).",
+        price="$0.28 (6 s)",
     ),
     # -- Kling 3.0 (Standard / Pro / Turbo) --------------------------------
     "kling-video/v3.0/std/text-to-video": ModelSpec(
@@ -457,6 +486,7 @@ API_VIDEO_MODELS: dict[str, ModelSpec] = {
         min_duration=3, max_duration=15, default_duration=5,
         params={"cfg_scale": 0.5, "sound": "on"}, speed="~2-5 min",
         strengths="Kling 3.0 Standard with native sound; text-to-video.",
+        price="$0.0714/s",
     ),
     "kling-video/v3.0/std/image-to-video": ModelSpec(
         id="kling-video/v3.0/std/image-to-video", display="Kling 3.0 Standard (i2v)",
@@ -464,6 +494,7 @@ API_VIDEO_MODELS: dict[str, ModelSpec] = {
         min_duration=3, max_duration=15, default_duration=5,
         params={"cfg_scale": 0.5, "sound": "on"}, speed="~2-5 min",
         strengths="Animate a still with Kling 3.0 Standard (source required).",
+        price="$0.0714/s",
     ),
     "kling-video/v3.0/pro/text-to-video": ModelSpec(
         id="kling-video/v3.0/pro/text-to-video", display="Kling 3.0 Pro (t2v)",
@@ -471,6 +502,7 @@ API_VIDEO_MODELS: dict[str, ModelSpec] = {
         min_duration=3, max_duration=15, default_duration=5,
         params={"cfg_scale": 0.5, "sound": "on"}, speed="~2-6 min",
         strengths="Kling's best 3.0 tier with native sound; text-to-video.",
+        price="$0.0962/s",
     ),
     "kling-video/v3.0/pro/image-to-video": ModelSpec(
         id="kling-video/v3.0/pro/image-to-video", display="Kling 3.0 Pro (i2v)",
@@ -478,6 +510,7 @@ API_VIDEO_MODELS: dict[str, ModelSpec] = {
         min_duration=3, max_duration=15, default_duration=5,
         params={"cfg_scale": 0.5, "sound": "on"}, speed="~2-6 min",
         strengths="Animate a still with Kling 3.0 Pro (source required).",
+        price="$0.0962/s",
     ),
     "kling-video/v3.0-turbo/text-to-video": ModelSpec(
         id="kling-video/v3.0-turbo/text-to-video", display="Kling 3.0 Turbo (t2v)",
@@ -485,6 +518,7 @@ API_VIDEO_MODELS: dict[str, ModelSpec] = {
         resolutions=("720p", "1080p"), default_resolution="720p",
         min_duration=3, max_duration=15, default_duration=5,
         speed="~1-3 min", strengths="Faster, cheaper Kling 3.0; no sound field.",
+        price="$0.0839–$0.1049/s",
     ),
     "kling-video/v3.0-turbo/image-to-video": ModelSpec(
         id="kling-video/v3.0-turbo/image-to-video", display="Kling 3.0 Turbo (i2v)",
@@ -492,6 +526,7 @@ API_VIDEO_MODELS: dict[str, ModelSpec] = {
         resolutions=("720p", "1080p"), default_resolution="720p",
         min_duration=3, max_duration=15, default_duration=5,
         speed="~1-3 min", strengths="Fast Kling animation of a still (source required).",
+        price="$0.0839–$0.1049/s",
     ),
     # -- Seedance 2.5 / 2.0 ------------------------------------------------
     "bytedance/seedance-2.5/text-to-video": ModelSpec(
@@ -501,6 +536,7 @@ API_VIDEO_MODELS: dict[str, ModelSpec] = {
         min_duration=4, max_duration=30, default_duration=5,
         params={"bitrate_mode": "high", "generate_audio": True},
         speed="~2-6 min", strengths="SOTA general video with native audio.",
+        price="$0.1177–$0.6518/s",
     ),
     "bytedance/seedance-2.5/image-to-video": ModelSpec(
         id="bytedance/seedance-2.5/image-to-video", display="Seedance 2.5 (i2v)",
@@ -509,6 +545,7 @@ API_VIDEO_MODELS: dict[str, ModelSpec] = {
         min_duration=4, max_duration=30, default_duration=5,
         params={"bitrate_mode": "high", "generate_audio": True},
         speed="~2-6 min", strengths="Animate a still with Seedance 2.5 (source required).",
+        price="$0.1177–$0.6518/s",
     ),
     "bytedance/seedance-2.0/text-to-video": ModelSpec(
         id="bytedance/seedance-2.0/text-to-video", display="Seedance 2.0 (t2v)",
@@ -517,6 +554,7 @@ API_VIDEO_MODELS: dict[str, ModelSpec] = {
         min_duration=4, max_duration=15, default_duration=5,
         params={"generate_audio": True}, speed="~1-4 min",
         strengths="Multi-reference successor with sound; text-to-video.",
+        price="$0.0804–$0.8907/s",
     ),
     "bytedance/seedance-2.0/image-to-video": ModelSpec(
         id="bytedance/seedance-2.0/image-to-video", display="Seedance 2.0 (i2v)",
@@ -525,6 +563,7 @@ API_VIDEO_MODELS: dict[str, ModelSpec] = {
         min_duration=4, max_duration=15, default_duration=5,
         params={"generate_audio": True}, speed="~1-4 min",
         strengths="Animate a still with Seedance 2.0 (source required).",
+        price="$0.0804–$0.8907/s",
     ),
     # -- MiniMax H3 --------------------------------------------------------
     "minimax/h3/text-to-video": ModelSpec(
@@ -533,6 +572,7 @@ API_VIDEO_MODELS: dict[str, ModelSpec] = {
         resolutions=("2K",), default_resolution="2K",
         min_duration=5, max_duration=15, default_duration=5,
         speed="~2-5 min", strengths="MiniMax's H3; fixed 2K output, text-to-video.",
+        price="$0.65 (5 s)",
     ),
     "minimax/h3/image-to-video": ModelSpec(
         id="minimax/h3/image-to-video", display="MiniMax H3 (i2v)", kind=VIDEO,
@@ -543,6 +583,7 @@ API_VIDEO_MODELS: dict[str, ModelSpec] = {
         # No aspect_ratio here: the page says output follows the input keyframe
         # even when one is supplied, so offering the control would mislead.
         strengths="Animate a still with H3; 2K, framing from the image.",
+        price="$0.65 (5 s)",
     ),
     # -- PixVerse V6 -------------------------------------------------------
     "pixverse/v6/text-to-video": ModelSpec(
@@ -553,6 +594,7 @@ API_VIDEO_MODELS: dict[str, ModelSpec] = {
         supports_negative_prompt=True, supports_seed=True,
         params={"generate_audio": True}, speed="~1-3 min",
         strengths="PixVerse V6; negative prompt and seed, text-to-video.",
+        price="$0.30 (5 s)",
     ),
     "pixverse/v6/image-to-video": ModelSpec(
         id="pixverse/v6/image-to-video", display="PixVerse V6 (i2v)", kind=VIDEO,
@@ -562,6 +604,7 @@ API_VIDEO_MODELS: dict[str, ModelSpec] = {
         supports_negative_prompt=True, supports_seed=True,
         params={"generate_audio": True}, speed="~1-3 min",
         strengths="Animate a still with PixVerse V6 (source required).",
+        price="$0.30 (5 s)",
     ),
     # -- LTX-2.5 Fast ------------------------------------------------------
     "lightricks/ltx-2.5/text-to-video/fast": ModelSpec(
@@ -571,6 +614,7 @@ API_VIDEO_MODELS: dict[str, ModelSpec] = {
         durations=(6, 8, 10), default_duration=6,
         params={"generate_audio": True}, speed="~1-3 min",
         strengths="Fast LTX-2.5; duration is required, so 6 s is sent by default.",
+        price="$0.54 (6 s)",
     ),
     "lightricks/ltx-2.5/image-to-video/fast": ModelSpec(
         id="lightricks/ltx-2.5/image-to-video/fast", display="LTX-2.5 Fast (i2v)",
@@ -580,6 +624,7 @@ API_VIDEO_MODELS: dict[str, ModelSpec] = {
         durations=(6, 8, 10), default_duration=6,
         params={"generate_audio": True}, speed="~1-3 min",
         strengths="Animate a still with LTX-2.5 Fast; 6 s is sent by default.",
+        price="$0.54 (6 s)",
     ),
     # -- Wan 3.0 -----------------------------------------------------------
     "alibaba/wan-3.0/text-to-video": ModelSpec(
@@ -589,6 +634,7 @@ API_VIDEO_MODELS: dict[str, ModelSpec] = {
         min_duration=2, max_duration=30, default_duration=5,
         supports_seed=True, params={"generate_audio": True}, speed="~2-5 min",
         strengths="Alibaba's Wan 3.0 with native audio; text-to-video.",
+        price="$0.0375–$0.1500/s",
     ),
     "alibaba/wan-3.0/image-to-video": ModelSpec(
         id="alibaba/wan-3.0/image-to-video", display="Wan 3.0 (i2v)", kind=VIDEO,
@@ -597,6 +643,7 @@ API_VIDEO_MODELS: dict[str, ModelSpec] = {
         min_duration=2, max_duration=30, default_duration=5,
         supports_seed=True, params={"generate_audio": True}, speed="~2-5 min",
         strengths="Animate a still with Wan 3.0 (source required).",
+        price="$0.0375–$0.1500/s",
     ),
     # -- Wan 2.7 -----------------------------------------------------------
     "wan/v2.7/text-to-video": ModelSpec(
@@ -606,6 +653,7 @@ API_VIDEO_MODELS: dict[str, ModelSpec] = {
         min_duration=2, max_duration=15, default_duration=5,
         supports_negative_prompt=True, supports_seed=True,
         speed="~1-3 min", strengths="Wan 2.7; negative prompt and seed, text-to-video.",
+        price="$0.0750–$0.1125/s",
     ),
     "wan/v2.7/image-to-video": ModelSpec(
         id="wan/v2.7/image-to-video", display="Wan 2.7 (i2v)", kind=VIDEO,
@@ -614,11 +662,12 @@ API_VIDEO_MODELS: dict[str, ModelSpec] = {
         min_duration=2, max_duration=15, default_duration=5,
         supports_negative_prompt=True, supports_seed=True,
         speed="~1-3 min", strengths="Animate a still with Wan 2.7 (source required).",
+        price="$0.0750–$0.1125/s",
     ),
 }
 
 CLI_DEFAULT_IMAGE = "gpt_image_2_5"
-# Veo 3.1 Lite (Sarp, 2026-11-27): 6 credits for 4 s; Seedance 2.5 costs 28, and the
+# Veo 3.1 Lite (confirmed live 2026-11-27): 6 credits for 4 s; Seedance 2.5 costs 28, and the
 # CLI route has no cost cap. Veo is not on the API, so the API default stays Hailuo.
 CLI_DEFAULT_VIDEO = "veo3_1_lite"
 API_DEFAULT_IMAGE = "higgsfield-ai/soul/standard"

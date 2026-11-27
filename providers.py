@@ -100,17 +100,12 @@ class _HiggsfieldBase:
         return self.settings().mode is not None
 
     def get_setup_schema(self) -> dict[str, Any]:
-        mode, reason = self.settings().availability()
-        route = f"Active route: {mode}." if mode else reason
         return {
             "name": DISPLAY_NAME,
             "badge": "paid",
-            "tag": (
-                "Image and video generation on Higgsfield. Two routes: a Cloud API "
-                "key on prepaid USD, or plan credits through the official "
-                f"`higgsfield` CLI. {route} Run `hermes higgsfield setup` to switch "
-                "or pick models."
-            ),
+            # The host renders this under the name in a picker row: one short line.
+            # Route status and the setup command belong in the wizard, not here.
+            "tag": "Image and video generation via the Cloud API or the Higgsfield CLI.",
             "env_vars": [
                 {
                     "key": "HIGGSFIELD_API_KEY",
@@ -308,6 +303,26 @@ def _extra(mode: str, spec: ModelSpec, job: dict[str, Any]) -> dict[str, Any]:
         summary.pop("cost_usd", None)
     extra.update(summary)
     return extra
+
+
+def _reported_duration(job: dict[str, Any], seconds: int | None, spec: ModelSpec) -> int | None:
+    """The seconds to report for a finished video, or ``None`` when unknown.
+
+    The job body's own ``duration`` wins (the service may clamp or default it),
+    then what the call asked for / the documented default, and otherwise the
+    duration is genuinely unknown: reporting ``0`` would be a lie.
+    """
+    value = job.get("duration")
+    if not isinstance(value, bool) and value is not None:
+        try:
+            reported = int(float(value))
+        except (TypeError, ValueError):
+            reported = 0
+        if reported > 0:
+            return reported
+    if seconds:
+        return int(seconds)
+    return spec.default_duration or None
 
 
 #: Hermes' image ``resolution`` creative control is the enum ``["1K", "2K"]``
@@ -529,16 +544,21 @@ class HiggsfieldVideoProvider(_HiggsfieldBase, VideoGenProvider):
             url = extract_media(job, VIDEO)
         except HiggsfieldError as exc:
             return _error(VIDEO, str(exc), exc.kind, prompt, aspect_ratio, spec.id)
-        return video_success_response(
+        reported = _reported_duration(job, seconds, spec)
+        response = video_success_response(
             video=_save(VIDEO, url),
             model=spec.id,
             prompt=prompt,
             modality="image" if sources else "text",
             aspect_ratio=aspect_ratio,
-            duration=int(seconds or 0),
+            duration=reported or 0,
             provider=PROVIDER_NAME,
             extra={"url": url, **_extra(mode, spec, job)},
         )
+        if reported is None:
+            # The helper defaults to 0; an unknown duration is omitted instead.
+            response.pop("duration", None)
+        return response
 
     def _api(
         self, settings: Settings, spec: ModelSpec, request: dict[str, Any]

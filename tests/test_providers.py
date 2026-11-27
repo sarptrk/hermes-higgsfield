@@ -328,6 +328,63 @@ def test_video_api_happy_path(monkeypatch, getter):
     assert "aspect_ratio" not in body
 
 
+def _cli_video_provider(monkeypatch, getter, job, model="veo3_1_lite"):
+    """A CLI-route video provider whose binary returns ``job`` and never spawns."""
+
+    class StubCLI:
+        def __init__(self, binary, timeout_s=1200):
+            pass
+
+        def generate(self, spec, **kwargs):
+            return dict(job)
+
+    monkeypatch.setattr(providers, "HiggsfieldCLI", StubCLI)
+    monkeypatch.setattr(PLUGIN.settings.shutil, "which", lambda name: "/usr/bin/higgsfield")
+    monkeypatch.setattr(
+        providers, "save_url_video", lambda url, prefix="video": "/cache/higgsfield.mp4"
+    )
+    return providers.HiggsfieldVideoProvider(
+        getter({"auth_mode": "cli", "video_model": model})
+    )
+
+
+def test_a_video_with_no_known_duration_omits_the_key(monkeypatch, getter):
+    """C7: a caller-omitted duration is unknown; the job body says nothing, so no key."""
+    provider = _cli_video_provider(
+        monkeypatch, getter, {"status": "completed", "video": {"url": "https://cdn/v.mp4"}}
+    )
+    result = provider.generate("waves")
+    assert result["success"] is True
+    assert "duration" not in result
+
+
+def test_a_video_reports_the_duration_the_job_reports(monkeypatch, getter):
+    """The service's own answer beats the (absent) request: a string is still a number."""
+    provider = _cli_video_provider(
+        monkeypatch,
+        getter,
+        {"status": "completed", "video": {"url": "https://cdn/v.mp4"}, "duration": "8"},
+    )
+    result = provider.generate("waves")
+    assert result["duration"] == 8
+
+
+def test_a_video_reports_the_documented_default_duration(monkeypatch, getter):
+    """An API model whose documented default is sent reports that default, not 0."""
+    patch_api(
+        monkeypatch,
+        [
+            FakeResponse(200, {"request_id": "r1", "status_url": "https://api.higgsfield.ai/requests/r1/status"}),
+            FakeResponse(200, {"status": "completed", "video": {"url": "https://cdn/v.mp4"}}),
+        ],
+    )
+    provider = providers.HiggsfieldVideoProvider(
+        api_settings(getter, video_model="lightricks/ltx-2.5/text-to-video/fast")
+    )
+    result = provider.generate("waves")
+    assert result["duration"] == 6  # the catalog's documented default, sent and reported
+
+
 def test_video_image_to_video_uploads_data_uris(monkeypatch, getter):
     session = patch_api(
         monkeypatch,
@@ -451,7 +508,7 @@ def test_video_capabilities_come_from_the_selected_model(getter):
 
     cli_caps = providers.HiggsfieldVideoProvider(getter({"auth_mode": "cli"})).capabilities()
     cli_spec = catalog.catalog("cli", "video")[catalog.CLI_DEFAULT_VIDEO]
-    # Veo 3.1 Lite (CLI default video since 2026-11-27, Sarp): fixed 4/6/8 s.
+    # Veo 3.1 Lite (CLI default video, confirmed live 2026-11-27): fixed 4/6/8 s.
     assert catalog.CLI_DEFAULT_VIDEO == "veo3_1_lite"
     assert (cli_caps["min_duration"], cli_caps["max_duration"]) == (4, 8)
     assert cli_caps["supports_audio"] == cli_spec.supports_audio is True
@@ -501,12 +558,57 @@ def test_list_models_and_default_model_are_route_scoped(getter):
     assert api_provider.default_model() == catalog.API_DEFAULT_IMAGE
 
 
-def test_setup_schema_points_at_the_console_and_the_wizard(getter):
+def test_list_models_publishes_the_documented_price(getter):
+    """The host picker renders a Price column from ``row["price"]`` (C1)."""
+    def rows(cls, values):
+        return {row["id"]: row for row in cls(getter(values)).list_models()}
+
+    cli_images = rows(providers.HiggsfieldImageProvider, {"auth_mode": "cli"})
+    assert cli_images["gpt_image_2_5"]["price"] == "0.25 credits"
+    assert cli_images["text2image_soul_v2"]["price"] == "0.12 credits"
+
+    cli_videos = rows(providers.HiggsfieldVideoProvider, {"auth_mode": "cli"})
+    assert cli_videos["veo3_1_lite"]["price"] == "6 credits"
+    assert cli_videos["seedance_2_5"]["price"] == "28 credits"
+
+    api = {"auth_mode": "api", "api_key": "k:s"}
+    api_images = rows(providers.HiggsfieldImageProvider, api)
+    assert api_images["higgsfield-ai/soul/standard"]["price"] == "$0.094"
+    # No live price was recorded for this path: an empty field, not an invented one.
+    assert "price" not in api_images["alibaba/qwen-image-3/edit"]
+
+    api_videos = rows(providers.HiggsfieldVideoProvider, api)
+    assert api_videos["minimax/hailuo-2.3/standard/text-to-video"]["price"] == "$0.28 (6 s)"
+
+
+def test_every_price_is_documented_or_empty():
+    """No invented prices: every non-empty price is a credit count or a USD figure."""
+    for route in ("cli", "api"):
+        for kind in (catalog.IMAGE, catalog.VIDEO):
+            for spec in catalog.catalog(route, kind).values():
+                price = spec.price
+                if not price:
+                    continue
+                assert price.startswith("$") or price.endswith("credit") or price.endswith(
+                    "credits"
+                ), (route, kind, spec.id, price)
+
+
+def test_setup_schema_points_at_the_console(getter):
     schema = providers.HiggsfieldImageProvider(getter({})).get_setup_schema()
     assert schema["name"] == "Higgsfield"
+    assert schema["badge"] == "paid"
+    assert "image and video generation" in schema["tag"].lower()
     assert schema["env_vars"][0]["key"] == "HIGGSFIELD_API_KEY"
     assert "console.higgsfield.ai" in schema["env_vars"][0]["url"]
-    assert "hermes higgsfield setup" in schema["tag"]
+
+
+def test_setup_schema_tag_is_one_short_line(getter):
+    """``tag`` is the one-line text under the name, not a status report (C9)."""
+    tag = providers.HiggsfieldImageProvider(getter({})).get_setup_schema()["tag"]
+    assert "\n" not in tag
+    assert len(tag) <= 80
+    assert "Active route" not in tag and "hermes higgsfield setup" not in tag
 
 
 @pytest.mark.parametrize("prompt", ["", " ", "\n\t"])
