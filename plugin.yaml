@@ -33,7 +33,7 @@ config_schema:
     type: float
     default: 0.0
     label: "Max cost per generation (USD, API route only)"
-    description: "API route only; a per-generation cap, not a session budget. Before uploading or submitting anything, the plugin asks POST /estimate/<model> (local reference images are priced as a placeholder URL). It refuses (nothing uploaded, submitted or billed) when the estimate is above this, has no USD figure (e.g. Kling 2.5 Turbo), or the estimate call fails. 0 disables the check and makes no estimate call. The CLI route has no cap."
+    description: "API route only; a per-generation cap, not a session budget. Before uploading or submitting anything, the plugin asks POST /estimate/<model> (local reference images are priced as a placeholder URL). It refuses (nothing uploaded, submitted or billed) when the estimate is above this, has no USD figure (e.g. Kling 2.5 Turbo), or the estimate call fails. 0 disables the check and makes no estimate call. The CLI route's equivalent is max_credits."
   image_timeout_s:
     type: float
     default: 300.0
@@ -49,6 +49,16 @@ config_schema:
     default: 1200.0
     label: "CLI deadline (seconds)"
     description: "CLI route: hard limit for one `higgsfield generate create ... --wait` subprocess (minimum 60)."
+  max_credits:
+    type: float
+    default: 0.0
+    label: "Max cost per generation (plan credits, CLI route only)"
+    description: "CLI route only; a per-generation cap in plan credits, not a session budget. With a cap set, the plugin runs `higgsfield generate cost` with the same arguments (wait flags dropped) before creating anything, and refuses (nothing created or charged) when the price is above this, carries no readable credit figure, or the price call fails. An exit 3 from the CLI is its own rejection of the arguments and is reported as invalid_input instead. 0 disables the check and makes no cost call."
+  model_cache_ttl_hours:
+    type: float
+    default: 24.0
+    label: "CLI model cache TTL (hours)"
+    description: "CLI route: how long the cached `higgsfield model list --json` answer counts as fresh; a generation past it refreshes the list once, and `hermes higgsfield models --refresh` always does. 0 turns discovery off and leaves the 14 curated ids, with no list call. Never read while importing, reporting capabilities or resolving the default model: those use the cache or the curated ids."
   cli_path:
     type: str
     default: ""
