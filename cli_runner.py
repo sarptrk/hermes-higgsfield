@@ -107,10 +107,16 @@ WORKSPACE_FIX = (
 
 
 class Readiness(NamedTuple):
-    """``state`` is ``ready``, ``not_ready`` (log in / pick a workspace) or ``unknown``."""
+    """``state`` is ``ready``, ``not_ready`` (log in / pick a workspace) or ``unknown``.
+
+    ``models`` is the parsed answer of the probe's own ``model list --json`` when
+    it was one, so the caller can keep it without spawning the CLI again (C15).
+    ``None`` means "nothing usable" — a failed or unparsable probe.
+    """
 
     state: str
     detail: str
+    models: tuple[dict[str, Any], ...] | None = None
 
 
 def _timed_out(args: Sequence[str], timeout: float) -> HiggsfieldError:
@@ -321,13 +327,21 @@ class HiggsfieldCLI:
         return argv
 
     def readiness(self) -> Readiness:
-        """Can this CLI generate? One free ``model list`` call; never spends."""
+        """Can this CLI generate? One free ``model list`` call; never spends.
+
+        The answer to that call is returned as ``models`` when it parses, so the
+        caller can fill the model cache with the list it already paid for (C15).
+        """
         try:
             code, out, err = self._exec(["model", "list", "--json"], 25.0)
         except HiggsfieldError as exc:
             return Readiness("unknown", exc.message)
         if code == 0:
-            return Readiness("ready", "logged in, workspace selected")
+            try:
+                models = tuple(_parse_model_list(out))
+            except HiggsfieldError:
+                models = None
+            return Readiness("ready", "logged in, workspace selected", models)
         text = f"{out}\n{err}"
         if _looks_workspace_missing(text):
             return Readiness("not_ready", WORKSPACE_FIX)
