@@ -1,0 +1,62 @@
+{
+  "display_name": "Recraft V4 Styles",
+  "job_type": "recraft_v4_styles",
+  "params": [
+    {
+      "name": "aspect_ratio",
+      "type": "string",
+      "default": "1:1",
+      "required": false,
+      "enum": [
+        "1:1",
+        "2:1",
+        "1:2",
+        "3:2",
+        "2:3",
+        "4:3",
+        "3:4",
+        "5:4",
+        "4:5",
+        "6:10",
+        "14:10",
+        "10:14",
+        "16:9",
+        "9:16"
+      ]
+    },
+    {
+      "name": "prompt",
+      "type": "string",
+      "default": null,
+      "required": true
+    },
+    {
+      "name": "resolution",
+      "type": "string",
+      "default": "1k",
+      "required": false,
+      "enum": [
+        "1k",
+        "2k"
+      ]
+    },
+    {
+      "name": "style_id",
+      "type": "string",
+      "default": null,
+      "required": true
+    },
+    {
+      "name": "style_match",
+      "type": "string",
+      "default": "precise",
+      "required": false,
+      "enum": [
+        "precise",
+        "flexible"
+      ]
+    }
+  ],
+  "rules": [],
+  "type": "image"
+}

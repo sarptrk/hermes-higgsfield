@@ -1,0 +1,106 @@
+{
+  "display_name": "Ideogram Vector",
+  "job_type": "ideogram_vector",
+  "params": [
+    {
+      "name": "aspect_ratio",
+      "type": "string|null",
+      "default": null,
+      "required": false,
+      "enum": [
+        "auto",
+        "1:1",
+        "1:4",
+        "1:3",
+        "1:2",
+        "9:16",
+        "10:16",
+        "2:3",
+        "3:4",
+        "4:5",
+        "5:4",
+        "4:3",
+        "3:2",
+        "16:10",
+        "16:9",
+        "2:1",
+        "3:1",
+        "4:1"
+      ]
+    },
+    {
+      "name": "batch_size",
+      "type": "integer",
+      "default": 1,
+      "required": false
+    },
+    {
+      "name": "image_references",
+      "type": "array",
+      "default": null,
+      "required": false
+    },
+    {
+      "name": "mode",
+      "type": "string|null",
+      "default": null,
+      "required": false,
+      "enum": [
+        "simple",
+        "default"
+      ]
+    },
+    {
+      "name": "operation",
+      "type": "string",
+      "default": null,
+      "required": true,
+      "enum": [
+        "generate",
+        "vectorize"
+      ]
+    },
+    {
+      "name": "prompt",
+      "type": "string|null",
+      "default": null,
+      "required": false
+    },
+    {
+      "name": "quality",
+      "type": "string|null",
+      "default": null,
+      "required": false,
+      "enum": [
+        "low",
+        "medium",
+        "high"
+      ]
+    },
+    {
+      "name": "seed",
+      "type": "integer|null",
+      "default": null,
+      "required": false
+    }
+  ],
+  "rules": [
+    {
+      "cel": "params.operation != \"generate\" || params.prompt != null",
+      "message": "A prompt is required for generate."
+    },
+    {
+      "cel": "params.operation != \"generate\" || params.mode == null",
+      "message": "Mode is only supported for vectorize."
+    },
+    {
+      "cel": "params.operation != \"vectorize\" || (params.prompt == null && params.quality == null && params.aspect_ratio == null && type(params.seed) == null_type)",
+      "message": "Vectorize does not accept generation parameters."
+    },
+    {
+      "cel": "params.operation != \"vectorize\" || (size(params.image_references) == 1 && params.batch_size == 1)",
+      "message": "Vectorize requires exactly one image and batch_size 1."
+    }
+  ],
+  "type": "image"
+}

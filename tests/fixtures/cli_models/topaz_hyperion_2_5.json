@@ -1,0 +1,25 @@
+{
+  "display_name": "Topaz Hyperion 2.5",
+  "job_type": "topaz_hyperion_2_5",
+  "params": [
+    {
+      "name": "output_format",
+      "type": "string",
+      "default": "prores",
+      "required": false,
+      "enum": [
+        "h265",
+        "prores",
+        "exr"
+      ]
+    },
+    {
+      "name": "video_references",
+      "type": "array",
+      "default": null,
+      "required": true
+    }
+  ],
+  "rules": [],
+  "type": "video"
+}

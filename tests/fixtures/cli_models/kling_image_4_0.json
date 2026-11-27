@@ -1,0 +1,68 @@
+{
+  "display_name": "Kling Image 4.0",
+  "job_type": "kling_image_4_0",
+  "params": [
+    {
+      "name": "aspect_ratio",
+      "type": "string",
+      "default": "auto",
+      "required": false,
+      "enum": [
+        "auto",
+        "16:9",
+        "9:16",
+        "1:1",
+        "4:3",
+        "3:4",
+        "3:2",
+        "2:3",
+        "21:9"
+      ]
+    },
+    {
+      "name": "image_references",
+      "type": "array",
+      "default": null,
+      "required": false
+    },
+    {
+      "name": "kling_element_ids",
+      "type": "array",
+      "default": null,
+      "required": false
+    },
+    {
+      "name": "prompt",
+      "type": "string",
+      "default": null,
+      "required": true
+    },
+    {
+      "name": "resolution",
+      "type": "string",
+      "default": "2k",
+      "required": false,
+      "enum": [
+        "2k",
+        "4k",
+        "8k"
+      ]
+    },
+    {
+      "name": "result_type",
+      "type": "string",
+      "default": "single",
+      "required": false,
+      "enum": [
+        "single"
+      ]
+    }
+  ],
+  "rules": [
+    {
+      "cel": "size(params.image_references) + size(params.kling_element_ids) <= 10",
+      "message": "at most 10 image references and elements are allowed in total"
+    }
+  ],
+  "type": "image"
+}

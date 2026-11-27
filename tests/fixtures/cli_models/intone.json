@@ -1,0 +1,86 @@
+{
+  "display_name": "Higgsfield Intone",
+  "job_type": "intone",
+  "params": [
+    {
+      "name": "aspect_ratio",
+      "type": "string",
+      "default": "16:9",
+      "required": false,
+      "enum": [
+        "21:9",
+        "16:9",
+        "9:16",
+        "1:1",
+        "4:3",
+        "3:4"
+      ]
+    },
+    {
+      "name": "audio_references",
+      "type": "array",
+      "default": null,
+      "required": false
+    },
+    {
+      "name": "bitrate_mode",
+      "type": "string",
+      "default": "high",
+      "required": false,
+      "enum": [
+        "high",
+        "standard"
+      ]
+    },
+    {
+      "name": "character_images",
+      "type": "array",
+      "default": null,
+      "required": false
+    },
+    {
+      "name": "image_references",
+      "type": "array",
+      "default": null,
+      "required": false
+    },
+    {
+      "name": "location_image",
+      "type": "object|null",
+      "default": null,
+      "required": false
+    },
+    {
+      "name": "prompt",
+      "type": "string",
+      "default": "",
+      "required": false
+    },
+    {
+      "name": "resolution",
+      "type": "string",
+      "default": "1080p",
+      "required": false,
+      "enum": [
+        "480p",
+        "720p",
+        "1080p"
+      ]
+    }
+  ],
+  "rules": [
+    {
+      "cel": "size(params.image_references) == 0 || (size(params.image_references) == 2 && size(params.character_images) == 0 && params.location_image == null)",
+      "message": "image_references takes exactly two images, the character then the location, and neither character_images nor location_image"
+    },
+    {
+      "cel": "size(params.image_references) == 2 || size(params.character_images) >= 1",
+      "message": "one or two character_images are required"
+    },
+    {
+      "cel": "size(params.audio_references) >= 1",
+      "message": "one to six audio_references are required"
+    }
+  ],
+  "type": "video"
+}

@@ -63,6 +63,49 @@ def no_real_cli_probe(monkeypatch):
     return None
 
 
+class NoSpawnCLI:
+    """A discovery CLI that admits it was asked and answers nothing usable.
+
+    Model discovery is allowed to spawn only in ``models --refresh``, the setup
+    wizard and a CLI-route ``generate()``; no test may reach the real binary, so
+    the autouse fixture below installs this. Tests that want a scripted list
+    replace ``discovery.cli_for`` themselves.
+    """
+
+    def __init__(self, settings: Any = None) -> None:
+        self.settings = settings
+
+    def list_models(self, **kwargs: Any):
+        raise PLUGIN.errors.HiggsfieldError("tests never spawn", "missing_dependency")
+
+    def version(self, **kwargs: Any):
+        raise PLUGIN.errors.HiggsfieldError("tests never spawn", "missing_dependency")
+
+    def model_schema(self, model_id: str, **kwargs: Any):
+        raise PLUGIN.errors.HiggsfieldError("tests never spawn", "missing_dependency")
+
+
+@pytest.fixture(autouse=True)
+def isolated_model_cache(monkeypatch, tmp_path):
+    """Discovery reads a per-test Hermes home, never the operator's real cache."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes-home"))
+    return None
+
+
+@pytest.fixture(autouse=True)
+def no_discovery_spawn(monkeypatch):
+    """A discovered model's list or schema is never read from a real binary in tests.
+
+    Tolerates a run without Hermes (``PLUGIN`` is ``None`` there and every test
+    skips): the fixture still has to not explode while collecting.
+    """
+    discovery = getattr(PLUGIN, "discovery", None) if PLUGIN is not None else None
+    if discovery is None:
+        return None
+    monkeypatch.setattr(discovery, "cli_for", lambda settings: NoSpawnCLI(settings))
+    return None
+
+
 @pytest.fixture
 def getter(monkeypatch):
     """A ``Settings.load``-compatible getter over a dict.

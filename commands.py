@@ -15,6 +15,7 @@ import sys
 from collections.abc import Callable, Sequence
 from typing import Any
 
+from . import discovery
 from .catalog import IMAGE, VIDEO, ModelSpec, catalog
 from .cli_runner import HiggsfieldCLI
 from .settings import API_KEY_ENV, CLI_LOGIN_SCOPE, MODES, Getter, Settings, mask_key
@@ -56,6 +57,11 @@ def _cli_setup(parser: Any) -> None:
     subs.add_parser("status", help="Show route, models, cap and provider selection")
     models = subs.add_parser("models", help="List the active route's models")
     models.add_argument("kind", nargs="?", choices=[IMAGE, VIDEO], default="")
+    models.add_argument(
+        "--refresh",
+        action="store_true",
+        help="CLI route: re-read `higgsfield model list --json` for discovered models",
+    )
     model = subs.add_parser("model", help="Pin an image or video model")
     model.add_argument("kind", choices=[IMAGE, VIDEO])
     model.add_argument("model_id")
@@ -94,7 +100,7 @@ def dispatch(
     if verb == "status":
         return _status_text(settings)
     if verb == "models":
-        return _models_text(settings, rest[0] if rest else "")
+        return _models_text(settings, rest)
     if verb == "model":
         return _model_text(settings, rest, ctx)
     if verb == "mode":
@@ -142,21 +148,90 @@ def _status_text(settings: Settings) -> str:
     return "\n".join(lines)
 
 
-def _models_text(settings: Settings, kind: str) -> str:
-    if kind and kind not in (IMAGE, VIDEO):
-        return f"Unknown kind {kind!r}; use `image` or `video`."
+def _models_text(settings: Settings, args: Sequence[str]) -> str:
+    """``models [image|video] [--refresh]``: the catalog, with where each id came from."""
+    refresh = "--refresh" in args
+    words = [part for part in args if part != "--refresh"]
+    bad = [word for word in words if word not in (IMAGE, VIDEO)]
+    if bad:
+        return f"Unknown kind {bad[0]!r}; use `image` or `video`."
+    kind = words[0] if words else ""
     mode = settings.route_hint
     lines = [f"{kind or 'all'} models for the {mode} route", ""]
-    for one in ([kind] if kind else [IMAGE, VIDEO]):
+    if refresh:
+        lines += [_refresh_line(settings), ""]
+    cache = discovery.cache_for(settings) if mode == "cli" else None
+    for one in [kind] if kind else [IMAGE, VIDEO]:
         lines.append(f"{one.title()}:")
-        for spec in catalog(mode, one).values():
-            lines.append(f"  {_model_line(spec, settings)}")
+        for spec in settings.models(one).values():
+            lines.append(f"  {_model_line(spec, settings)}  [{discovery.source_label(spec, cache)}]")
         lines.append("")
     if mode == "cli":
+        lines += _discovery_lines(cache)
         lines.append(DISCLAIMER)
     else:
         lines.append("API ids are model paths; CLI ids are job_set_type values.")
     return "\n".join(lines).rstrip()
+
+
+def _refresh_line(settings: Settings) -> str:
+    """Re-read the CLI model list once, reported as a line. Never raises."""
+    if settings.model_cache_ttl_hours <= 0:
+        return "• model discovery is off (model_cache_ttl_hours = 0); nothing was fetched"
+    if settings.route_hint != "cli":
+        return "• the API catalog is fixed; model discovery applies to the CLI route only"
+    if not settings.binary:
+        return "✗ not refreshed: the `higgsfield` binary was not found"
+    cache = discovery.cache_for(settings)
+    if not cache.refresh(discovery.cli_for(settings)):
+        return "✗ the CLI did not answer `model list --json`; the cached list is unchanged"
+    data = cache.read() or {}
+    version = data.get("cli_version") or "version unknown"
+    return (
+        f"✓ model list refreshed: {len(cache.models())} models (CLI {version}),"
+        f" cached {discovery.cache_date(cache.fetched_at())}"
+    )
+
+
+def _discovery_lines(cache: discovery.ModelCache | None) -> list[str]:
+    """Where the CLI catalog came from, and what makes it grow."""
+    if cache is None or not cache.enabled:
+        return ["Model discovery is off (model_cache_ttl_hours = 0): the curated models above only."]
+    data = cache.read()
+    if data is None:
+        return [
+            "No CLI model list cached yet: `hermes higgsfield models --refresh` reads it "
+            "(one free `model list --json`). Until then only the curated models are offered."
+        ]
+    curated = [*catalog("cli", IMAGE), *catalog("cli", VIDEO)]
+    listed = cache.specs(IMAGE, curated=catalog("cli", IMAGE))
+    listed.update(cache.specs(VIDEO, curated=catalog("cli", VIDEO)))
+    pending = [model_id for model_id in listed if cache.schema(model_id) is None]
+    lines = [
+        f"CLI model list cached {discovery.cache_date(cache.fetched_at())} "
+        f"(CLI {data.get('cli_version') or 'version unknown'}): {len(cache.models())} models,"
+        f" {len(listed)} discovered ids offered here."
+    ]
+    if pending:
+        lines.append(
+            f"{len(pending)} of them have no schema cached yet, so only a prompt is "
+            "offered until one is read: " + ", ".join(sorted(pending)[:6])
+            + (" …" if len(pending) > 6 else "")
+        )
+    if not cache.is_fresh():
+        lines.append(
+            f"The cache is older than {cache.ttl_hours:g} h; `--refresh` re-reads it."
+        )
+    missing = cache.not_listed(curated)
+    if missing:
+        lines.append(
+            f"Not listed by Higgsfield on {discovery.cache_date(cache.fetched_at())}: "
+            f"{', '.join(missing)} (kept; still selectable)."
+        )
+    lines.append(
+        "A discovered model's `model get` schema is read once, when it is selected or first used."
+    )
+    return lines
 
 
 def _model_line(spec: ModelSpec, settings: Settings) -> str:
@@ -190,18 +265,76 @@ def _model_text(settings: Settings, rest: Sequence[str], ctx: Any) -> str:
     if kind not in (IMAGE, VIDEO):
         return f"✗ Unknown kind {kind!r}; use `image` or `video`."
     mode = settings.route_hint
-    models = catalog(mode, kind)
+    models = settings.models(kind)
     if model_id not in models:
         known = ", ".join(sorted(models))
-        return f"✗ {model_id!r} is not a {mode} {kind} model. Known ids: {known}."
-    ctx.set_config(f"{kind}_model", model_id)
+        note = _refusal_note(settings, model_id)
+        return f"✗ {model_id!r} is not a {mode} {kind} model.{note} Known ids: {known}."
     spec = models[model_id]
+    note = ""
+    if getattr(spec, "discovered", False):
+        # One `model get`, so the picker's controls match what will be sent.
+        spec, note = _learn_model(settings, kind, model_id)
+        if spec is None:
+            return f"✗ {model_id!r} cannot be used through this plugin: {note} Nothing was set."
+    ctx.set_config(f"{kind}_model", model_id)
+    discovery_note = (
+        " (discovered from the CLI list; not verified)" if getattr(spec, "discovered", False) else ""
+    )
     text = (
-        f"✓ {kind.title()} model set to {spec.id} — {spec.display} ({mode} route).\n"
+        f"✓ {kind.title()} model set to {spec.id} — {spec.display}"
+        f" ({mode} route{discovery_note}).\n"
         "Takes effect on the next generation; no restart needed."
     )
-    note = _host_model_note(settings, kind, model_id, mode)
-    return f"{text}\n{note}" if note else text
+    host = _host_model_note(settings, kind, model_id, mode)
+    tail = "\n".join(part for part in (note, host) if part)
+    return f"{text}\n{tail}" if tail else text
+
+
+def _learn_model(settings: Settings, kind: str, model_id: str) -> tuple[ModelSpec | None, str]:
+    """``(spec, note)`` after reading a discovered model's schema once, if it is missing.
+
+    ``spec`` is ``None`` when the schema shows the plugin cannot drive the model
+    (no string prompt, a required param it cannot fill); ``note`` then carries
+    the reason and is an informational line otherwise.
+    """
+    cache = discovery.cache_for(settings)
+    if not cache.enabled or cache.schema(model_id) is not None or not settings.binary:
+        return settings.models(kind).get(model_id), ""
+    schema = cache.ensure_schema(discovery.cli_for(settings), model_id)
+    if schema is None:
+        return (
+            settings.models(kind).get(model_id),
+            "Note: its parameter schema could not be read yet; it is read on the first generation.",
+        )
+    entry = cache.entry(model_id) or {
+        "job_type": model_id, "type": kind, "display_name": model_id,
+    }
+    reason = discovery.unusable_reason(entry, schema)
+    if reason:
+        return None, reason + "."
+    return discovery.derive_spec(model_id, entry, schema), ""
+
+
+def _refusal_note(settings: Settings, model_id: str) -> str:
+    """Why a listed id is not selectable, when the cache can say."""
+    if settings.route_hint != "cli" or settings.model_cache_ttl_hours <= 0:
+        return ""
+    cache = discovery.cache_for(settings)
+    entry = cache.entry(model_id)
+    if entry is None:
+        return ""
+    excluded = discovery.EXCLUDED.get(model_id)
+    if excluded:
+        return (
+            f" It needs {excluded}, which this plugin never sends, so the CLI would refuse it."
+        )
+    schema = cache.schema(model_id)
+    if schema is not None:
+        reason = discovery.unusable_reason(entry, schema)
+        if reason:
+            return f" Its schema says: {reason}."
+    return ""
 
 
 def _host_model_note(settings: Settings, kind: str, chosen: str, route: str) -> str:
@@ -299,6 +432,9 @@ def _setup_text(ctx: Any, get: Getter) -> str:
             "• auto without a key: nothing runs until a key is stored. To use the "
             "Higgsfield CLI login instead, run `hermes higgsfield mode cli`."
         )
+    if route == "cli":
+        # One free `model list --json`, so the model list is not empty after setup.
+        out.append(_refresh_line(settings))
     for kind in (IMAGE, VIDEO):
         out.append(_pick_model(ctx, settings, kind, route))
     out.append(_offer_provider_switch())
@@ -407,7 +543,7 @@ def _help_text() -> str:
             "Higgsfield commands:",
             "  `hermes higgsfield setup`      wizard: route, key, models, provider",
             "  `hermes higgsfield status`     route, models, cap, provider selection",
-            "  `hermes higgsfield models [image|video]`",
+            "  `hermes higgsfield models [image|video] [--refresh]`",
             "  `hermes higgsfield model image|video <id>`",
             "  `hermes higgsfield mode api|cli|auto`",
             "",
@@ -420,7 +556,10 @@ def _help_text() -> str:
 def _argv_from_args(verb: str, args: Any) -> list[str]:
     if verb == "models":
         kind = getattr(args, "kind", "") or ""
-        return [verb, kind] if kind else [verb]
+        argv = [verb, kind] if kind else [verb]
+        if getattr(args, "refresh", False):
+            argv.append("--refresh")
+        return argv
     if verb == "model":
         return [verb, getattr(args, "kind", ""), getattr(args, "model_id", "")]
     if verb == "mode":

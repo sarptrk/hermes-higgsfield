@@ -13,7 +13,8 @@ Higgsfield image and video generation as a native Hermes backend, through the Cl
 
 - **What it is:** an image provider and a video provider named `higgsfield` for Hermes's own `image_generate` and `video_generate` tools. It adds no tools.
 - **Two routes:** the **API** (`HIGGSFIELD_API_KEY`, prepaid USD) and the **CLI** (the official `higgsfield` binary, your plan credits). `auth_mode` picks one; the default `auto` uses the API key only and never the CLI.
-- **Billing:** every generation is billed immediately, with no approval prompt from Hermes. `max_cost_usd` is a per-generation guard on the API route only.
+- **Model catalogs:** 14 hand-checked CLI ids and 9 hand-checked API paths, plus — on the CLI route — the ids the CLI itself lists and its own schemas can drive (49 today), cached for 24 hours. See [Model discovery (CLI route)](#model-discovery-cli-route).
+- **Billing:** every generation is billed immediately, with no approval prompt from Hermes. `max_cost_usd` is a per-generation guard on the API route, `max_credits` the same in plan credits on the CLI route; both are off by default.
 - **Switching models:** the agent does not choose models. You do, in `hermes tools` (Hermes' `image_gen.model` / `video_gen.model`, which wins) or with `/higgsfield model image|video <id>` / `hermes higgsfield model ...`. See [precedence](#switching-models-in-chat).
 - **Disclosure:** network, subprocess, file and credential behaviour is listed under [Disclosure](#disclosure).
 
@@ -35,7 +36,7 @@ Higgsfield ships an MCP server. This plugin takes a different path on purpose.
 
 ## Status
 
-v0.1.0, beta. The **API route** was run against the live service on 2026-11-27. The **CLI route** has had free live checks only, no paid generation: on 2026-11-27 a logged-in CLI 1.2.2 returned every catalog model's parameter schema (`higgsfield model get <id> --json`, recorded in `tests/fixtures/cli_models/`) and priced the plugin's own calls (`higgsfield generate cost`). Every argv the plugin builds is checked against those schemas offline (`tests/test_cli_schema_conformance.py`), and the argv shape against the real binary (`tests/test_cli_contract.py`, which can never log in or spend). A paid CLI generation was attempted on 2026-11-27 and refused before any charge: the account was on a Higgsfield free trial, which only allows Higgsfield's own MCP server (`only_mcp_usage_on_trial_is_available`, now reported as `plan_required`). So the `--json` result of a finished CLI job is still unverified; treat the first CLI generation on a paid plan as the real test and watch the credits.
+v0.1.0, beta. The **API route** was run against the live service on 2026-11-27. The **CLI route** has had free live checks only, no paid generation: on 2026-11-27 a logged-in CLI 1.2.2 returned every catalog model's parameter schema (`higgsfield model get <id> --json`, recorded in `tests/fixtures/cli_models/`), the full model list (`higgsfield model list --json`, 125 entries, recorded in `tests/fixtures/cli_model_list.json`) and priced the plugin's own calls (`higgsfield generate cost`). Every argv the plugin builds is checked against those schemas offline (`tests/test_cli_schema_conformance.py` for the curated models, `tests/test_discovery_conformance.py` for every discovered one), and the argv shape against the real binary (`tests/test_cli_contract.py`, which can never log in or spend). No discovered model has been generated, so their parameters are the schema's word, not a run. A paid CLI generation was attempted on 2026-11-27 and refused before any charge: the account was on a Higgsfield free trial, which only allows Higgsfield's own MCP server (`only_mcp_usage_on_trial_is_available`, now reported as `plan_required`). So the `--json` result of a finished CLI job is still unverified; treat the first CLI generation on a paid plan as the real test and watch the credits.
 
 ### Tested against the live service
 
@@ -58,7 +59,11 @@ Real API key, real money, 2026-11-27, four generations, **$0.448** in total; eve
 - **Minimax Hailuo on the CLI has no resolution control.** Its `resolution` is a string enum of digits (`"512"`, `"768"`, `"1080"`) and the CLI parses a numeric-looking flag value as a number, so `--resolution 768` fails with "should be string, got number" and a quoted value is refused too. The plugin sends no resolution and the CLI default, 768, applies. The same holds for any string parameter whose value is all digits, including in `model_params`.
 - **`hermes higgsfield ...` depends on how Hermes loads plugins.** With `plugins.isolation: host` a plugin cannot add `hermes <name>` subcommands; use `/higgsfield ...` in a chat, or `hermes plugins config higgsfield` for the settings screen.
 - **One model per modality, chosen by you.** The agent cannot pick a model per request.
-- **`max_cost_usd` is API-only and fails closed.** It refuses what it cannot price, for example a token-priced description, a resolution the rate table does not list or a missing duration. Per-second descriptions (Kling, Seedance, Wan) are now priced from their rate table. See [Costs](#costs).
+- **`max_cost_usd` is API-only and fails closed.** It refuses what it cannot price, for example a token-priced description, a resolution the rate table does not list or a missing duration. Per-second descriptions (Kling, Seedance, Wan) are priced from their rate table. See [Costs](#costs). The CLI route has its own cap in credits, [`max_credits`](#max_credits), off by default.
+- **A discovered model is unverified.** Its parameters are read from the CLI's own schema, never from a generation this plugin ran, and the schema's CEL rules are not evaluated: a call can still be refused by the service. That surfaces as `invalid_input` with the CLI's message, and nothing is charged. Seven ids that could only ever be refused for that reason are excluded outright, listed under [Model discovery (CLI route)](#model-discovery-cli-route).
+- **A discovered video model usually has no duration control.** The schema has no duration enum and does not state the server's bounds, so the plugin advertises no duration and sends no `--duration`; the model runs at its own default length. A duration in `model_params` is still sent as given.
+- **The source-image cap of a discovered model can be an assumption.** Where the schema has `image_references` but no rule for how many, the plugin offers one image and sends at most one, rather than guess the service's limit.
+- **Discovery is a snapshot, refreshed on a TTL.** 24 hours by default; `hermes higgsfield models --refresh` asks the CLI immediately, and `model_cache_ttl_hours: 0` turns discovery off (curated 14 only). A curated id that a refresh no longer lists is marked, not hidden.
 - **No MCP-only features.** Presets, Soul ID training, Marketing Studio, workflows, audio and 3D are not part of this plugin.
 - **Route-dependent capabilities.** Duration, resolution and audio support differ between the two catalogs. 4K is offered by Seedance 2.0 and LTX-2.5 Fast on the API and by several CLI models.
 - **`model_params` is not validated.** Entries are sent as given. A flag the model does not accept is rejected by the service or the CLI.
@@ -266,6 +271,90 @@ These ids are the CLI's `job_set_type` values. "up to N" is the total number of 
 - **Soul V2 size.** `text2image_soul_v2` has no `resolution` parameter; its size is `quality` (`1.5k` or `2k`, default `2k`). Hermes' `1K` / `2K` control is not offered for it, since there is no 1K; set `{"text2image_soul_v2": {"quality": "1.5k"}}` in `model_params` to change it.
 - **Minimax Hailuo resolution.** Cannot be sent through the CLI at all (digit-only string enum, see [Known limitations](#known-limitations)); the CLI default 768 applies. It has no `aspect_ratio` parameter either.
 
+### Model discovery (CLI route)
+
+The two tables above are the 14 models the plugin ships by hand. `higgsfield model list --json` currently lists 125, and on the CLI route the plugin also offers the ones its own schema can drive: **49 discovered ids today, 29 image and 20 video**, added to the curated 14 and never replacing them. A curated id always wins: its hand-verified quirks (mode switches, digit-only enums, size parameters) stay as documented above, and the defaults are unchanged.
+
+Two free CLI calls feed it, both cached at `<hermes home>/cache/higgsfield/cli-models.json`: `model list --json` (plus one `--version`) and, for an id that is picked, `model get <id> --json`. When they run:
+
+- never from import, `is_available()`, the capability report, the setup schema or the default model — those read the cache, or ship only the curated 14 when there is none;
+- one list call in `hermes higgsfield models --refresh`, in the setup wizard when the CLI route is chosen, and on the first CLI generation after the cache is older than `model_cache_ttl_hours` (24 by default; `0` turns discovery off and leaves the curated 14);
+- one `model get` for a discovered id when you select it with `hermes higgsfield model`, or the first time it runs.
+
+A refresh that fails — no binary, not logged in, `No workspace selected.`, a timeout, unreadable JSON — keeps whatever is cached (stale is fine), logs at debug level and never raises into Hermes; a corrupt cache file is ignored, so the worst case is the curated 14. A curated id that a successful refresh no longer lists is marked `[not listed by Higgsfield on <date>]`, never hidden and never blocked.
+
+**What a discovered model's spec is built from, and from nothing else.** The schema is the whole source, so the plugin advertises only what it can prove:
+
+- aspect ratios: the `aspect_ratio` enum;
+- resolution: the `resolution` enum, unless every value is digits — a numeric-looking flag value is parsed as a number by the CLI, so those are neither advertised nor sent;
+- duration: an integer `duration` enum only. Without one the server's bounds are unknown, so no duration control is offered and no `--duration` is sent; the model's own default duration applies;
+- audio: a `generate_audio` / `sound` boolean is sent as `false`, and a `sound` enum of `on` / `off` as `off`, the same way the curated Veo 3.1 Lite is handled;
+- source images: `start_image` means one image, sent as `--start-image`; `image_references` means references, sent as `--image-references`, up to the cap the schema's own rule names, or 1 when the schema is silent about it;
+- nothing else: no seed, negative prompt, mode or other parameter is sent unless the schema names it and you asked for it, and no schema default is sent on your behalf (audio `false` excepted). A field the schema does not name is never sent.
+
+The consequence is the conservatism above and one caveat: the schema's CEL rules are not evaluated. Seven listed ids are excluded because a rule demands a video or audio input the plugin never sends, so they could only ever fail: `ad_multiplier_v2`, `hf_mult_motion_control`, `hf_mult_motion_control_flash`, `hf_mult_replace_object`, `hf_mult_replace_object_flash`, `sam_3_video` and `intone`. Another 27 image and video ids are not offered because they have no string `prompt` (17, upscales and paint/outpaint tools) or a required parameter the plugin cannot fill (10, edits that need a source). Of the 125 listed, 28 are neither image nor video (3D, audio, data) and never offered; 13 of the curated 14 are listed. That leaves the 49 below.
+
+**Image, 29 discovered**
+
+| id | Name | Source images | Aspect ratios | Resolution |
+|---|---|---|---|---|
+| `3d_jutsu_angles` | 3D Jutsu Angles | up to 10 | 1:1, 4:3, 3:4, 16:9, 9:16, 3:2, 2:3, 21:9 | 1k, 1.5k, 2k |
+| `flux_3_image` | FLUX 3 Image | up to 1 | auto, 21:9, 2:1, 16:9, 3:2, 7:5, 4:3, 5:4, 1:1, 4:5, 3:4, 5:7, 2:3, 9:16, 1:2 | 768sq, 1k, 1.5k, 2k, 4k |
+| `flux_kontext` | Flux Kontext | up to 4 | 1:1, 4:3, 3:4, 16:9, 9:16 | — |
+| `gpt_image_2` | GPT Image 2 | up to 1 | auto, 1:1, 4:3, 3:4, 16:9, 21:9, 9:16, 3:2, 2:3, 4:5, 5:4 | 1k, 2k, 4k |
+| `gpt_image_2_6` | GPT Image 2.6 | up to 1 | auto, 1:1, 3:2, 2:3, 4:3, 3:4, 16:9, 9:16, 21:9, 27:16, 16:27, 9:8, 8:9, 4:5, 5:4 | 1k, 2k, 4k |
+| `gpt_image_2_6_flare` | GPT Image 2.6 Flare | up to 1 | auto, 1:1, 3:2, 2:3, 4:3, 3:4, 16:9, 9:16, 21:9, 27:16, 16:27, 9:8, 8:9, 4:5, 5:4 | 1k, 2k, 4k |
+| `grok_image` | Grok Image | up to 1 | 1:1, auto, 1:2, 2:1, 3:2, 2:3, 4:3, 3:4, 16:9, 9:16 | 1k, 2k |
+| `grok_image_2_0` | Grok Image 2.0 | up to 1 | 1:1, auto, 1:2, 2:1, 3:2, 2:3, 4:3, 3:4, 16:9, 9:16 | 1k, 2k |
+| `ideogram_4_5` | Ideogram 4.5 | up to 1 | auto, 1:1, 1:2, 2:1, 2:3, 3:2, 4:5, 5:4, 9:16, 16:9, 5:8, 8:5, 3:4, 4:3, 9:22, 22:9, 9:23, 23:9, 3:8, 8:3, 5:12, 12:5, 1:3, 3:1 | 1k, 2k |
+| `ideogram_4_6` | Ideogram 4.6 | up to 1 | auto, 1:1, 1:2, 2:1, 2:3, 3:2, 4:5, 5:4, 9:16, 16:9, 5:8, 8:5, 3:4, 4:3, 9:21, 21:9, 9:22, 22:9, 9:23, 23:9, 3:8, 8:3, 5:12, 12:5, 1:3, 3:1 | 2k, 4k |
+| `image_auto` | Image Auto | up to 14 | 1:1, 4:3, 3:4, 16:9, 9:16 | — |
+| `kling_image_4_0` | Kling Image 4.0 | up to 1 | auto, 16:9, 9:16, 1:1, 4:3, 3:4, 3:2, 2:3, 21:9 | 2k, 4k, 8k |
+| `kling_omni_image` | Kling O1 Image | up to 10 | 1:1, auto, 16:9, 9:16, 4:3, 3:4, 3:2, 2:3, 21:9 | 1k, 2k |
+| `minimax_h3_image` | MiniMax H3 Image | up to 1 | — | 1k, 2k, 4k |
+| `nano_banana` | Nano Banana | up to 8 | 1:1, 3:2, 2:3, 4:3, 3:4, 4:5, 5:4, 9:16, 16:9, 21:9 | — |
+| `nano_banana_2_lite` | Nano Banana 2 Lite | up to 14 | auto, 1:1, 3:2, 2:3, 4:3, 3:4, 4:5, 5:4, 9:16, 16:9, 21:9 | 1k |
+| `nano_banana_2_1` | Nano Banana 2.1 | up to 1 | auto, 1:1, 3:2, 2:3, 4:3, 3:4, 4:5, 5:4, 9:16, 16:9, 21:9, 4:1, 1:4, 8:1, 1:8 | 1k, 2k, 4k |
+| `openai_hazel` | OpenAI Hazel | up to 16 | 1:1, 3:2, 2:3, auto | — |
+| `realtor_studio_render_still` | Property Studio room picture | up to 1 | auto, 1:1, 3:2, 2:3, 4:3, 3:4, 16:9, 9:16, 21:9, 27:16, 16:27, 9:8, 8:9, 4:5, 5:4 | 1k, 2k, 4k |
+| `realtor_studio_still` | Property Studio still | up to 10 | 1:1, 4:3, 3:4, 16:9, 9:16, 3:2, 2:3, 21:9 | 1k, 1.5k, 2k |
+| `realtor_studio_still_5_5` | Property Studio still | up to 10 | auto, 1:1, 4:3, 3:4, 16:9, 9:16, 3:2, 2:3, 21:9 | 1k, 1.5k, 2k, 4k |
+| `recraft_v4_1` | Recraft V4.1 | — | 1:1, 3:4, 4:3, 4:5, 5:4, 3:2, 2:3, 16:9, 9:16 | 1k, 2k |
+| `seedream_5_0_flash` | Seedream 5.0 Flash | up to 10 | auto, 1:1, 4:3, 3:4, 16:9, 9:16, 3:2, 2:3, 21:9 | 1k, 1.5k, 2k |
+| `seedream_v5_lite` | Seedream 5.0 Lite | up to 1 | 1:1, 4:3, 3:4, 16:9, 9:16, 21:9 | — |
+| `seedream_v5_pro` | Seedream 5.0 Pro | up to 10 | 1:1, 4:3, 3:4, 16:9, 9:16, 3:2, 2:3, 21:9 | 1k, 1.5k, 2k |
+| `seedream_5_5` | Seedream 5.5 | up to 10 | auto, 1:1, 4:3, 3:4, 16:9, 9:16, 3:2, 2:3, 21:9 | 1k, 1.5k, 2k, 4k |
+| `soul_cinematic` | Soul Cinematic | up to 1 | 1:1, 16:9, 9:16, 4:3, 3:4, 3:2, 2:3, 21:9 | — |
+| `soul_location` | Soul Location | — | 1:1, 16:9, 9:16, 4:3, 3:4, 3:2, 2:3, 21:9, 9:21 | — |
+| `z_image` | Z Image | — | 1:1, 4:3, 3:4, 16:9, 9:16 | — |
+
+**Video, 20 discovered**
+
+| id | Name | Source images | Duration | Aspect ratios | Resolution | Audio |
+|---|---|---|---|---|---|---|
+| `ad_multiplier` | Ad Multiplier | 1 start image | — | auto, 21:9, 16:9, 4:3, 1:1, 3:4, 9:16 | 480p, 720p, 1080p | `generate_audio` → off |
+| `flux_3_video` | FLUX 3 Video | 1 start image | — | auto, 21:9, 2:1, 16:9, 4:3, 1:1, 3:4, 9:16 | 720p, 1080p, 2k, 4k | `generate_audio` → off |
+| `gemini_omni` | Gemini Omni Flash | up to 1 | — | 16:9, 9:16 | 720p | — |
+| `grok_video_v15_lite` | Grok Imagine Video 1.5 Lite | 1 start image | — | auto, 16:9, 9:16, 4:3, 3:4, 1:1, 3:2, 2:3 | 480p, 720p, 1080p | — |
+| `grok_video` | Grok Video | 1 start image | — | 16:9, 9:16, 1:1 | — | — |
+| `grok_video_v15` | Grok Video 1.5 | 1 start image | — | — | 480p, 720p, 1080p | — |
+| `happy_horse_video` | Happy Horse Video | 1 start image | — | 16:9, 9:16, 1:1, 4:3, 3:4 | 720p, 1080p | — |
+| `kling2_6` | Kling 2.6 Video | 1 start image | 5 s, 10 s | 16:9, 9:16, 1:1 | — | `sound` → off |
+| `kling_o3_image_reference` | Kling 3.0 Omni | up to 1 | — | 16:9, 9:16, 1:1 | — | `sound` → off |
+| `kling_o3_flf` | Kling 3.0 Omni (Frames) | 1 start image | — | 16:9, 9:16, 1:1 | — | `sound` → off |
+| `kling4_0` | Kling 4.0 | 1 start image | — | 21:9, 16:9, 9:16, 1:1, auto | 720p, 1080p, 4k | — |
+| `kling_4_0_flash` | Kling 4.0 Flash | 1 start image | — | 21:9, 16:9, 9:16, 1:1, auto | 720p | — |
+| `magi_2` | MAGI-2 | 1 start image | — | 21:9, 16:9, 4:3, 1:1, 3:4, 9:16 | 1080p | `generate_audio` → off |
+| `minimax_h3` | MiniMax H3 | 1 start image | — | auto, 21:9, 16:9, 4:3, 1:1, 3:4, 9:16 | 2K | — |
+| `minimax_h3_max` | MiniMax H3 Max | 1 start image | — | auto, 21:9, 16:9, 4:3, 1:1, 3:4, 9:16 | 480p, 768p | — |
+| `realtor_studio_video` | Property Studio video | 1 start image | — | auto, 21:9, 16:9, 4:3, 1:1, 3:4, 9:16 | 480p, 720p, 1080p, 4k | `generate_audio` → off |
+| `seedance_2_0_mini` | Seedance 2.0 Mini | 1 start image | — | auto, 16:9, 9:16, 4:3, 3:4, 1:1, 21:9 | 480p, 720p | `generate_audio` → off |
+| `wan2_6` | Wan 2.6 Video | up to 1 | 5 s, 10 s, 15 s | 16:9, 9:16, 1:1 | — | — |
+| `wan3_0` | Wan 3.0 | 1 start image | — | auto, 16:9, 9:16, 1:1, 4:3, 3:4 | 480p, 720p, 1080p | `generate_audio` → off |
+| `wan3_0_prime` | Wan 3.0 Prime | 1 start image | — | auto, 16:9, 9:16, 1:1, 4:3, 3:4 | 480p, 720p, 1080p | `generate_audio` → off |
+
+`—` means the plugin sends no such parameter. Source images are what the plugin accepts, not the service's limit: `1 start image` is one `--start-image`, `up to N` is `--image-references` (N from the schema's own rule, or 1 when the schema is silent — the plugin's assumption, see [Known limitations](#known-limitations)). Duration is advertised only where the schema has an integer enum, so most discovered video models run at their own default length. Prices for these ids are not in the tables above: `higgsfield generate cost` prices any of them for free, and `max_credits` makes the plugin do that before it spends.
+
 ### Models, API route
 
 These are model **paths**, not interchangeable with the CLI ids. All 35 entries were checked against their page in Higgsfield's per-model docs on 2026-11-27; the published `openapi.json` is not the full list, and the console offers paths this plugin still leaves out. Prices are the live free `POST /estimate` answers from the same day.
@@ -345,8 +434,8 @@ If `hermes higgsfield` is not a known command on your machine the plugin runs wi
 | Command | What it does |
 |---|---|
 | `status` | See [Check readiness](#check-readiness) |
-| `models [image\|video]` | The ids the active route exposes, with name, speed and what each accepts |
-| `model <image\|video> <id>` | Sets `image_model` / `video_model`. Rejects an id that is not in the active route's catalog |
+| `models [image\|video] [--refresh]` | The ids the active route exposes, with name, speed and what each accepts. On the CLI route the source of each id is shown: `[curated]`, `[discovered (unverified)]`, or `[not listed by Higgsfield on <date>]`. `--refresh` asks the CLI for the current list once (see [Model discovery (CLI route)](#model-discovery-cli-route)) |
+| `model <image\|video> <id>` | Sets `image_model` / `video_model`. Rejects an id that is not in the active route's catalog. A discovered id is accepted once its schema is read (`higgsfield model get`), and an id whose schema cannot be driven is refused with the reason |
 | `mode <api\|cli\|auto>` | Sets `auth_mode` and prints the route it resolves to |
 | `setup` | The wizard: route, credential, models, provider selection. Terminal only; `/higgsfield setup` points you to it |
 
@@ -366,6 +455,8 @@ Every key lives under `plugins.entries.higgsfield.settings.` in `config.yaml` an
 | `image_timeout_s` | float | `300.0` | API: how long to poll one image, a hard limit (every status request and retry pause is capped by the time left). Minimum 30. |
 | `video_timeout_s` | float | `900.0` | API: how long to poll one video, a hard limit like `image_timeout_s`. Minimum 30. |
 | `cli_timeout_s` | float | `1200.0` | Hard limit for one `higgsfield generate create ... --wait` subprocess. Minimum 60. |
+| `model_cache_ttl_hours` | float | `24.0` | CLI route: how long the cached `model list` counts as fresh. A CLI generation past it refreshes the list once before running. `0` turns discovery off: only the curated 14 ids, and no list call. Never read from a spawn-free surface. See [Model discovery (CLI route)](#model-discovery-cli-route). |
+| `max_credits` | float | `0.0` | CLI route only. Refuse a generation priced above this in plan credits, or whose price cannot be read, or when the price call fails. `0` disables the check and the `generate cost` call. See [`max_credits`](#max_credits). |
 | `cli_path` | string | `""` | Path to the `higgsfield` binary. `~` and relative paths are expanded and resolved to an absolute path (relative to Hermes' working directory, so prefer an absolute path). Empty = look it up on `PATH`. Honoured by generation, `status` and the wizard. |
 | `model_params` | dict | `{}` | Extra flags per model id, e.g. `{"kling3_0": {"mode": "pro"}}`. Sent as given, not validated. |
 
@@ -393,7 +484,7 @@ Every generation is billed: to the API wallet in API mode, to your plan credits 
 
 Kling, Seedance and Wan answer with a per-second rate table instead of a flat USD figure: the Video table above lists each rate, and `max_cost_usd` now prices those answers from the payload's resolution and duration.
 
-**CLI route, live estimates (2026-11-27).** `higgsfield generate cost` priced the plugin's own CLI calls in plan credits, free of charge: see the Credits column in [Models, CLI route](#models-cli-route). The cheapest image is `text2image_soul_v2` at 0.12 credits (`gpt_image_2_5`, the default, 0.25), the cheapest video `wan2_7` at 3 credits for 2 s. The default video, `veo3_1_lite`, costs 6 credits for 4 s; `seedance_2_5` is the most expensive at 28. The CLI route has no cost cap, so check `generate cost` before switching `video_model` to a pricier model.
+**CLI route, live estimates (2026-11-27).** `higgsfield generate cost` priced the plugin's own CLI calls in plan credits, free of charge: see the Credits column in [Models, CLI route](#models-cli-route). The cheapest image is `text2image_soul_v2` at 0.12 credits (`gpt_image_2_5`, the default, 0.25), the cheapest video `wan2_7` at 3 credits for 2 s. The default video, `veo3_1_lite`, costs 6 credits for 4 s; `seedance_2_5` is the most expensive at 28. The CLI route's cap is `max_credits` (below), off by default: with it at `0`, check `generate cost` before switching `video_model` to a pricier model. No discovered model has a price in these tables, and `generate cost` prices any of them for free.
 
 Higgsfield's blog post of 2026-09-16 lists per-unit rates for Soul 2 ($0.0032 per image), Seedance 2.5 ($0.0738 per second), Kling 3.0 ($0.112 per second) and others; those are not re-checked by the plugin. Prices change, `console.higgsfield.ai` is authoritative, and the CLI's own `higgsfield generate cost <job_type>` returns the credit cost the CLI will charge. Do not assume a cheaper tier because a model is smaller.
 
@@ -405,9 +496,21 @@ API route only. With a cap above `0`, before every submit the plugin sends `POST
 - the estimate cannot be priced: token pricing, a resolution the rate table does not list, no duration to multiply by, or a multi-shot payload (the error quotes the pricing text); or
 - the estimate call itself fails. This fails closed: the message says to try again, or to set `max_cost_usd` to `0` to skip the price check.
 
-A `401` or `403` on the estimate (`auth_required`, `insufficient_balance`) stops the job with that error. With the cap at `0` no estimate call is made. The price check runs before any upload: a local or `data:` reference image is priced as the fixed stand-in URL `https://example.com/hermes-higgsfield-estimate.png` (remote URLs are priced as given) and is uploaded only once the job has passed the cap. The estimate needs some URL in `image_url` / `image_urls` but does not fetch it; on 2026-11-27 a placeholder and an unresolvable URL got the same price as a real image. The CLI route has no cap: it prices in credits and no USD-per-credit ratio is verified. The cap applies to one generation, not a session: five generations each under the cap still add up.
+A `401` or `403` on the estimate (`auth_required`, `insufficient_balance`) stops the job with that error. With the cap at `0` no estimate call is made. The price check runs before any upload: a local or `data:` reference image is priced as the fixed stand-in URL `https://example.com/hermes-higgsfield-estimate.png` (remote URLs are priced as given) and is uploaded only once the job has passed the cap. The estimate needs some URL in `image_url` / `image_urls` but does not fetch it; on 2026-11-27 a placeholder and an unresolvable URL got the same price as a real image. The cap applies to one generation, not a session: five generations each under the cap still add up.
 
 The default API video model is `minimax/hailuo-2.3/standard/text-to-video`, a flat USD estimate for a 6 s clip. Kling 3.0, Seedance and Wan are per-second models, and they are cap-checked too: their estimate text is parsed into USD, with the derivation kept in `last_estimate`. (Kling 2.5's rate table parses the same way once a duration is sent.)
+
+### `max_credits`
+
+CLI route only. With a cap above `0`, before `higgsfield generate create` the plugin runs `higgsfield generate cost` with the same arguments (the waiting flags dropped, since nothing is created) and reads the credit figure. It **refuses the generation with `cost_limit`, before anything is created**, when:
+
+- the price is above the cap;
+- the answer carries no readable credit figure; or
+- the cost call fails at all: no binary, not logged in, no workspace, a timeout, a non-zero exit. This fails closed, like `max_cost_usd`.
+
+One exception: exit 3 is the CLI rejecting the arguments themselves (`Error: duration: Input should be greater than or equal to 2`), not a pricing failure, so it surfaces as `invalid_input` with that message instead.
+
+With the cap at `0` no cost call is made and the argv is exactly what it would have been. The cap is per generation, not a session, and it checks the CLI's own figure for the same call, so the price that was checked and the price that is charged are the same number. It is worth setting for discovered models: their prices are not in this README, and `generate cost` is free.
 
 ## Troubleshooting
 
@@ -421,7 +524,7 @@ Every error the plugin raises carries a stable `error_type`; the one-line fix fo
 | `auth_required` in CLI mode | CLI not logged in | `higgsfield auth login`, then `higgsfield account status` |
 | `workspace_missing` / `No workspace selected.` | The CLI prints this both when it is **not logged in at all** and when it is logged in without a workspace | `higgsfield auth login` first if you never did; then `higgsfield workspace list` and `higgsfield workspace set <id>`, or `higgsfield workspace unset` for your personal account |
 | `plan_required` (CLI) | The Higgsfield account is on a free trial: the CLI prices jobs (`generate cost`) but refuses `generate create` with `only_mcp_usage_on_trial_is_available`, because the trial only covers Higgsfield's own MCP server. Nothing is charged | A paid Higgsfield plan for the CLI route, or the API route (`hermes higgsfield mode api` with an API key) |
-| `cost_limit` | `max_cost_usd` refused: estimate above the cap, no USD estimate, or the price check failed | Raise the cap, pick a cheaper model, retry, or set `max_cost_usd` to `0`. Nothing was uploaded or submitted |
+| `cost_limit` | A cap refused the job: `max_cost_usd` (estimate above the cap, no USD estimate, or the price check failed) or `max_credits` on the CLI route (the price is above the cap, unreadable, or the price call failed) | Raise the cap, pick a cheaper model, retry, or set the cap to `0`. Nothing was uploaded, created or submitted |
 | `invalid_input` (400, 422, or raised by the plugin) | Bad argument; a blank or whitespace-only prompt; a source image sent to a text-only model; no source image for an edit / image-to-video model; more images than the model takes; an unreadable or blocked reference path | Read the message: it names a model that can do the job or the limit that was exceeded |
 | `insufficient_balance` (HTTP 403) | API wallet empty | Top up in `console.higgsfield.ai`. Plan credits do not pay API calls |
 | `account_queue_full` (429) | Higgsfield's generation queue for your account is full | Wait for the `Retry-After` the error names. Nothing was created or charged |
@@ -461,12 +564,13 @@ What a user should know before installing, in the terms of the plugin catalog ru
 
 - **Network, API mode.** HTTPS to `api.higgsfield.ai`: submit, status poll, cost estimate and the presigned upload request for local or `data:` reference images. The upload itself goes to the URL Higgsfield returns from `POST /files/generate-upload-url`, without Higgsfield credentials. A public `https` reference URL is passed to Higgsfield as given, and Higgsfield fetches it. The result is downloaded from the URL Higgsfield returns, on whichever host that URL names, without the key. The key itself is sent only over `https` to `api.higgsfield.ai`: a `status_url` on another host or over plain `http` is not followed, and the job is polled at `https://api.higgsfield.ai/requests/<id>/status` instead. No other hosts.
 - **Network, CLI mode.** The plugin runs the `higgsfield` binary; the CLI talks to Higgsfield's own endpoints, and the plugin only reads its JSON result. `http(s)` reference images are fetched by Hermes' SSRF-safe downloader into a temporary file, because the CLI takes only paths and upload ids.
-- **Subprocess.** One `higgsfield` process per CLI generation, plus one short `model list --json` probe for `status` and the wizard, each with a hard timeout and stdin closed. Nothing runs after a call returns.
+- **Subprocess.** One `higgsfield` process per CLI generation, plus one short `model list --json` probe for `status` and the wizard, plus the discovery calls: `model list --json` and `--version` in `models --refresh`, in the wizard on the CLI route and on the first CLI generation past the cache TTL, and one `model get <id> --json` when a discovered id is selected or first runs (and `generate cost` first when `max_credits` is set). Each with a hard timeout and stdin closed. Nothing runs after a call returns, and nothing spawns from import, the capability report or the default model.
 - **Child environment.** An allowlist, never a copy of yours: `PATH`, `HOME`, `TMPDIR`, locale (`LANG`, `LC_ALL`, `LC_CTYPE`), `TZ`, `TERM`, `USER`, `XDG_CONFIG_HOME`, the CLI's own config pointers (`HIGGSFIELD_CONFIG_PATH`, `HIGGSFIELD_CREDENTIALS_PATH`, `HIGGSFIELD_WORKSPACE_ID`; locations and an id, not secrets, passed only when you set them and never read by the plugin), `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY` (both cases) and `SSL_CERT_FILE` / `SSL_CERT_DIR`. A proxy URL can carry proxy credentials; it is passed because the network needs it. `HIGGSFIELD_API_KEY` and every other `*_KEY` or token variable are withheld. The plugin sets `HIGGSFIELD_DISABLE_TELEMETRY=1`, `HIGGSFIELD_NO_UPDATE_CHECK=1` and `NO_COLOR=1`.
 - **What is sent.** The prompt, the parameters you set (aspect ratio, duration, resolution, negative prompt, audio, seed) and any source images. Nothing goes to the plugin author, and the plugin has no telemetry.
-- **Spend.** Every generation is billed immediately, with no approval prompt from Hermes. `max_cost_usd` refuses an over-cap generation before submitting, on the API route only.
+- **Spend.** Every generation is billed immediately, with no approval prompt from Hermes. `max_cost_usd` refuses an over-cap generation before submitting, on the API route; `max_credits` does the same in plan credits on the CLI route with a free `generate cost` call first. Both are off by default.
 - **Credentials.** `HIGGSFIELD_API_KEY` is read through `agent.secret_scope.get_secret()`, which honours the active profile, and is never logged, cached to disk or written into the repository. Setup writes it to the profile's `.env` through Hermes' own helper. The CLI's credential stays with the CLI; the plugin never reads or writes the CLI's config or token file.
 - **Files.** Results land in the Hermes media cache. A local reference path is resolved (`~` and symlinks) and checked against Hermes' file-safety guard, then read and uploaded (API) or handed to the CLI (CLI). That guard blocks Hermes credential stores and `.env` files, not every secret on disk. On the CLI route, `data:` and `http(s)` references become temporary files under `TMPDIR`, removed after the call. On the API route nothing is staged on disk.
+- **Local state.** The discovery cache, `<hermes home>/cache/higgsfield/cli-models.json`: the CLI's model list and parameter schemas, the CLI version and when they were fetched. No prompt, image or credential goes into it, and deleting it costs one free refresh.
 - **Nothing else.** No shell commands beyond the CLI subprocess, no background processes, no local file reads except the reference images you pass and the plugin's own temporary files, no core overrides, and **no self-update**: updates arrive by installing a new pinned commit.
 
 ## Scripts
@@ -502,7 +606,6 @@ The CLI route of the script has been tested only against a fake binary, never ag
 
 - **MCP mode as a third route.** Blocked upstream: direct Higgsfield MCP auth fails in Hermes ([#82416](https://github.com/NousResearch/hermes-agent/issues/82416)).
 - **A live CLI run.** Pending a CLI login.
-- **Live model discovery.** `higgsfield model list --json` cached with a TTL, so the CLI catalog tracks the service instead of this file.
 - **Marketing Studio, presets and Soul ID.** Need surfaces Hermes' tools do not have.
 - **Audio and 3D.** The CLI exposes these job types; Hermes' tools do not.
 - **An API audio switch.** Some API video models generate sound by default; the route exposes no toggle yet.

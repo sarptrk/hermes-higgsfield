@@ -61,10 +61,14 @@ class Settings:
     image_model: str = ""
     video_model: str = ""
     max_cost_usd: float = 0.0
+    max_credits: float = 0.0
     image_timeout_s: float = 300.0
     video_timeout_s: float = 900.0
     cli_timeout_s: float = 1200.0
     cli_path: str = ""
+    #: Hours a cached ``higgsfield model list`` stays fresh; 0 turns CLI model
+    #: discovery off (the curated catalog only).
+    model_cache_ttl_hours: float = 24.0
     model_params: Mapping[str, Any] = field(default_factory=dict)
     #: Set when the secret scope refused the key read (multiplexed gateway with no
     #: profile scope). The route is then unknown, never silently the CLI.
@@ -89,10 +93,14 @@ class Settings:
             image_model=str(get("image_model", "") or "").strip(),
             video_model=str(get("video_model", "") or "").strip(),
             max_cost_usd=max(0.0, _as_float(get("max_cost_usd", 0.0), 0.0)),
+            max_credits=max(0.0, _as_float(get("max_credits", 0.0), 0.0)),
             image_timeout_s=max(30.0, _as_float(get("image_timeout_s", 300.0), 300.0)),
             video_timeout_s=max(30.0, _as_float(get("video_timeout_s", 900.0), 900.0)),
             cli_timeout_s=max(60.0, _as_float(get("cli_timeout_s", 1200.0), 1200.0)),
             cli_path=str(get("cli_path", "") or "").strip(),
+            model_cache_ttl_hours=max(
+                0.0, _as_float(get("model_cache_ttl_hours", 24.0), 24.0)
+            ),
             model_params=raw_params,
             host_image_model=_host_model(IMAGE),
             host_video_model=_host_model(VIDEO),
@@ -172,6 +180,24 @@ class Settings:
 
     # -- models -------------------------------------------------------------
 
+    def models(self, kind: str, *, route: str | None = None) -> dict[str, ModelSpec]:
+        """The route's catalog for one media kind: curated, plus discovered CLI ids.
+
+        The curated catalog always wins and is always present. On the CLI route,
+        with discovery on (``model_cache_ttl_hours > 0``), the cached
+        ``higgsfield model list`` adds every listed image/video model that is not
+        curated. Reading the cache is a file read: no subprocess, no network, so
+        this is safe in ``capabilities()``, ``list_models()`` and
+        ``default_model()``.
+        """
+        mode = route or self.route_hint
+        curated = catalog(mode, kind)
+        if mode != "cli" or self.model_cache_ttl_hours <= 0:
+            return curated
+        from .discovery import cache_for, merged
+
+        return merged(curated, cache_for(self).specs(kind, curated=curated))
+
     def resolve_model(
         self, kind: str, requested: str | None = None, *, route: str | None = None
     ) -> ModelSpec:
@@ -187,10 +213,12 @@ class Settings:
         here too, or the schema would describe one model while another one runs.
         Without ``requested`` (``capabilities()``, ``default_model()``, ``status``)
         the same order applies from step 2, so all three agree. A foreign id (an
-        OpenRouter or FAL slug) is skipped, never sent.
+        OpenRouter or FAL slug) is skipped, never sent. On the CLI route with
+        discovery on, the catalog also holds the ids the cached CLI list names
+        (see :meth:`models`).
         """
         mode = route or self.route_hint
-        models = catalog(mode, kind)
+        models = self.models(kind, route=mode)
         for candidate in (requested, self.host_model(kind), self._configured(kind)):
             name = (candidate or "").strip()
             if name and name in models:
@@ -208,7 +236,7 @@ class Settings:
         """
         mode = route or self.route_hint
         name = self.host_model(kind).strip()
-        return name if name and name in catalog(mode, kind) else ""
+        return name if name and name in self.models(kind, route=mode) else ""
 
     def _configured(self, kind: str) -> str:
         return self.image_model if kind == IMAGE else self.video_model

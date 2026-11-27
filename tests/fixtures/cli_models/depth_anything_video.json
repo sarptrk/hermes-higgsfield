@@ -1,0 +1,63 @@
+{
+  "display_name": "Depth Anything Video",
+  "job_type": "depth_anything_video",
+  "params": [
+    {
+      "name": "colormap",
+      "type": "string",
+      "default": "grayscale",
+      "required": false,
+      "enum": [
+        "grayscale",
+        "turbo",
+        "inferno",
+        "magma",
+        "viridis"
+      ]
+    },
+    {
+      "name": "max_frames",
+      "type": "integer|null",
+      "default": null,
+      "required": false
+    },
+    {
+      "name": "resolution",
+      "type": "string",
+      "default": "auto",
+      "required": false,
+      "enum": [
+        "auto",
+        "360p",
+        "480p",
+        "720p",
+        "1080p"
+      ]
+    },
+    {
+      "name": "side_by_side",
+      "type": "boolean",
+      "default": false,
+      "required": false
+    },
+    {
+      "name": "variant",
+      "type": "string",
+      "default": "VDA-Large",
+      "required": false,
+      "enum": [
+        "VDA-Small",
+        "VDA-Base",
+        "VDA-Large"
+      ]
+    },
+    {
+      "name": "video_references",
+      "type": "array",
+      "default": null,
+      "required": true
+    }
+  ],
+  "rules": [],
+  "type": "video"
+}

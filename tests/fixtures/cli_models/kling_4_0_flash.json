@@ -1,0 +1,111 @@
+{
+  "display_name": "Kling 4.0 Flash",
+  "job_type": "kling_4_0_flash",
+  "params": [
+    {
+      "name": "aspect_ratio",
+      "type": "string",
+      "default": "16:9",
+      "required": false,
+      "enum": [
+        "21:9",
+        "16:9",
+        "9:16",
+        "1:1",
+        "auto"
+      ]
+    },
+    {
+      "name": "duration",
+      "type": "integer",
+      "default": 10,
+      "required": false
+    },
+    {
+      "name": "image_references",
+      "type": "array",
+      "default": null,
+      "required": false
+    },
+    {
+      "name": "kling_element_ids",
+      "type": "array",
+      "default": null,
+      "required": false
+    },
+    {
+      "name": "mode",
+      "type": "string",
+      "default": "text-to-video",
+      "required": false,
+      "enum": [
+        "text-to-video",
+        "image-to-video",
+        "reference-to-video",
+        "video-edit"
+      ]
+    },
+    {
+      "name": "prompt",
+      "type": "string",
+      "default": "",
+      "required": false
+    },
+    {
+      "name": "resolution",
+      "type": "string",
+      "default": "720p",
+      "required": false,
+      "enum": [
+        "720p"
+      ]
+    },
+    {
+      "name": "start_image",
+      "type": "object|null",
+      "default": null,
+      "required": false
+    },
+    {
+      "name": "video_references",
+      "type": "array",
+      "default": null,
+      "required": false
+    }
+  ],
+  "rules": [
+    {
+      "cel": "(size(params.image_references) + (params.start_image == null ? 0 : 1)) <= 10",
+      "message": "At most 10 images are allowed, including the first frame."
+    },
+    {
+      "cel": "((size(params.image_references) + (params.start_image == null ? 0 : 1)) + size(params.video_references) + size(params.kling_element_ids)) <= 15",
+      "message": "At most 15 images, videos, and elements are allowed in total."
+    },
+    {
+      "cel": "params.mode == \"image-to-video\" || params.prompt.matches(\"\\\\S\")",
+      "message": "Prompt is required outside image-to-video."
+    },
+    {
+      "cel": "params.mode != \"text-to-video\" || ((size(params.image_references) + (params.start_image == null ? 0 : 1)) + size(params.video_references) + size(params.kling_element_ids)) == 0",
+      "message": "Text-to-video does not accept reference inputs."
+    },
+    {
+      "cel": "params.mode != \"text-to-video\" || params.aspect_ratio != \"auto\"",
+      "message": "Text-to-video requires a fixed aspect ratio."
+    },
+    {
+      "cel": "params.mode != \"image-to-video\" || (!(params.start_image == null) && size(params.image_references) == 0 && size(params.video_references) == 0 && size(params.kling_element_ids) == 0)",
+      "message": "Image-to-video requires exactly one start frame and no references."
+    },
+    {
+      "cel": "params.mode != \"reference-to-video\" || ((size(params.image_references) + (params.start_image == null ? 0 : 1)) + size(params.video_references) + size(params.kling_element_ids)) > 0",
+      "message": "Reference-to-video requires at least one reference input."
+    },
+    {
+      "cel": "params.mode != \"video-edit\" || size(params.video_references) > 0",
+      "message": "Video editing requires a video."
+    }
+  ],
+  "type": "video"
+}

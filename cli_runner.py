@@ -20,7 +20,7 @@ import re
 import shutil
 import subprocess
 import tempfile
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -74,6 +74,9 @@ _REMOTE_PREFIXES = ("data:", "http://", "https://")
 _UUID_RE = re.compile(
     r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.IGNORECASE
 )
+_VERSION_RE = re.compile(r"\bv?(\d+\.\d+\.\d+)\b")
+#: ``generate cost`` prices a job without running it; it is one short free call.
+COST_TIMEOUT_S = 120.0
 
 Runner = Callable[..., subprocess.CompletedProcess]
 
@@ -180,11 +183,15 @@ class HiggsfieldCLI:
         audio: bool | None = None,
         seed: int | None = None,
         params: dict[str, Any] | None = None,
+        max_credits: float = 0.0,
     ) -> dict[str, Any]:
         """Run one ``generate create ... --wait --json`` and return the parsed job.
 
         Bounded by ``self.timeout_s`` (the ``cli_timeout_s`` setting): it is the
         CLI's ``--wait-timeout`` and, plus 30 s, the subprocess kill deadline.
+        With ``max_credits`` set, the same call is priced first (see
+        :meth:`check_cost`) and nothing is generated when the price is above it
+        or cannot be read.
         """
         timeout = float(self.timeout_s)
         staging = _Staging(self._temp_dir)
@@ -204,6 +211,8 @@ class HiggsfieldCLI:
                 params=params,
                 timeout_s=timeout,
             )
+            if max_credits:
+                self.check_cost(argv, max_credits)
             code, out, err = self._exec(argv, timeout + 30.0)
         finally:
             staging.cleanup()
@@ -244,7 +253,7 @@ class HiggsfieldCLI:
             argv += ["--aspect_ratio", aspect_ratio]
         if resolution and spec.resolutions and not _NUMERIC.match(resolution):
             argv += ["--resolution", resolution]
-        if duration and spec.kind != IMAGE:
+        if duration and spec.kind != IMAGE and (spec.durations or spec.min_duration):
             argv += ["--duration", str(int(duration))]
         if seed is not None and spec.supports_seed:
             argv += ["--seed", str(int(seed))]
@@ -274,6 +283,96 @@ class HiggsfieldCLI:
             return Readiness("not_ready", LOGIN_FIX)
         return Readiness("unknown", _clean_detail(text, 200) or f"exit code {code}")
 
+    # -- model discovery ----------------------------------------------------
+
+    def list_models(self, *, timeout_s: float = 25.0) -> list[dict[str, Any]]:
+        """``higgsfield model list --json`` as ``[{display_name, job_type, type}]``.
+
+        Free and never spends; a logged-out CLI raises (``workspace_missing`` /
+        ``auth_required``) and the caller keeps its cached list.
+        """
+        code, out, err = self._exec(["model", "list", "--json"], timeout_s)
+        if code != 0:
+            raise _failure_from_output(code, out, err)
+        return _parse_model_list(out)
+
+    def version(self, *, timeout_s: float = 10.0) -> str:
+        """The CLI's own version (``1.2.2``), for the cache's provenance."""
+        code, out, err = self._exec(["--version"], timeout_s)
+        if code != 0:
+            raise _failure_from_output(code, out, err)
+        match = _VERSION_RE.search(f"{out}\n{err}")
+        return match.group(1) if match else _clean_detail(out or err, 80)
+
+    def model_schema(self, model_id: str, *, timeout_s: float = 25.0) -> dict[str, Any]:
+        """``higgsfield model get <id> --json``: the model's params and CEL rules."""
+        code, out, err = self._exec(["model", "get", model_id, "--json"], timeout_s)
+        if code != 0:
+            raise _failure_from_output(code, out, err)
+        body = _loads(out)
+        if not isinstance(body, dict):
+            raise HiggsfieldError(
+                f"The Higgsfield CLI returned no parseable schema for {model_id}.",
+                "invalid_response",
+                hint="Run `higgsfield model get " + model_id + " --json` in a terminal.",
+            )
+        return body
+
+    def check_cost(self, argv: Sequence[str], max_credits: float) -> float:
+        """Price the generation ``argv`` describes; raise ``cost_limit`` above the cap.
+
+        ``higgsfield generate cost`` takes the same arguments as ``generate
+        create`` and answers ``{"credits": N}``; nothing is generated, so it is
+        free. A cap means an unreadable price is a refusal too (fail closed):
+        exit 3 is the CLI rejecting the arguments (``invalid_input``), and any
+        other failure is ``cost_limit``, with nothing submitted either way.
+        """
+        cap = float(max_credits)
+        cost_args = _cost_argv(argv)
+        try:
+            code, out, err = self._exec(cost_args, COST_TIMEOUT_S)
+        except HiggsfieldError as exc:
+            raise HiggsfieldError(
+                f"max_credits is {cap:g}, but the price check could not run "
+                f"({exc.message}). Nothing was generated or charged.",
+                "cost_limit",
+                hint="Set max_credits to 0 to skip the price check.",
+            ) from exc
+        text = f"{out}\n{err}".strip()
+        if code == 3:
+            raise HiggsfieldError(
+                f"The Higgsfield CLI rejected this call's arguments: "
+                f"{_clean_detail(text, 300) or 'exit code 3'}. Nothing was generated or charged.",
+                "invalid_input",
+                hint="Adjust the model, duration or parameters, or set max_credits to 0.",
+            )
+        if code != 0:
+            raise HiggsfieldError(
+                f"max_credits is {cap:g}, but `higgsfield generate cost` failed "
+                f"(exit {code}): {_clean_detail(text, 300) or 'no output'}. "
+                "Nothing was generated or charged.",
+                "cost_limit",
+                hint="Check the call with `higgsfield generate cost` in a terminal, "
+                "or set max_credits to 0.",
+            )
+        credits = _credits(text)
+        if credits is None:
+            raise HiggsfieldError(
+                f"max_credits is {cap:g}, but `higgsfield generate cost` returned no "
+                "readable credit figure, so the cap cannot be applied. "
+                "Nothing was generated or charged.",
+                "cost_limit",
+                hint="Set max_credits to 0 to skip the price check.",
+            )
+        if credits > cap:
+            raise HiggsfieldError(
+                f"This generation costs {credits:g} credits, above max_credits "
+                f"{cap:g}. Nothing was generated or charged.",
+                "cost_limit",
+                hint="Raise max_credits, or pick a cheaper model or a shorter duration.",
+            )
+        return credits
+
     # -- argv helpers -------------------------------------------------------
 
     def _media_flags(
@@ -287,7 +386,9 @@ class HiggsfieldCLI:
 
         Image models get ``--image <x>`` per reference (the documented alias of
         ``--image-references``). Video models get the first source as
-        ``--start-image`` and the rest as repeated ``--image-references``. The
+        ``--start-image`` when the model has that param, and the rest as repeated
+        ``--image-references``; a discovered video model whose schema names only
+        ``image_references`` gets every source as ``--image-references``. The
         CLI takes a UUID or a local file path, never a URL, so URLs and ``data:``
         URIs are turned into files first.
         """
@@ -297,6 +398,7 @@ class HiggsfieldCLI:
         too_many = spec.source_count_problem(len(sources))
         if too_many:
             raise HiggsfieldError(too_many, "invalid_input")
+        takes_start = bool(getattr(spec, "cli_video_start", True))
         for source in sources:
             _guard_local_source(source)
         flags: list[str] = []
@@ -304,7 +406,7 @@ class HiggsfieldCLI:
             local = staging.materialise(source, index)
             if spec.kind == IMAGE:
                 flags += ["--image", local]
-            elif index == 0:
+            elif index == 0 and takes_start:
                 flags += ["--start-image", local]
             else:
                 flags += ["--image-references", local]
@@ -504,6 +606,94 @@ def _clean_detail(text: str, limit: int = 400) -> str:
     lines = [line.strip() for line in text.splitlines() if line.strip()]
     useful = [line for line in lines if not line.lower().startswith("hint:")]
     return " ".join(useful)[:limit]
+
+
+def _parse_model_list(text: str) -> list[dict[str, Any]]:
+    """``model list --json`` -> ``[{display_name, job_type, type}]``."""
+    body = _loads(text)
+    if isinstance(body, Mapping):
+        for key in ("models", "data", "items", "results"):
+            if isinstance(body.get(key), list):
+                body = body[key]
+                break
+    if not isinstance(body, list):
+        raise HiggsfieldError(
+            "The Higgsfield CLI returned no parseable model list.",
+            "invalid_response",
+            hint="Run `higgsfield model list --json` in a terminal to see what it printed.",
+        )
+    entries: list[dict[str, Any]] = []
+    for item in body:
+        if not isinstance(item, Mapping):
+            continue
+        job_type = str(item.get("job_type") or item.get("id") or "").strip()
+        if not job_type:
+            continue
+        entries.append(
+            {
+                "display_name": str(item.get("display_name") or item.get("name") or job_type),
+                "job_type": job_type,
+                "type": str(item.get("type") or ""),
+            }
+        )
+    return entries
+
+
+def _cost_argv(argv: Sequence[str]) -> list[str]:
+    """``generate create <id> ...`` -> the same call priced: ``generate cost ...``.
+
+    ``generate cost`` takes the create arguments but must not wait for a job, so
+    ``--wait`` and its duration are dropped; ``--json`` stays.
+    """
+    words = [str(part) for part in argv]
+    if len(words) > 1 and words[0] == "generate" and words[1] == "create":
+        words[1] = "cost"
+    out: list[str] = []
+    skip = False
+    for word in words:
+        if skip:
+            skip = False
+        elif word == "--wait":
+            continue
+        elif word in ("--wait-timeout", "--wait-interval"):
+            skip = True
+        else:
+            out.append(word)
+    return out
+
+
+#: Keys a ``generate cost`` answer may carry its credit figure under.
+_CREDIT_KEYS = ("credits", "estimated_credits", "total_credits")
+
+
+def _credits(text: str) -> float | None:
+    """The credit figure in a ``generate cost --json`` answer, or ``None``."""
+    body = _loads(text)
+
+    def walk(node: Any, depth: int = 0) -> float | None:
+        if depth > 4:
+            return None
+        if isinstance(node, bool):
+            return None
+        if isinstance(node, (int, float)):
+            return float(node)
+        if isinstance(node, Mapping):
+            for key in _CREDIT_KEYS:
+                value = node.get(key)
+                if isinstance(value, (int, float)) and not isinstance(value, bool):
+                    return float(value)
+            for key in ("data", "cost", "job", "estimate"):
+                found = walk(node.get(key), depth + 1)
+                if found is not None:
+                    return found
+        if isinstance(node, list):
+            for item in node:
+                found = walk(item, depth + 1)
+                if found is not None:
+                    return found
+        return None
+
+    return walk(body)
 
 
 def _loads(text: str) -> Any:

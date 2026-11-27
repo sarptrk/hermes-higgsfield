@@ -1,0 +1,35 @@
+{
+  "display_name": "FPS Boost",
+  "job_type": "fps_boost",
+  "params": [
+    {
+      "name": "fps",
+      "type": "integer",
+      "default": null,
+      "required": true
+    },
+    {
+      "name": "variant",
+      "type": "string",
+      "default": null,
+      "required": true,
+      "enum": [
+        "bytedance",
+        "topaz"
+      ]
+    },
+    {
+      "name": "video_references",
+      "type": "array",
+      "default": null,
+      "required": true
+    }
+  ],
+  "rules": [
+    {
+      "cel": "params.variant != \"bytedance\" || params.fps >= 24",
+      "message": "fps below 24 is only supported with variant \"topaz\""
+    }
+  ],
+  "type": "video"
+}
