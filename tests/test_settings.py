@@ -126,6 +126,69 @@ def test_the_key_is_read_only_from_the_secret_scope(getter, monkeypatch):
     assert settings_mod.Settings.load(get, use_secret_scope=False).api_key == ""
 
 
+def test_a_config_api_key_is_ignored_even_when_the_getter_returns_it(monkeypatch):
+    # The conftest getter pops ``api_key`` into the secret scope; this one does
+    # not, so a config-file key really is offered to Settings.load.
+    values = {"auth_mode": "api", "api_key": "kid:fromconfigfile"}
+    monkeypatch.setattr(settings_mod, "get_secret_str", lambda name: "")
+    settings = settings_mod.Settings.load(lambda key, default=None: values.get(key, default))
+    assert settings.api_key == ""
+    assert settings.mode is None
+
+
+def _unscoped(name, *args):
+    from agent.secret_scope import UnscopedSecretError
+
+    raise UnscopedSecretError(name, "test: no scope installed")
+
+
+@pytest.mark.parametrize("auth_mode", ["auto", "api"])
+def test_an_unscoped_secret_never_falls_back_to_the_cli(getter, monkeypatch, auth_mode):
+    get = getter({"auth_mode": auth_mode})
+    monkeypatch.setattr(settings_mod, "get_secret_str", _unscoped)
+    monkeypatch.setattr(settings_mod.shutil, "which", lambda name: "/usr/bin/higgsfield")
+    settings = settings_mod.Settings.load(get)
+    mode, reason = settings.availability()
+    assert mode is None  # not "cli": that login may bill another profile's plan
+    assert "secret scope unavailable" in reason.lower()
+    assert "hermes gateway restart" in reason  # Hermes' own actionable sentence
+
+
+def test_an_unscoped_secret_still_allows_a_forced_cli_route(getter, monkeypatch):
+    get = getter({"auth_mode": "cli"})
+    monkeypatch.setattr(settings_mod, "get_secret_str", _unscoped)
+    monkeypatch.setattr(settings_mod.shutil, "which", lambda name: "/usr/bin/higgsfield")
+    assert settings_mod.Settings.load(get).mode == "cli"
+
+
+def test_other_secret_errors_are_not_swallowed(getter, monkeypatch):
+    get = getter({})
+
+    def broken(name, *args):
+        raise RuntimeError("secret backend exploded")
+
+    monkeypatch.setattr(settings_mod, "get_secret_str", broken)
+    with pytest.raises(RuntimeError, match="exploded"):
+        settings_mod.Settings.load(get)
+
+
+def test_a_cli_path_that_cannot_be_stat_ed_is_not_a_binary(getter, tmp_path, monkeypatch):
+    import pathlib
+
+    binary = tmp_path / "higgsfield"
+    binary.write_text("#!/bin/sh\n")
+    binary.chmod(0o755)
+    monkeypatch.setattr(pathlib.Path, "is_file", lambda self: True)
+
+    def denied(self, *args, **kwargs):
+        raise PermissionError("stat denied")
+
+    monkeypatch.setattr(pathlib.Path, "stat", denied)
+    settings = _settings(getter, auth_mode="cli", cli_path=str(binary))
+    assert settings.binary is None
+    assert settings.mode is None
+
+
 @pytest.mark.parametrize("kind", ["image", "video"])
 def test_every_route_has_a_default_model(kind):
     for settings in (

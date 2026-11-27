@@ -19,7 +19,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
-from agent.secret_scope import get_secret_str
+from agent.secret_scope import UnscopedSecretError, get_secret_str
 
 from .catalog import IMAGE, ModelSpec, catalog, default_model
 
@@ -57,6 +57,9 @@ class Settings:
     cli_timeout_s: float = 1200.0
     cli_path: str = ""
     model_params: Mapping[str, Any] = field(default_factory=dict)
+    #: Set when the secret scope refused the key read (multiplexed gateway with no
+    #: profile scope). The route is then unknown, never silently the CLI.
+    secret_error: str = ""
 
     # -- construction -------------------------------------------------------
 
@@ -65,9 +68,11 @@ class Settings:
         """Build from ``get``; the key also comes from the secret scope by default."""
         mode = str(get("auth_mode", "auto") or "auto").strip().lower()
         raw_params = _as_dict(get("model_params", {}))
+        api_key, secret_error = _api_key(use_secret_scope)
         return cls(
             auth_mode=mode if mode in MODES else "auto",
-            api_key=_api_key(use_secret_scope),
+            api_key=api_key,
+            secret_error=secret_error,
             image_model=str(get("image_model", "") or "").strip(),
             video_model=str(get("video_model", "") or "").strip(),
             max_cost_usd=max(0.0, _as_float(get("max_cost_usd", 0.0), 0.0)),
@@ -98,6 +103,13 @@ class Settings:
 
     def availability(self) -> tuple[str | None, str]:
         """``(mode, reason)`` — the reason is the fix line shown by ``status``."""
+        if self.secret_error and self.auth_mode != "cli":
+            # Falling back to the CLI here would bill a host-wide CLI login that may
+            # belong to another profile; only an explicit `cli` choice may use it.
+            return None, (
+                f"Secret scope unavailable: {self.secret_error} Not falling back to "
+                "the CLI route; set auth_mode to cli to use the CLI login on purpose."
+            )
         if self.auth_mode == "api":
             if self.has_key:
                 return "api", "API mode (forced): key present."
@@ -158,19 +170,22 @@ class Settings:
         return f"{key_id[:4]}…{key_id[-2:]}"
 
 
-def _api_key(use_secret_scope: bool) -> str:
-    """The API key, read only through the secret scope (never from a config file).
+def _api_key(use_secret_scope: bool) -> tuple[str, str]:
+    """``(key, error)``: the API key, read only through the secret scope.
 
     ``config_schema`` declares the key as a ``secret``, which Hermes stores in the
     profile's ``.env`` and exposes through ``get_secret``; reading it any other way
-    would put a credential in plaintext config (catalog rule 11).
+    would put a credential in plaintext config (catalog rule 11). Only Hermes'
+    ``UnscopedSecretError`` (a multiplexed session with no profile scope) is
+    caught, and it is reported instead of being read as "no key"; any other
+    failure is a real bug and propagates.
     """
     if not use_secret_scope:
-        return ""
+        return "", ""
     try:
-        return get_secret_str(API_KEY_ENV).strip()
-    except Exception:  # noqa: BLE001 - an unscoped/multiplexed session must not break loading
-        return ""
+        return (get_secret_str(API_KEY_ENV) or "").strip(), ""
+    except UnscopedSecretError as exc:
+        return "", str(exc) or "no profile secret scope is active"
 
 
 def _is_executable(path: str) -> bool:
