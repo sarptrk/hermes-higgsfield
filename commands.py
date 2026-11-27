@@ -131,6 +131,7 @@ def _status_text(settings: Settings) -> str:
         f"video {int(settings.video_timeout_s)}s, CLI {int(settings.cli_timeout_s)}s"
     )
     if mode == "cli":
+        lines.append(f"CLI login: {_cli_readiness_line(settings)}")
         lines += ["", DISCLAIMER]
     configured = _configured_providers()
     if configured:
@@ -299,12 +300,27 @@ def _cli_check() -> str:
             "  higgsfield auth login"
         )
     cli = HiggsfieldCLI(binary)
-    state = cli.logged_in()
-    if state is True:
-        return f"✓ CLI found at {binary} and logged in"
-    if state is False:
-        return f"✓ CLI found at {binary}; not logged in — run `higgsfield auth login`"
-    return f"✓ CLI found at {binary}; could not verify login (run `higgsfield auth login` if jobs fail)"
+    state = cli.readiness()
+    if state.state == "ready":
+        return f"✓ CLI found at {binary}, logged in with a workspace selected"
+    if state.state == "not_ready":
+        return f"✓ CLI found at {binary}; not ready — {state.detail}"
+    return (
+        f"✓ CLI found at {binary}; could not verify login ({state.detail}). "
+        "Run `higgsfield auth login` if jobs fail."
+    )
+
+
+def _cli_readiness_line(settings: Settings) -> str:
+    """One status line from a free ``model list`` probe; never a trace, never a spend."""
+    if not settings.binary:
+        return "unknown — binary not found"
+    state = HiggsfieldCLI(settings.binary).readiness()
+    if state.state == "ready":
+        return f"ready — {state.detail}"
+    if state.state == "not_ready":
+        return f"not ready: log in / pick a workspace — {state.detail}"
+    return f"unknown — {state.detail}"
 
 
 def _pick_model(ctx: Any, settings: Settings, kind: str, route: str | None = None) -> str:

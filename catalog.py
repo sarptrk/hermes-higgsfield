@@ -219,7 +219,7 @@ CLI_VIDEO_MODELS: dict[str, ModelSpec] = {
         modalities=("text", "image"), max_reference_images=1,
         resolutions=("720p", "1080p"), default_resolution="720p",
         min_duration=1, max_duration=10, speed="~1-3 min",
-        strengths="Alibaba's open family; start/end frames.",
+        strengths="Alibaba's open family; start frame only (no end frame via the plugin).",
     ),
 }
 

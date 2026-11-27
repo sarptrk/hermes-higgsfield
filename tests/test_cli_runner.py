@@ -15,6 +15,12 @@ errors_mod = PLUGIN.errors
 catalog = PLUGIN.catalog
 
 BINARY = "/usr/local/bin/higgsfield"
+#: 1x1 transparent PNG: a real file for the reference flags.
+PNG = (
+    b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06"
+    b"\x00\x00\x00\x1f\x15\xc4\x89\x00\x00\x00\rIDATx\x9cc\xf8\xff\xff?\x00\x05"
+    b"\xfe\x02\xfe\xa7\x86\xa7\x13\x00\x00\x00\x00IEND\xaeB`\x82"
+)
 
 
 class Recorder:
@@ -71,7 +77,9 @@ def test_image_argv_is_complete_and_telemetry_is_off():
     assert job["images"][0]["url"] == "https://cdn/1.png"
 
 
-def test_video_argv_uses_start_image_and_sound():
+def test_video_argv_uses_start_image_and_sound(tmp_path):
+    start = tmp_path / "start.png"
+    start.write_bytes(PNG)
     payload = {"status": "completed", "video": {"url": "https://cdn/1.mp4"}}
     recorder = Recorder(FakeCompleted(0, json.dumps(payload)))
     make_cli(recorder).generate(
@@ -79,11 +87,11 @@ def test_video_argv_uses_start_image_and_sound():
         prompt="a wave",
         aspect_ratio="9:16",
         duration=10,
-        image_url="https://cdn/start.png",
+        image_url=str(start),
         audio=True,
     )
     argv = recorder.calls[0][0]
-    assert argv[argv.index("--start-image") + 1] == "https://cdn/start.png"
+    assert argv[argv.index("--start-image") + 1] == str(start)
     assert argv[argv.index("--duration") + 1] == "10"
     assert argv[argv.index("--sound") + 1] == "on"
 
@@ -132,6 +140,38 @@ def test_a_missing_workspace_is_its_own_kind():
         make_cli(recorder).generate(image_spec(), prompt="x", aspect_ratio="1:1")
     assert caught.value.kind == "workspace_missing"
     assert "higgsfield workspace set" in caught.value.hint
+
+
+# What the real 1.2.2 binary prints with no login at all (verified offline).
+NEVER_LOGGED_IN = "Error: No workspace selected.\nHint: Run: hf workspace set <workspace_id>\n"
+
+
+def test_workspace_missing_names_both_the_login_and_the_workspace_step():
+    recorder = Recorder(FakeCompleted(4, "", NEVER_LOGGED_IN))
+    with pytest.raises(errors_mod.HiggsfieldError) as caught:
+        make_cli(recorder).generate(image_spec(), prompt="x", aspect_ratio="1:1")
+    err = caught.value
+    assert err.kind == "workspace_missing"
+    assert err.message == "Error: No workspace selected."
+    for step in (
+        "higgsfield auth login",
+        "higgsfield workspace list",
+        "higgsfield workspace set <id>",
+        "SSH-tunnel",
+    ):
+        assert step in err.hint
+    # Login comes before the workspace steps.
+    assert err.hint.index("auth login") < err.hint.index("workspace list")
+
+
+def test_the_cli_is_told_where_its_own_config_lives(monkeypatch):
+    monkeypatch.setenv("XDG_CONFIG_HOME", "/home/u/.cfg")
+    monkeypatch.setenv("HIGGSFIELD_WORKSPACE_ID", "ws-1")
+    monkeypatch.setenv("HIGGSFIELD_API_KEY", "key:secret")
+    env = cli_mod.HiggsfieldCLI._env()
+    assert env["XDG_CONFIG_HOME"] == "/home/u/.cfg"
+    assert env["HIGGSFIELD_WORKSPACE_ID"] == "ws-1"
+    assert "HIGGSFIELD_API_KEY" not in env
 
 
 def test_a_credential_path_never_reaches_the_cli():
@@ -211,13 +251,21 @@ def test_data_uri_is_staged_as_a_file_and_cleaned_up(tmp_path):
     assert seen and not Path(seen[0]).exists()
 
 
-def test_logged_in_probe():
+def test_readiness_probe():
     ok = Recorder(FakeCompleted(0, "[]"))
-    assert make_cli(ok).logged_in() is True
-    out = Recorder(FakeCompleted(4, "", "Error: No workspace selected."))
-    assert make_cli(out).logged_in() is None
+    assert make_cli(ok).readiness().state == "ready"
+    never = Recorder(FakeCompleted(4, "", NEVER_LOGGED_IN))
+    result = make_cli(never).readiness()
+    assert result.state == "not_ready"
+    assert "higgsfield auth login" in result.detail
+    assert "higgsfield workspace set <id>" in result.detail
+    expired = Recorder(FakeCompleted(2, "", "Error: Not authenticated.\nHint: Run: hf auth login"))
+    assert make_cli(expired).readiness().state == "not_ready"
     unknown = Recorder(FakeCompleted(1, "", "network unreachable"))
-    assert make_cli(unknown).logged_in() is None
+    result = make_cli(unknown).readiness()
+    assert (result.state, result.detail) == ("unknown", "network unreachable")
+    # The probe is `model list`, which is free: never a `generate`.
+    assert never.calls[0][0][1:] == ["model", "list", "--json"]
 
 
 def test_params_are_skipped_when_they_collide_with_first_class_flags():

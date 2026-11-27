@@ -16,12 +16,13 @@ import base64
 import json
 import mimetypes
 import os
+import re
 import shutil
 import subprocess
 import tempfile
 from collections.abc import Callable, Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from .catalog import IMAGE, ModelSpec
 from .errors import HiggsfieldError
@@ -42,10 +43,43 @@ _TIMEOUT_MARKERS = ("timed out", "timeout", "deadline exceeded")
 
 #: The only environment a child process needs; everything else (including every
 #: ``*_KEY``/``*_TOKEN``/``*_SECRET``) is withheld from a third-party binary.
-_CHILD_ENV_KEYS = ("PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE", "TZ", "TERM", "USER")
+#: The last four tell the CLI *where* its own login and workspace live (names
+#: found in the 1.2.2 binary; ``HIGGSFIELD_WORKSPACE_ID`` was confirmed to skip
+#: the workspace check). They are locations and ids, not secrets. Without
+#: ``XDG_CONFIG_HOME`` a user who relocated their config would look logged out.
+_CHILD_ENV_KEYS = (
+    "PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE", "TZ", "TERM", "USER",
+    "XDG_CONFIG_HOME", "HIGGSFIELD_CONFIG_PATH", "HIGGSFIELD_CREDENTIALS_PATH",
+    "HIGGSFIELD_WORKSPACE_ID",
+)
 _REMOTE_PREFIXES = ("data:", "http://", "https://")
+_UUID_RE = re.compile(
+    r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.IGNORECASE
+)
 
 Runner = Callable[..., subprocess.CompletedProcess]
+
+#: Params the plugin sets from first-class arguments; a ``model_params`` entry
+#: with the same name must not produce a second, conflicting flag.
+_FIRST_CLASS_PARAMS = frozenset(
+    {"prompt", "aspect_ratio", "resolution", "duration", "seed", "negative_prompt"}
+)
+
+LOGIN_FIX = "log in with `higgsfield auth login`, then retry"
+#: A CLI that was never logged in prints the same "No workspace selected." as
+#: one that is logged in without a workspace, so the fix has to name both steps.
+WORKSPACE_FIX = (
+    "not logged in yet? run `higgsfield auth login` first (on a headless server "
+    "use the SSH-tunnel recipe in the plugin README); then run "
+    "`higgsfield workspace list` and `higgsfield workspace set <id>`"
+)
+
+
+class Readiness(NamedTuple):
+    """``state`` is ``ready``, ``not_ready`` (log in / pick a workspace) or ``unknown``."""
+
+    state: str
+    detail: str
 
 
 class HiggsfieldCLI:
@@ -139,23 +173,21 @@ class HiggsfieldCLI:
         timeout = float(timeout_s or self.timeout_s)
         staging = _Staging(self._temp_dir)
         try:
-            argv = ["generate", "create", spec.id, "--prompt", prompt]
-            argv += self._media_flags(spec, staging, image_url, reference_image_urls)
-            if aspect_ratio:
-                argv += ["--aspect_ratio", aspect_ratio]
-            if resolution:
-                argv += ["--resolution", resolution]
-            if duration and spec.kind != IMAGE:
-                argv += ["--duration", str(int(duration))]
-            if seed is not None and spec.supports_seed:
-                argv += ["--seed", str(int(seed))]
-            if negative_prompt and spec.supports_negative_prompt:
-                argv += ["--negative_prompt", negative_prompt]
-            if audio is not None and spec.supports_audio:
-                argv += ["--sound", "on" if audio else "off"]
-            argv += _param_flags(params or {})
-            # The CLI parses this as a Go duration: a bare integer is rejected.
-            argv += ["--wait", "--wait-timeout", f"{max(5, int(timeout))}s", "--json"]
+            argv = self.generate_argv(
+                spec,
+                staging=staging,
+                prompt=prompt,
+                aspect_ratio=aspect_ratio,
+                resolution=resolution,
+                duration=duration,
+                image_url=image_url,
+                reference_image_urls=reference_image_urls,
+                negative_prompt=negative_prompt,
+                audio=audio,
+                seed=seed,
+                params=params,
+                timeout_s=timeout,
+            )
             code, out, err = self._exec(argv, timeout + 30.0)
         finally:
             staging.cleanup()
@@ -163,18 +195,66 @@ class HiggsfieldCLI:
             raise _failure_from_output(code, out, err)
         return _parse_job(out, err)
 
-    def logged_in(self) -> bool | None:
-        """``True``/``False`` from ``model list``; ``None`` when the check itself failed."""
+    def generate_argv(
+        self,
+        spec: ModelSpec,
+        *,
+        staging: _Staging,
+        prompt: str,
+        aspect_ratio: str,
+        resolution: str | None = None,
+        duration: int | None = None,
+        image_url: str | None = None,
+        reference_image_urls: list[str] | None = None,
+        negative_prompt: str | None = None,
+        audio: bool | None = None,
+        seed: int | None = None,
+        params: dict[str, Any] | None = None,
+        timeout_s: float | None = None,
+    ) -> list[str]:
+        """The exact argument list (without the binary) for one generation.
+
+        Public so the contract test and ``scripts/live_smoke.py`` can show or
+        run precisely what :meth:`generate` would send. Local files for media
+        flags live in ``staging`` and vanish with ``staging.cleanup()``.
+        """
+        timeout = float(timeout_s or self.timeout_s)
+        argv = ["generate", "create", spec.id, "--prompt", prompt]
+        argv += self._media_flags(spec, staging, image_url, reference_image_urls)
+        taken = set(_FIRST_CLASS_PARAMS)
+        if aspect_ratio:
+            argv += ["--aspect_ratio", aspect_ratio]
+        if resolution:
+            argv += ["--resolution", resolution]
+        if duration and spec.kind != IMAGE:
+            argv += ["--duration", str(int(duration))]
+        if seed is not None and spec.supports_seed:
+            argv += ["--seed", str(int(seed))]
+        if negative_prompt and spec.supports_negative_prompt:
+            argv += ["--negative_prompt", negative_prompt]
+        if audio is not None and spec.supports_audio:
+            name, value = _audio_param(spec, audio)
+            argv += [f"--{name}", value]
+            taken.add(name)  # an explicit request beats the catalog default
+        argv += _param_flags(params or {}, taken)
+        # The CLI parses this as a Go duration: a bare integer is rejected.
+        argv += ["--wait", "--wait-timeout", f"{max(5, int(timeout))}s", "--json"]
+        return argv
+
+    def readiness(self) -> Readiness:
+        """Can this CLI generate? One free ``model list`` call; never spends."""
         try:
-            code, out, err = self._exec(["model", "list", "--json"], 60.0)
-        except HiggsfieldError:
-            return None
+            code, out, err = self._exec(["model", "list", "--json"], 25.0)
+        except HiggsfieldError as exc:
+            return Readiness("unknown", exc.message)
         if code == 0:
-            return True
+            return Readiness("ready", "logged in, workspace selected")
         text = f"{out}\n{err}"
         if _looks_workspace_missing(text):
-            return None
-        return False if _looks_unauthenticated(text) else None
+            return Readiness("not_ready", WORKSPACE_FIX)
+        if _looks_unauthenticated(text):
+            return Readiness("not_ready", LOGIN_FIX)
+        return Readiness("unknown", _clean_detail(text, 200) or f"exit code {code}")
 
     # -- argv helpers -------------------------------------------------------
 
@@ -185,6 +265,14 @@ class HiggsfieldCLI:
         image_url: str | None,
         reference_image_urls: list[str] | None,
     ) -> list[str]:
+        """Media flags, one repeated flag per source (the CLI's multi-input form).
+
+        Image models get ``--image <x>`` per reference (the documented alias of
+        ``--image-references``). Video models get the first source as
+        ``--start-image`` and the rest as repeated ``--image-references``. The
+        CLI takes a UUID or a local file path, never a URL, so URLs and ``data:``
+        URIs are turned into files first.
+        """
         sources = [value for value in (image_url, *(reference_image_urls or [])) if value]
         if not sources:
             return []
@@ -204,25 +292,63 @@ class HiggsfieldCLI:
 
 
 class _Staging:
-    """Materialises ``data:`` URIs into files the CLI can upload, then cleans up."""
+    """Turns every reference into something ``generate create`` accepts, then cleans up.
+
+    ``higgsfield generate create --help``: media flags take "a UUID (upload id
+    or job id) or a local file path". So a UUID passes through, a ``data:`` URI
+    or an http(s) URL is written to a temp file, and a local path is expanded
+    (the CLI is not a shell, so ``~`` would stay literal) and must exist.
+    """
 
     def __init__(self, base_dir: str | None) -> None:
         self._base = base_dir
         self._root: str | None = None
 
     def materialise(self, value: str, index: int) -> str:
-        if not value.startswith("data:"):
+        if _UUID_RE.match(value):
             return value
+        if value.startswith("data:"):
+            return self._write_data_uri(value, index)
+        if value.lower().startswith(("http://", "https://")):
+            return self._download(value, index)
+        path = Path(value).expanduser()
+        if not path.is_file():
+            raise HiggsfieldError(
+                f"Reference image not found: {value}",
+                "invalid_input",
+                hint="Pass an existing file, an http(s) URL, a data: URI or a "
+                "Higgsfield upload id.",
+            )
+        return str(path)
+
+    def _write_data_uri(self, value: str, index: int) -> str:
         header, _, encoded = value.partition(",")
         media = header[5:].split(";", 1)[0] or "image/png"
         suffix = mimetypes.guess_extension(media) or ".png"
-        root = self._ensure_root()
-        target = Path(root) / f"reference-{index}{suffix}"
+        target = Path(self._ensure_root()) / f"reference-{index}{suffix}"
         try:
             target.write_bytes(base64.b64decode(encoded, validate=False))
         except (ValueError, OSError) as exc:
             raise HiggsfieldError(
                 "Could not write an inline image reference to disk.", "invalid_input"
+            ) from exc
+        return str(target)
+
+    def _download(self, url: str, index: int) -> str:
+        """Fetch a URL through Hermes' SSRF-safe downloader into the staging dir."""
+        from agent.image_gen_provider import save_url_image
+
+        try:
+            cached = Path(save_url_image(url, prefix="higgsfield-ref"))
+            target = Path(self._ensure_root()) / f"reference-{index}{cached.suffix or '.png'}"
+            shutil.copyfile(cached, target)
+            cached.unlink(missing_ok=True)
+        except Exception as exc:  # noqa: BLE001 - SSRF block, HTTP, size and disk errors alike
+            raise HiggsfieldError(
+                f"Could not download the reference image: {exc}",
+                "invalid_input",
+                hint="The CLI cannot read URLs itself; use a reachable public image "
+                "URL, a local file or a data: URI.",
             ) from exc
         return str(target)
 
@@ -237,10 +363,26 @@ class _Staging:
             self._root = None
 
 
-def _param_flags(params: dict[str, Any]) -> list[str]:
-    """``{"mode": "pro"}`` → ``--mode pro``; booleans become ``true``/``false``."""
+def _audio_param(spec: ModelSpec, audio: bool) -> tuple[str, str]:
+    """The audio switch's flag name and value for this model.
+
+    The catalog records which name a model uses as a default param: ``sound``
+    takes ``on``/``off`` (Kling), ``generate_audio`` takes ``true``/``false``
+    (Seedance, Veo Lite). A model that records neither uses ``generate_audio``.
+    Neither name can be checked offline: ``model get <id>`` needs a login.
+    """
+    if "sound" in spec.params:
+        return "sound", "on" if audio else "off"
+    return "generate_audio", "true" if audio else "false"
+
+
+def _param_flags(params: dict[str, Any], reserved: frozenset[str] | set[str]) -> list[str]:
+    """``{"mode": "pro"}`` → ``--mode pro``; booleans become ``true``/``false``.
+
+    Names in ``reserved`` are set elsewhere and skipped here, so one flag never
+    appears twice with different values.
+    """
     flags: list[str] = []
-    reserved = {"prompt", "aspect_ratio", "resolution", "duration", "seed", "sound"}
     for key, value in params.items():
         name = str(key).strip().lstrip("-").replace("-", "_")
         if not name or name in reserved or value is None:
@@ -292,10 +434,9 @@ def _failure_from_output(code: int, stdout: str, stderr: str) -> HiggsfieldError
     detail = _clean_detail(text)
     if _looks_workspace_missing(text):
         return HiggsfieldError(
-            detail or "The Higgsfield CLI is logged in but has no workspace selected.",
+            detail or "The Higgsfield CLI has no workspace selected.",
             "workspace_missing",
-            hint="Run `higgsfield workspace set <id>` (list them with "
-            "`higgsfield workspace list`), or `higgsfield workspace unset`",
+            hint=WORKSPACE_FIX[:1].upper() + WORKSPACE_FIX[1:] + ".",
         )
     if _looks_unauthenticated(text):
         return HiggsfieldError(

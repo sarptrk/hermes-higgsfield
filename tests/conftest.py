@@ -33,6 +33,17 @@ def no_live_secret(monkeypatch):
     return None
 
 
+@pytest.fixture(autouse=True)
+def no_real_cli_probe(monkeypatch):
+    """``status`` probes the CLI; a test must never spawn the real binary for it."""
+    monkeypatch.setattr(
+        PLUGIN.commands,
+        "_cli_readiness_line",
+        lambda settings: "unknown — not probed in tests",
+    )
+    return None
+
+
 @pytest.fixture
 def getter(monkeypatch):
     """A ``Settings.load``-compatible getter over a dict.

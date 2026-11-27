@@ -5,7 +5,7 @@ from __future__ import annotations
 import argparse
 
 from _bootstrap import PLUGIN
-from fakes import FakeCtx
+from fakes import FakeCompleted, FakeCtx
 
 commands = PLUGIN.commands
 providers = PLUGIN.providers
@@ -46,6 +46,48 @@ def test_status_warns_about_credits_on_the_cli_route(monkeypatch):
     text = run(["status"], ctx=make_ctx(auth_mode="cli"))
     assert "Route: cli" in text
     assert "deducts plan credits" in text
+
+
+def _status_with_cli_output(monkeypatch, code, stderr):
+    """`status` through the real probe, with a fake subprocess behind the CLI wrapper."""
+    monkeypatch.undo()  # drop the conftest stub that skips the probe
+    monkeypatch.setattr(PLUGIN.settings, "get_secret_str", lambda name: "")
+    monkeypatch.setattr(PLUGIN.settings.shutil, "which", lambda name: "/usr/bin/higgsfield")
+    calls = []
+
+    def fake_run(argv, **kwargs):
+        calls.append(argv)
+        return FakeCompleted(code, "", stderr)
+
+    real_init = PLUGIN.cli_runner.HiggsfieldCLI.__init__
+
+    def init(self, binary, **kwargs):
+        real_init(self, binary, runner=fake_run, **kwargs)
+
+    monkeypatch.setattr(PLUGIN.cli_runner.HiggsfieldCLI, "__init__", init)
+    return run(["status"], ctx=make_ctx(auth_mode="cli")), calls
+
+
+def test_status_says_not_ready_for_a_cli_that_was_never_logged_in(monkeypatch):
+    text, calls = _status_with_cli_output(
+        monkeypatch, 4, "Error: No workspace selected.\nHint: Run: hf workspace set <workspace_id>\n"
+    )
+    assert "CLI login: not ready: log in / pick a workspace" in text
+    assert "higgsfield auth login" in text
+    assert "higgsfield workspace set <id>" in text
+    assert "Traceback" not in text and "Error:" not in text
+    assert [call[1:] for call in calls] == [["model", "list", "--json"]]  # free probe only
+
+
+def test_status_says_ready_when_the_probe_succeeds(monkeypatch):
+    text, _ = _status_with_cli_output(monkeypatch, 0, "")
+    assert "CLI login: ready" in text
+
+
+def test_status_does_not_probe_the_cli_on_the_api_route(monkeypatch):
+    monkeypatch.setattr(PLUGIN.settings, "get_secret_str", lambda name: "abcdef12:secret")
+    text = run(["status"], ctx=make_ctx(auth_mode="api"))
+    assert "CLI login" not in text
 
 
 def test_status_explains_an_unconfigured_install(monkeypatch):
@@ -244,8 +286,8 @@ def test_setup_wizard_cli_route_checks_the_binary(monkeypatch):
         def __init__(self, binary, timeout_s=1200):
             self.binary = binary
 
-        def logged_in(self):
-            return False
+        def readiness(self):
+            return PLUGIN.cli_runner.Readiness("not_ready", PLUGIN.cli_runner.WORKSPACE_FIX)
 
     monkeypatch.setattr(commands, "HiggsfieldCLI", StubCLI)
     ctx = make_ctx(auth_mode="auto")
