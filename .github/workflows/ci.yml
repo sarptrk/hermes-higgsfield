@@ -1,0 +1,81 @@
+# Lint, test and validate the plugin against the Hermes release it declares
+# support for (plugin.yaml: requires_hermes: ">=0.23.4").
+#
+# Hermes is pinned to the git tag v0.23.4 instead of a PyPI release: the
+# published hermes-agent package predates the public API this plugin imports
+# (agent.secret_scope). v0.23.4 is an annotated tag on
+# NousResearch/hermes-agent; its tag object is 3ac54e1 and it points at commit
+# 8fc0374, the 0.23.4 release.
+#
+# A plain `pip install git+https://github.com/NousResearch/hermes-agent@v0.23.4`
+# does NOT work, and the failure is silent under --dry-run (metadata builds,
+# then the real install dies). Two reasons, both verified on 2026-11-27:
+#   1. Hermes's build backend refuses to build wheels or sdists ("Building wheels
+#      or sdists for hermes-agent is not supported"); editable installs are the
+#      supported dev path.
+#   2. Its dependency set is unsatisfiable under pip: Pillow==13.0.0 vs
+#      browser-harness==0.1.13's pillow==12.3.0. Hermes resolves that with a
+#      [tool.uv] override-dependencies entry, so the install below uses uv with
+#      the same override, which is exactly what resolves.
+# Verified with these commands in a throwaway venv: install, then
+# `hermes plugins validate .` (Validation passed) and `pytest tests`
+# (992 passed) against the clone.
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    env:
+      HERMES_TAG: v0.23.4
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          # Hermes runs on 3.14 and gates most of its dependencies on that
+          # marker; an older interpreter installs a Hermes without them.
+          python-version: "3.14"
+
+      - name: Create the venv and install the tools
+        run: |
+          python -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/python" -m pip install --upgrade pip
+          # pyyaml: imported by scripts/live_smoke.py (the tests' helper), not a
+          # declared dependency of the plugin (Hermes itself uses ruamel.yaml).
+          "$RUNNER_TEMP/venv/bin/python" -m pip install ruff pytest pyyaml uv
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+
+      - name: Install Hermes at the pinned tag
+        run: |
+          git clone --depth 1 --branch "$HERMES_TAG" \
+            https://github.com/NousResearch/hermes-agent "$RUNNER_TEMP/hermes-agent"
+          printf 'Pillow==13.0.0\n' > "$RUNNER_TEMP/overrides.txt"
+          uv pip install --python "$RUNNER_TEMP/venv/bin/python" \
+            --override "$RUNNER_TEMP/overrides.txt" \
+            -e "$RUNNER_TEMP/hermes-agent"
+
+      - name: Lint (ruff)
+        run: python -m ruff check .
+
+      - name: Test (pytest)
+        run: python -m pytest tests -o addopts="" -q
+        env:
+          # The suite imports Hermes from its source tree, not from site-packages.
+          HERMES_SRC: ${{ runner.temp }}/hermes-agent
+
+      - name: Validate the plugin (hermes plugins validate)
+        run: hermes plugins validate .
+        env:
+          HERMES_HOME: ${{ runner.temp }}/hermes-home
