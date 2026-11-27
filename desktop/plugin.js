@@ -58,34 +58,109 @@ function rest(path, options) {
   }
 }
 
-/** Best-effort text for a failed `ctx.rest`: HTTP detail, Error, or a string. */
-function errorText(error) {
-  if (!error) return ''
-  const detail =
-    error.detail ?? error.response?.data?.detail ?? error.data?.detail ?? error.body?.detail
-  const fromNode = node => {
-    if (!node || typeof node !== 'object') return ''
+/**
+ * The JSON body the host appends to its `<status>: <body>` fetch errors.
+ * `httpStatusError` in apps/desktop/electron/api-transport.ts:183-189 throws
+ * `new Error("<status>: <text>")` with only `.statusCode` alongside, and the
+ * renderer's IPC layer prefixes the message again; there is no `.detail`.
+ */
+function httpErrorBody(text) {
+  if (typeof text !== 'string') return null
+  const match = /\b(\d{3}):\s*(\{[\s\S]*\})\s*$/.exec(text)
+  if (!match) return null
+  try {
+    const body = JSON.parse(match[2])
+    return body && typeof body === 'object' && !Array.isArray(body) ? body : null
+  } catch {
+    return null
+  }
+}
+
+/** The human message inside one of the backend's error bodies. */
+function bodyMessage(body) {
+  if (!body || typeof body !== 'object') return ''
+  const nested = body.error && typeof body.error === 'object' ? body.error : null
+  for (const node of [nested, body]) {
+    if (!node) continue
     const text = typeof node.message === 'string' ? node.message : ''
     const hint = typeof node.hint === 'string' ? node.hint : ''
-    return [text, hint].filter(Boolean).join(' ')
+    const joined = [text, hint].filter(Boolean).join(' ')
+    if (joined) return joined
   }
-  if (typeof detail === 'string' && detail) return detail
-  const direct = fromNode(detail) || fromNode(detail && detail.error)
-  if (direct) return direct
-  if (typeof error.message === 'string' && error.message) return error.message
+  if (typeof body.detail === 'string' && body.detail) return body.detail
+  if (typeof body.error === 'string' && body.error) return body.error
+  return ''
+}
+
+/** Best-effort text for a failed `ctx.rest`: host HTTP body, Error, or a string. */
+function errorText(error) {
+  if (!error) return ''
+  if (typeof error === 'string') {
+    const body = httpErrorBody(error)
+    return (body && bodyMessage(body)) || error
+  }
+  const carriers = [
+    error.detail,
+    error.response?.data?.detail,
+    error.data?.detail,
+    error.body?.detail,
+    error.response?.data,
+    error.data,
+    error.body,
+  ]
+  for (const carrier of carriers) {
+    const text = bodyMessage(carrier)
+    if (text) return text
+    if (typeof carrier === 'string' && carrier) {
+      const body = httpErrorBody(carrier)
+      return (body && bodyMessage(body)) || carrier
+    }
+  }
+  const message = typeof error.message === 'string' ? error.message : ''
+  const body = httpErrorBody(message)
+  if (body) return bodyMessage(body) || message
+  if (message) return message
   try {
-    return JSON.stringify(detail ?? error)
+    return JSON.stringify(error)
   } catch {
     return 'unknown error'
   }
 }
 
-function label(text) {
-  return jsx('span', {
-    className: 'text-(--ui-text-tertiary)',
-    style: { fontSize: '0.75rem' },
-    children: text,
-  })
+/**
+ * One readiness wording for the chip and the pane (D4). "CLI ready" needs the
+ * login probe's `cli_logged_in === true`; installed-but-logged-out is its own
+ * state so it never reads as ready.
+ */
+function readinessInfo(status) {
+  if (!status || !status.ok) {
+    return { label: 'not configured', detail: '', ready: false }
+  }
+  if (status.route === 'cli') {
+    const loggedIn = status.cli_logged_in === true
+    return {
+      label: loggedIn ? 'CLI ready' : 'CLI installed, not logged in',
+      detail: status.cli_detail || status.detail || '',
+      ready: loggedIn,
+    }
+  }
+  return {
+    label: status.ready ? 'API key stored' : 'not configured',
+    detail: status.detail || '',
+    ready: Boolean(status.ready),
+  }
+}
+
+function label(text, key) {
+  return jsx(
+    'span',
+    {
+      className: 'text-(--ui-text-tertiary)',
+      style: { fontSize: '0.75rem' },
+      children: text,
+    },
+    key,
+  )
 }
 
 function note(text, tone) {
@@ -125,7 +200,7 @@ function NotConfigured(props) {
   if (props.detail) children.push(jsx('div', { key: 'detail', children: note(props.detail, 'error') }))
   const commands = Array.isArray(props.commands) ? props.commands : []
   commands.forEach((entry, index) => {
-    if (entry.label) children.push(label(entry.label), 'label-' + index)
+    if (entry.label) children.push(label(entry.label, 'label-' + index))
     if (entry.command) children.push(commandLine(entry.command, 'command-' + index))
   })
   if (props.extra) children.push(jsx('div', { key: 'extra', children: note(props.extra) }))
@@ -295,10 +370,19 @@ function HiggsfieldPane() {
   }
 
   if (!statusQuery.isLoading && status && status.ok && !status.ready) {
+    const readiness = readinessInfo(status)
+    const cliLoggedOut = readiness.label === 'CLI installed, not logged in'
     return jsx(NotConfigured, {
-      title: 'Higgsfield is installed but not configured',
-      detail: status.detail || 'No generation route is available.',
-      commands: [{ label: 'Configure a route:', command: status.fix ? SETUP_COMMAND : SETUP_COMMAND }],
+      title: cliLoggedOut ? readiness.label : 'Higgsfield is installed but not configured',
+      detail: cliLoggedOut
+        ? readiness.detail || 'The Higgsfield CLI is installed but not logged in.'
+        : status.detail || 'No generation route is available.',
+      commands: [
+        {
+          label: cliLoggedOut ? 'Log the Higgsfield CLI in:' : 'Configure a route:',
+          command: cliLoggedOut ? 'higgsfield auth login' : SETUP_COMMAND,
+        },
+      ],
       extra: status.fix || '',
     })
   }
@@ -317,7 +401,7 @@ function HiggsfieldPane() {
   const requestKey = JSON.stringify(requestBody())
   const fresh = Boolean(estimate && estimate.request_key === requestKey)
   const canGenerate = Boolean(fresh && estimate.allowed && !busy && prompt.trim())
-  const readiness = status && status.route === 'cli' ? 'CLI ready' : 'API key stored'
+  const readiness = readinessInfo(status)
 
   const onEstimate = async () => {
     // A disabled button does not fire in the app; this guard is for the rest.
@@ -389,8 +473,9 @@ function HiggsfieldPane() {
           jsx('div', {
             className: 'text-[0.75rem]',
             style: { color: 'var(--ui-text-tertiary)' },
+            title: readiness.detail || undefined,
             children: ready
-              ? `${status.route === 'cli' ? 'CLI route' : 'API route'} \u00b7 ${readiness}`
+              ? `${status.route === 'cli' ? 'CLI route' : 'API route'} \u00b7 ${readiness.label}`
               : 'Checking the backend\u2026',
           }),
           status && status.active
@@ -558,20 +643,15 @@ function HiggsfieldPane() {
 function HiggsfieldChip() {
   const statusQuery = useStatus()
   const status = statusQuery.data
+  const readiness = readinessInfo(status)
   const text = statusQuery.isError
     ? 'not configured'
     : !status || statusQuery.isLoading
       ? 'checking'
-      : status.ready
-        ? status.route === 'cli'
-          ? 'CLI ready'
-          : 'key stored'
-        : 'not configured'
+      : readiness.label
   const detail = statusQuery.isError
     ? `Enable the backend: ${ENABLE_COMMAND}`
-    : status && status.detail
-      ? status.detail
-      : 'Higgsfield readiness'
+    : readiness.detail || 'Higgsfield readiness'
   return jsx('span', {
     className: 'px-1.5 text-[0.6875rem] text-(--ui-text-tertiary)',
     title: detail,
@@ -580,13 +660,16 @@ function HiggsfieldChip() {
 }
 
 /** Reveal the pane's zone without generating anything. */
-function revealPane(ctx) {
+function revealPane() {
   try {
-    if (typeof host.paneVisibility === 'function') {
-      const visible = host.paneVisibility(PANE_ID)
-      if (visible && typeof visible.get === 'function' && visible.get()) return
+    // The host API for an explicit user action (apps/desktop/src/sdk/index.ts:1326).
+    // Never fall back to view.toggleRightSidebar: that minimizes an open sidebar
+    // (closing it when another tab is in front) instead of revealing this pane.
+    if (typeof host.revealPane === 'function') {
+      host.revealPane(PANE_ID)
+      return
     }
-    if (ctx && typeof ctx.runAction === 'function') ctx.runAction('view.toggleRightSidebar')
+    console.warn('[higgsfield] this desktop has no host.revealPane; cannot reveal the pane')
   } catch (error) {
     console.warn('[higgsfield] could not reveal the pane', error)
   }
@@ -631,7 +714,7 @@ export default {
           run: () => {
             try {
               focusRequest.set(focusRequest.get() + 1)
-              revealPane(ctx)
+              revealPane()
             } catch (error) {
               console.warn('[higgsfield] palette command failed', error)
             }
