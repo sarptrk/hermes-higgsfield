@@ -81,16 +81,18 @@ Install the CLI where Hermes runs. A container or a remote server needs its own 
 ## Install
 
 ```sh
-hermes plugins install sarptrk/hermes-higgsfield --ref f6af1822aef907ed68a6d3cca6e8e5ff850f6158 --enable
+hermes plugins install sarptrk/hermes-higgsfield
 ```
 
-`--ref` takes a full 40-character commit SHA; branches, tags and short SHAs are refused by the loader, so you run the commit you reviewed. Drop `--enable` to answer the enable prompt yourself, or enable later:
+That clones the default branch into `~/.hermes/plugins/hermes-higgsfield/` and asks two questions: whether to install the plugin's Python dependencies, and whether to enable it. Answer yes to both. On a headless box, `--yes-deps --enable` answers them for you.
+
+The name to enable is `higgsfield` (the manifest name), and the loader accepts the directory name too. To install the exact commit you read instead of the branch tip, pin it — `--ref` takes a full 40-character SHA and refuses branches, tags and short SHAs:
 
 ```sh
-hermes plugins enable higgsfield
+hermes plugins install sarptrk/hermes-higgsfield --ref 20d6a2ba74c8c29abef0f9d5393be0f70b07a0ac --enable
 ```
 
-The name to enable is `higgsfield` (the manifest name); the install directory is `~/.hermes/plugins/hermes-higgsfield/`, and the loader accepts that name too. Then select the backends and restart Hermes:
+Once the plugin is listed in the Hermes catalog, `hermes plugins install higgsfield` does the same thing against the catalog's own pin, and `hermes plugins update higgsfield` re-reads it. Then select the backends and restart Hermes:
 
 ```sh
 hermes config set image_gen.provider higgsfield
