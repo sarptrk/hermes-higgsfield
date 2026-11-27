@@ -183,9 +183,10 @@ def _guard_cost(
     """Refuse a job priced above ``max_cost_usd`` (0 disables the check).
 
     * a numeric ``usd`` above the cap → refuse;
-    * an answer without a numeric ``usd`` (``type: description``, per-second
-      pricing) → refuse too: the cap cannot be checked, and nothing has been
-      uploaded or submitted yet, so nothing is billed;
+    * an answer that cannot be priced (a per-second description whose rate,
+      resolution or duration is ambiguous, or token pricing) → refuse too:
+      the cap cannot be checked, and nothing has been uploaded or submitted
+      yet, so nothing is billed;
     * the estimate call itself failing (network, 429/5xx) → refuse as well. The
       user set a cap, so an unchecked job is not one they agreed to pay for;
       nothing has been submitted, and a retry usually gets a price.
