@@ -59,11 +59,7 @@ hermes plugins install sarptrk/hermes-higgsfield
 
 That clones the default branch into `~/.hermes/plugins/hermes-higgsfield/` and asks two questions: whether to install the plugin's Python dependencies, and whether to enable it. Answer yes to both. On a headless box, `--yes-deps --enable` answers them for you.
 
-The name to enable is `higgsfield` (the manifest name), and the loader accepts the directory name too. To install a frozen commit instead of the branch tip, pin it — `--ref` takes a full 40-character SHA and refuses branches, tags and short SHAs. The pin below is a frozen release commit — the one the catalog entry points at:
-
-```sh
-hermes plugins install sarptrk/hermes-higgsfield --ref 76ac73c52548f2a7a7a6650119c4812f847e654b --enable
-```
+The name to enable is `higgsfield` (the manifest name), and the loader accepts the directory name too.
 
 Once the plugin is listed in the Hermes catalog, `hermes plugins install higgsfield` does the same thing against the catalog's own pin, and `hermes plugins update higgsfield` re-reads it. Then select the backends and restart Hermes:
 
