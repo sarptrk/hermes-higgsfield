@@ -400,26 +400,62 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _smoke_settings(plugin, args, route: str, kind: str):
+    """The plugin's own ``Settings`` for the router: config caps and quality.
+
+    Built with ``use_secret_scope=False``: the script never reads the API key.
+    """
+    file_settings = read_plugin_settings(Path(args.hermes_home)) if args.hermes_home else {}
+    get = build_getter(file_settings, route, kind, "auto", args.max_usd)
+    return plugin.settings.Settings.load(get, use_secret_scope=False)
+
+
+def _sent_duration(models, model_id: str, kind: str, fallback: int | None) -> int | None:
+    """The duration ``run_one`` will send for ``model_id`` (shortest the model allows)."""
+    spec = models.get(model_id) if model_id else None
+    if kind != "video" or spec is None:
+        return fallback
+    if spec.durations:
+        return min(spec.durations)
+    if spec.min_duration:
+        return spec.min_duration
+    return fallback
+
+
 def pick_model(plugin, args, route: str, kind: str) -> tuple[str, int | None]:
     models = plugin.catalog.catalog(route, kind)
     model, duration = DEFAULTS[(route, kind)]
     if args.model == "auto" and args.kind != "both":
         # Route exactly as a chat-triggered generation would: same module, same
-        # requirements, same caps. The smoke run then proves the pick works live.
+        # requirements, same caps and quality. The smoke run then proves the pick
+        # works live. C9: `plugin.settings` is the module, so the real `Settings`
+        # (config caps + auto_quality) has to be loaded here; no key is read.
         auto = importlib.import_module(f"{plugin.__name__}.auto")
-        settings = plugin.settings
-        choice = auto.choose(
-            kind,
-            auto.Requirements(
-                needs_reference=bool(args.start_image),
-                wants_audio=bool(getattr(args, "sound", False)),
-                aspect=args.aspect_ratio or "",
-            ),
-            models,
-            cap_credits=getattr(settings, "max_cost_credits", None) or None,
-            cap_usd=getattr(settings, "max_cost_usd", None) or None,
-            quality=getattr(settings, "auto_quality", "standard"),
-        )
+        settings = _smoke_settings(plugin, args, route, kind)
+        caps = {
+            "cap_credits": settings.max_credits or None,
+            "cap_usd": args.max_usd if route == "api" else None,
+        }
+        # Price the duration the run will send: start from the script's default,
+        # then re-choose for the picked model's own shortest clip.
+        choice = None
+        for _ in range(3):
+            choice = auto.choose(
+                kind,
+                auto.Requirements(
+                    needs_reference=bool(args.start_image),
+                    aspect=args.aspect_ratio or "",
+                    duration_s=duration,
+                ),
+                models,
+                quality=settings.auto_quality,
+                **caps,
+            )
+            next_duration = _sent_duration(models, choice.model_id, kind, duration)
+            if next_duration == duration:
+                break
+            duration = next_duration
+        assert choice is not None  # the loop always runs at least once
         print(f"auto -> {choice.model_id}")
         print(f"  why: {choice.reason}")
         spec = models.get(choice.model_id)

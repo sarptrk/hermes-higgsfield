@@ -90,8 +90,9 @@ def _cli_setup(parser: Any) -> None:
     explain.add_argument("--aspect", default="", help="a ratio such as 16:9, or landscape/square/portrait")
     explain.add_argument("--duration", type=int, default=None, help="clip length in seconds")
     explain.add_argument(
-        "--quality", choices=list(QUALITY_LEVELS), default="standard",
-        help="standard walks the ladder from the cheap end; high from the best end",
+        "--quality", choices=list(QUALITY_LEVELS), default=None,
+        help="standard walks the ladder from the cheap end; high from the best end "
+             "(default: the auto_quality setting)",
     )
     mode = subs.add_parser("mode", help="Force the api or cli route")
     mode.add_argument("name", choices=list(MODES))
@@ -189,9 +190,15 @@ def _status_text(settings: Settings) -> str:
     credits = (
         f"{settings.max_credits:g} credits" if settings.max_credits else "off"
     )
-    lines.append(f"Cost cap: {usd} (API), {credits} (CLI) per generation")
     if settings.cap_error:
-        lines.append(f"Cost cap ignored: {settings.cap_error}")
+        # C8: a cap that cannot be read blocks every paid path; calling it
+        # "ignored" would describe a guard that has stopped protecting.
+        lines.append(
+            f"Cost cap: BROKEN — {settings.cap_error}; "
+            "every paid generation is refused until fixed"
+        )
+    else:
+        lines.append(f"Cost cap: {usd} (API), {credits} (CLI) per generation")
     lines.append(
         f"Timeouts: image {int(settings.image_timeout_s)}s, "
         f"video {int(settings.video_timeout_s)}s, CLI {int(settings.cli_timeout_s)}s"
@@ -301,11 +308,11 @@ def _doctor_text(settings: Settings, args: Sequence[str], get: Getter) -> str:
     Nothing is generated, no credit is spent, and no check depends on another.
     """
     cache = discovery.cache_for(settings)
-    if "--refresh" in args:
-        _doctor_refresh(settings, cache)
+    refreshed = _doctor_refresh(settings) if "--refresh" in args else ""
     lines = [
         "Higgsfield doctor",
         "",
+        *([refreshed, ""] if refreshed else []),
         _check_key(Settings.load(_api_route(get)), settings.route_hint),
         _check_binary(settings, cache),
         _check_login(settings, _cli_readiness(settings)),
@@ -320,11 +327,13 @@ def _doctor_text(settings: Settings, args: Sequence[str], get: Getter) -> str:
     return "\n".join(_wrap(line) for line in lines)
 
 
-def _doctor_refresh(settings: Settings, cache: discovery.ModelCache) -> None:
-    """``--refresh``: at most one free ``model list --json``, where discovery applies."""
-    if settings.route_hint != "cli" or not cache.enabled or not settings.binary:
-        return
-    cache.refresh(discovery.cli_for(settings))
+def _doctor_refresh(settings: Settings) -> str:
+    """``--refresh``: at most one free ``model list --json``, reported as a line.
+
+    C14: off the CLI route, with discovery off or with no binary this is a
+    no-op, and the line says so instead of leaving the flag silently ignored.
+    """
+    return _refresh_line(settings)
 
 
 def _api_route(get: Getter) -> Getter:
@@ -445,10 +454,7 @@ def _age(stamp: float | None) -> str:
 
 def _check_caps(settings: Settings) -> str:
     if settings.cap_error:
-        return _check(
-            CROSS, "Cost cap", settings.cap_error,
-            "hermes config set plugins.entries.higgsfield.settings.max_cost_usd 0.50",
-        )
+        return _check(CROSS, "Cost cap", settings.cap_error, _cap_fix(settings.cap_error))
     usd = f"${settings.max_cost_usd:.2f} API" if settings.max_cost_usd else ""
     credits = f"{settings.max_credits:g} credits CLI" if settings.max_credits else ""
     if not usd and not credits:
@@ -458,6 +464,17 @@ def _check_caps(settings: Settings) -> str:
         )
     return _check(TICK, "Cost cap",
                   ", ".join(part for part in (usd, credits) if part) + " per generation")
+
+
+def _cap_fix(error: str) -> str:
+    """The config command for each cap the error names, never the wrong one (C10)."""
+    prefix = "hermes config set plugins.entries.higgsfield.settings."
+    fixes = []
+    if "max_cost_usd" in error:
+        fixes.append(prefix + "max_cost_usd 0.50")
+    if "max_credits" in error:
+        fixes.append(prefix + "max_credits 10")
+    return "; ".join(fixes) or prefix + "max_cost_usd 0.50"
 
 
 def _check_model(settings: Settings, kind: str) -> str:
@@ -685,7 +702,9 @@ def _auto_text(settings: Settings, rest: Sequence[str]) -> str:
     words = list(rest[1:])
     kind = ""
     reference = audio = False
-    aspect, quality = "", "standard"
+    aspect = ""
+    # C4: no --quality means the router's configured ladder, exactly as generate() reads it.
+    quality, quality_from = settings.auto_quality, "auto_quality setting"
     duration: int | None = None
     index = 0
     while index < len(words):
@@ -713,7 +732,7 @@ def _auto_text(settings: Settings, rest: Sequence[str]) -> str:
             elif value not in QUALITY_LEVELS:
                 return f"✗ --quality must be one of {', '.join(QUALITY_LEVELS)}."
             else:
-                quality = value
+                quality, quality_from = value, "--quality"
         elif word in (IMAGE, VIDEO) and not kind:
             kind = word
         else:
@@ -742,7 +761,7 @@ def _auto_text(settings: Settings, rest: Sequence[str]) -> str:
         caps.append(f"max_cost_usd ${settings.max_cost_usd:g}")
     end = "best end first" if quality == "high" else "cheap/fast end first"
     lines = [
-        f"Auto router — {kind}, quality {quality} ({end})",
+        f"Auto router — {kind}, quality {quality} ({end}; from {quality_from})",
         f"Route: {settings.route_hint} — {len(candidates)} models in this catalog",
         f"Caps: {', '.join(caps) if caps else 'none (0 = off)'}",
         f"Request: {requirements.summary(kind)}",
@@ -1051,7 +1070,9 @@ def _pick_model(ctx: Any, settings: Settings, kind: str, route: str | None = Non
         # `auto` sits beside the explicit ids as its own selectable entry, and it
         # means the router picks at request time, not "leave the pin empty".
         labels = [AUTO_LABEL, *labels]
-        default += 1
+        # C5: Enter must keep the configured router; only a non-auto pin defaults
+        # to the model it already resolves to.
+        default = 0 if settings.wants_auto(kind) else default + 1
     index = prompt_choice(
         f"Default {kind} model?",
         labels,
@@ -1132,7 +1153,7 @@ def _argv_from_args(verb: str, args: Any) -> list[str]:
             argv += ["--aspect", args.aspect]
         if getattr(args, "duration", None) is not None:
             argv += ["--duration", str(args.duration)]
-        if getattr(args, "quality", "standard") != "standard":
+        if getattr(args, "quality", None):
             argv += ["--quality", args.quality]
         return [part for part in argv if part]
     if verb == "mode":
