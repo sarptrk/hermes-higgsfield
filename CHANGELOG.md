@@ -4,7 +4,7 @@ All notable changes to this project are documented here.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.1.0] — Unreleased
+## [0.1.0] - 2026-11-27
 
 First cut. The API route was run against the live Higgsfield service on 2026-11-27; the CLI route was checked offline against the real CLI 1.2.2 binary and against the model schemas and prices a logged-in CLI returned for free on 2026-11-27, with no paid CLI generation yet.
 
@@ -40,7 +40,7 @@ First cut. The API route was run against the live Higgsfield service on 2026-11-
 - The CLI argv carries `--aspect_ratio` / `--resolution` only for models that list them, and never a numeric-looking `--resolution` (the CLI would parse it as a number).
 
 **Model discovery (CLI route)**
-- The CLI route's catalog is the 14 curated ids plus the ids `higgsfield model list --json` lists and its own schemas can drive: 49 today (29 image, 20 video) of the 125 listed, with the curated 14 always winning. Discovery only adds ids; the defaults stay `gpt_image_2_5` / `veo3_1_lite`.
+- The CLI route's catalog is the 14 curated ids plus the ids `higgsfield model list --json` lists and its own schemas can drive: 49 on 2026-11-27 (29 image, 20 video) of the 125 listed that day — a dated snapshot, since a later refresh the same day offered 76 of the 125 — with the curated 14 always winning. Discovery only adds ids; the defaults stay `gpt_image_2_5` / `veo3_1_lite`.
 - The list and the per-model schemas are cached at `<hermes home>/cache/higgsfield/cli-models.json` (`{fetched_at, cli_version, models, schemas}`, atomic write, a corrupt file ignored) and refreshed by `hermes higgsfield models --refresh`, by the setup wizard on the CLI route, and lazily by a CLI generation whose cache is older than `model_cache_ttl_hours` (default 24; `0` = discovery off, curated 14 only). `model get <id> --json` fills in a schema when a discovered id is selected or first runs.
 - A spec comes from the schema and nothing else: `aspect_ratio` / `resolution` enums (a digit-only resolution is never advertised or sent), an integer `duration` enum only (no enum = no duration control and no `--duration`), `generate_audio` / `sound` boolean sent as `false` (a `sound` `on`/`off` enum as `off`), `start_image` as `--start-image` / `image_references` as `--image-references` up to the schema's own rule (1 when silent). No seed, negative prompt, mode or other parameter is sent unless the schema names it, and no schema default is sent unasked.
 - Nothing spawns while importing, in `is_available()`, `list_models()`, the capability report, `get_setup_schema()` or the default model: those read the cache (fresh or stale) or the curated ids. Any refresh failure (no binary, not logged in, `No workspace selected.`, timeout, unreadable JSON) keeps the cached answer, logs at debug level and never raises into Hermes.

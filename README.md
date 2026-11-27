@@ -4,16 +4,13 @@
 
 Higgsfield image and video generation as a native Hermes backend, through the Cloud API on prepaid USD or through the official Higgsfield CLI on your plan credits.
 
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](https://www.python.org/downloads/)
-[![Hermes >= 0.23.4](https://img.shields.io/badge/hermes-%3E%3D0.23.4-6f42c1.svg)](https://github.com/NousResearch/hermes-agent)
-[![Status: beta](https://img.shields.io/badge/status-beta-orange.svg)](#status)
+MIT license · Python 3.11+ · requires Hermes `>=0.23.4` · status: beta
 
 ## At a glance
 
 - **What it is:** an image provider and a video provider named `higgsfield` for Hermes's own `image_generate` and `video_generate` tools. It adds no tools.
 - **Two routes:** the **API** (`HIGGSFIELD_API_KEY`, prepaid USD) and the **CLI** (the official `higgsfield` binary, your plan credits). `auth_mode` picks one; the default `auto` uses the API key only and never the CLI.
-- **Model catalogs:** 14 hand-checked CLI ids and 9 hand-checked API paths, plus — on the CLI route — the ids the CLI itself lists and its own schemas can drive (49 today), cached for 24 hours. See [Model discovery (CLI route)](#model-discovery-cli-route).
+- **Model catalogs:** 14 hand-checked CLI ids and 9 hand-checked API paths, plus — on the CLI route — the ids the CLI itself lists and its own schemas can drive (49 ids when this was written on 2026-11-27; a refresh that evening offered 76 of the 125 listed, so the count is whatever the live list yields), cached for 24 hours. See [Model discovery (CLI route)](#model-discovery-cli-route).
 - **Billing:** every generation is billed immediately, with no approval prompt from Hermes. `max_cost_usd` is a per-generation guard on the API route, `max_credits` the same in plan credits on the CLI route; both are off by default.
 - **Switching models:** the agent does not choose models. You do, in `hermes tools` (Hermes' `image_gen.model` / `video_gen.model`, which wins) or with `/higgsfield model image|video <id>` / `hermes higgsfield model ...`. See [precedence](#switching-models-in-chat).
 - **Disclosure:** network, subprocess, file and credential behaviour is listed under [Disclosure](#disclosure).
@@ -36,7 +33,7 @@ Higgsfield ships an MCP server. This plugin takes a different path on purpose.
 
 ## Status
 
-v0.1.0, beta. The **API route** was run against the live service on 2026-11-27. The **CLI route** has had free live checks only, no paid generation: on 2026-11-27 a logged-in CLI 1.2.2 returned every catalog model's parameter schema (`higgsfield model get <id> --json`, recorded in `tests/fixtures/cli_models/`), the full model list (`higgsfield model list --json`, 125 entries, recorded in `tests/fixtures/cli_model_list.json`) and priced the plugin's own calls (`higgsfield generate cost`). Every argv the plugin builds is checked against those schemas offline (`tests/test_cli_schema_conformance.py` for the curated models, `tests/test_discovery_conformance.py` for every discovered one), and the argv shape against the real binary (`tests/test_cli_contract.py`, which can never log in or spend). No discovered model has been generated, so their parameters are the schema's word, not a run. A paid CLI generation was attempted on 2026-11-27 and refused before any charge: the account was on a Higgsfield free trial, which only allows Higgsfield's own MCP server (`only_mcp_usage_on_trial_is_available`, now reported as `plan_required`). So the `--json` result of a finished CLI job is still unverified; treat the first CLI generation on a paid plan as the real test and watch the credits.
+v0.1.0, beta. The **API route** was run against the live service on 2026-11-27. The **CLI route** has had free live checks only, no paid generation: on 2026-11-27 a logged-in CLI 1.2.2 returned every catalog model's parameter schema (`higgsfield model get <id> --json`, recorded in `tests/fixtures/cli_models/`), the full model list (`higgsfield model list --json`, 125 entries at that moment, recorded in `tests/fixtures/cli_model_list.json`) and priced the plugin's own calls (`higgsfield generate cost`). Every argv the plugin builds is checked against those schemas offline (`tests/test_cli_schema_conformance.py` for the curated models, `tests/test_discovery_conformance.py` for every discovered one), and the argv shape against the real binary (`tests/test_cli_contract.py`, which can never log in or spend). No discovered model has been generated, so their parameters are the schema's word, not a run. A paid CLI generation was attempted on 2026-11-27 and refused before any charge: the account was on a Higgsfield free trial, which only allows Higgsfield's own MCP server (`only_mcp_usage_on_trial_is_available`, now reported as `plan_required`). So the `--json` result of a finished CLI job is still unverified; treat the first CLI generation on a paid plan as the real test and watch the credits.
 
 ### Tested against the live service
 
@@ -153,9 +150,7 @@ There is no `hermes auth` flow for Higgsfield: a plugin can only register an OAu
 
 The plugin never runs `higgsfield auth login` itself. If the CLI is not logged in, a generation fails with `workspace_missing` or `auth_required` and the fix in the message.
 
-> [!WARNING]
-> **Plan credits are spent by the CLI, at standard rates.**
-> Every generation the plugin runs through the CLI, including one the agent starts on its own, deducts plan credits at Higgsfield's standard rates. Unlimited and free generations apply only on the higgsfield.ai website; they do not apply to the CLI, to MCP, or to anything an agent does. The Higgsfield Developer Terms apply to what you generate, and you are responsible for it. The CLI login is yours and host-wide: anything the agent generates is billed to the account (or the workspace from `higgsfield workspace set` / `HIGGSFIELD_WORKSPACE_ID`) that CLI is logged into, and every Hermes profile on the machine that sets `auth_mode: cli` uses that same login. It is not profile-scoped. `max_cost_usd` covers the API route only, so watch the first CLI runs yourself.
+**Plan credits are spent by the CLI, at standard rates.** Every generation the plugin runs through the CLI, including one the agent starts on its own, deducts plan credits at Higgsfield's standard rates. Unlimited and free generations apply only on the higgsfield.ai website; they do not apply to the CLI, to MCP, or to anything an agent does. The Higgsfield Developer Terms apply to what you generate, and you are responsible for it. The CLI login is yours and host-wide: anything the agent generates is billed to the account (or the workspace from `higgsfield workspace set` / `HIGGSFIELD_WORKSPACE_ID`) that CLI is logged into, and every Hermes profile on the machine that sets `auth_mode: cli` uses that same login. It is not profile-scoped. `max_cost_usd` covers the API route only, so watch the first CLI runs yourself.
 
 ### Login from a headless server
 
@@ -273,7 +268,7 @@ These ids are the CLI's `job_set_type` values. "up to N" is the total number of 
 
 ### Model discovery (CLI route)
 
-The two tables above are the 14 models the plugin ships by hand. `higgsfield model list --json` currently lists 125, and on the CLI route the plugin also offers the ones its own schema can drive: **49 discovered ids today, 29 image and 20 video**, added to the curated 14 and never replacing them. A curated id always wins: its hand-verified quirks (mode switches, digit-only enums, size parameters) stay as documented above, and the defaults are unchanged.
+The two tables above are the 14 models the plugin ships by hand. On 2026-11-27, `higgsfield model list --json` listed 125 models, and on the CLI route the plugin also offered the ones its own schema could drive: **49 discovered ids, 29 image and 20 video**, added to the curated 14 and never replacing them. That is a dated snapshot, not a fixed number: a later refresh the same day (20:35) offered 76 of the same 125 (44 image, 32 video) without any catalog change here, so the plugin offers whatever the live list yields. A curated id always wins: its hand-verified quirks (mode switches, digit-only enums, size parameters) stay as documented above, and the defaults are unchanged.
 
 Two free CLI calls feed it, both cached at `<hermes home>/cache/higgsfield/cli-models.json`: `model list --json` (plus one `--version`) and, for an id that is picked, `model get <id> --json`. When they run:
 
@@ -293,9 +288,9 @@ A refresh that fails — no binary, not logged in, `No workspace selected.`, a t
 - source images and the mode: when the schema names a reference-capable `mode` (`omni_reference`, else `image-to-video`), it is sent only with the source images, because the text-only default refuses reference media;
 - nothing else: no seed, negative prompt or other parameter is sent unless the schema names it and you asked for it, and no schema default is sent on your behalf (audio `false` excepted). A field the schema does not name is never sent.
 
-The consequence is the conservatism above and one caveat: the schema's CEL rules are not evaluated. Seven listed ids are excluded because a rule demands a video or audio input the plugin never sends, so they could only ever fail: `ad_multiplier_v2`, `hf_mult_motion_control`, `hf_mult_motion_control_flash`, `hf_mult_replace_object`, `hf_mult_replace_object_flash`, `sam_3_video` and `intone`. Another 27 image and video ids are not offered because they have no string `prompt` (17, upscales and paint/outpaint tools) or a required parameter the plugin cannot fill (10, edits that need a source). Of the 125 listed, 28 are neither image nor video (3D, audio, data) and never offered; 13 of the curated 14 are listed. That leaves the 49 below.
+The consequence is the conservatism above and one caveat: the schema's CEL rules are not evaluated. Against the 2026-11-27 list, seven listed ids are excluded because a rule demands a video or audio input the plugin never sends, so they could only ever fail: `ad_multiplier_v2`, `hf_mult_motion_control`, `hf_mult_motion_control_flash`, `hf_mult_replace_object`, `hf_mult_replace_object_flash`, `sam_3_video` and `intone`. Another 27 image and video ids were not offered because they have no string `prompt` (17, upscales and paint/outpaint tools) or a required parameter the plugin cannot fill (10, edits that need a source). Of the 125 listed then, 28 are neither image nor video (3D, audio, data) and never offered; 13 of the curated 14 are listed. That leaves the 49 below — a snapshot of that day's list, which is why the later 20:35 refresh's 76 ids are not itemised here.
 
-**Image, 29 discovered**
+**Image, 29 discovered (2026-11-27 snapshot)**
 
 | id | Name | Source images | Aspect ratios | Resolution |
 |---|---|---|---|---|
@@ -329,7 +324,7 @@ The consequence is the conservatism above and one caveat: the schema's CEL rules
 | `soul_location` | Soul Location | — | 1:1, 16:9, 9:16, 4:3, 3:4, 3:2, 2:3, 21:9, 9:21 | — |
 | `z_image` | Z Image | — | 1:1, 4:3, 3:4, 16:9, 9:16 | — |
 
-**Video, 20 discovered**
+**Video, 20 discovered (2026-11-27 snapshot)**
 
 | id | Name | Source images | Duration | Aspect ratios | Resolution | Audio |
 |---|---|---|---|---|---|---|
@@ -606,7 +601,7 @@ The CLI route of the script has been tested only against a fake binary, never ag
 ## Roadmap
 
 - **MCP mode as a third route.** Blocked upstream: direct Higgsfield MCP auth fails in Hermes ([#82416](https://github.com/NousResearch/hermes-agent/issues/82416)).
-- **A live CLI run.** Pending a CLI login.
+- **A paid CLI run.** The CLI login is done and its schemas, model list and prices were read live on 2026-11-27; the remaining blocker is a paid plan, because the Higgsfield free trial refuses CLI generation with `plan_required`. So the `--json` payload of a finished CLI job is still unverified.
 - **Marketing Studio, presets and Soul ID.** Need surfaces Hermes' tools do not have.
 - **Audio and 3D.** The CLI exposes these job types; Hermes' tools do not.
 - **An API audio switch.** Some API video models generate sound by default; the route exposes no toggle yet.
