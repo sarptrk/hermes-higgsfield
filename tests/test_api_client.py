@@ -67,7 +67,7 @@ def test_poll_backs_off_until_completed():
             FakeResponse(200, {"status": "completed", "images": [{"url": "https://x/1.png"}]}),
         ]
     )
-    body = make_api(session, clock).poll("https://api/s/1", timeout_s=180, kind="image")
+    body = make_api(session, clock).poll("https://api.higgsfield.ai/requests/r1/status", timeout_s=180, kind="image")
     assert body["status"] == "completed"
     assert clock.sleeps == [2.0, 2.8]
     assert api_mod.extract_media(body, "image") == "https://x/1.png"
@@ -77,16 +77,78 @@ def test_poll_respects_the_deadline():
     clock = Clock()
     session = FakeSession([FakeResponse(200, {"status": "in_progress"}) for _ in range(20)])
     with pytest.raises(errors_mod.HiggsfieldError) as caught:
-        make_api(session, clock).poll("https://api/s/1", timeout_s=6, kind="video")
+        make_api(session, clock).poll("https://api.higgsfield.ai/requests/r1/status", timeout_s=6, kind="video")
     assert caught.value.kind == "timeout"
     assert "did not finish within 6s" in caught.value.message
     assert clock.now >= 6
 
 
+class HangingSession:
+    """Every request hangs until its read timeout, then raises ``requests.Timeout``.
+
+    The fake clock advances by the timeout each request was given, so the
+    elapsed time is exactly what the client allowed itself.
+    """
+
+    def __init__(self, clock, answers=()):
+        self.clock = clock
+        self.answers = list(answers)
+        self.timeouts: list[tuple[float, float]] = []
+
+    def request(self, method, url, **kwargs):
+        if self.answers:
+            return self.answers.pop(0)
+        return self.hang(kwargs["timeout"])
+
+    def hang(self, timeout):
+        self.timeouts.append(timeout)
+        self.clock.now += timeout[1]
+        raise requests.ReadTimeout("read timed out")
+
+    def close(self):
+        pass
+
+
+@pytest.mark.parametrize("deadline", [100, 300])
+def test_poll_deadline_is_hard_even_when_every_request_hangs(deadline):
+    """3 x 90 s read timeouts + backoff used to run past the deadline (review #2 nit)."""
+    clock = Clock()
+    session = HangingSession(clock)
+    with pytest.raises(errors_mod.HiggsfieldError) as caught:
+        make_api(session, clock).poll(
+            "https://api.higgsfield.ai/requests/r1/status", timeout_s=deadline, kind="video"
+        )
+    assert caught.value.kind == "timeout"
+    assert clock.now <= deadline + 1e-6
+    assert all(read <= deadline for _, read in session.timeouts)
+
+
+def test_a_late_hang_is_cut_at_the_deadline():
+    """In-progress answers until <= 10 s are left, then a hang: still bounded by the deadline."""
+    clock = Clock()
+    progress = [FakeResponse(200, {"status": "in_progress"}) for _ in range(40)]
+
+    class Session(HangingSession):
+        def request(self, method, url, **kwargs):
+            if self.clock.now < 290 and self.answers:
+                return self.answers.pop(0)
+            return self.hang(kwargs["timeout"])
+
+    session = Session(clock, progress)
+    with pytest.raises(errors_mod.HiggsfieldError) as caught:
+        make_api(session, clock).poll(
+            "https://api.higgsfield.ai/requests/r1/status", timeout_s=300, kind="video"
+        )
+    assert caught.value.kind == "timeout"
+    assert "did not finish within 300s" in caught.value.message
+    assert clock.now <= 300 + 1e-6
+    assert session.timeouts and session.timeouts[0][1] <= 10
+
+
 def test_poll_nsfw_is_a_content_policy_error():
     session = FakeSession([FakeResponse(200, {"status": "nsfw"})])
     with pytest.raises(errors_mod.HiggsfieldError) as caught:
-        make_api(session).poll("https://api/s/1", timeout_s=10, kind="image")
+        make_api(session).poll("https://api.higgsfield.ai/requests/r1/status", timeout_s=10, kind="image")
     assert caught.value.kind == "content_policy"
     assert "safety filter" in caught.value.message
 
@@ -96,7 +158,7 @@ def test_poll_failed_carries_the_server_detail():
         [FakeResponse(200, {"status": "failed", "error": "model overloaded", "id": "r9"})]
     )
     with pytest.raises(errors_mod.HiggsfieldError) as caught:
-        make_api(session).poll("https://api/s/1", timeout_s=10, kind="image")
+        make_api(session).poll("https://api.higgsfield.ai/requests/r1/status", timeout_s=10, kind="image")
     assert caught.value.kind == "provider_error"
     assert "model overloaded" in caught.value.message
 
@@ -131,10 +193,21 @@ def test_429_honours_retry_after_then_succeeds():
 
 
 def test_account_queue_full_is_its_own_kind():
-    session = FakeSession([FakeResponse(429, {"code": "account_queue_full", "detail": "full"})])
+    # Documented body (docs: Rate limits): the code lives inside ``detail``.
+    full = {
+        "detail": {
+            "code": "account_queue_full",
+            "message": "Too many queued generations for this account",
+            "retryable": True,
+            "limit": 40,
+            "retry_after_seconds": 30,
+        }
+    }
+    session = FakeSession([FakeResponse(429, full, {"Retry-After": "30"}) for _ in range(3)])
     with pytest.raises(errors_mod.HiggsfieldError) as caught:
         make_api(session).submit("m", {"prompt": "x"})
     assert caught.value.kind == "account_queue_full"
+    assert caught.value.retry_after == 30.0
 
 
 def test_500_is_retried_then_surfaces():
@@ -161,7 +234,7 @@ def test_non_json_success_is_invalid_response():
 
 def test_estimate_returns_usd_and_tolerates_404():
     session = FakeSession(
-        [FakeResponse(200, {"cost_usd": 0.12}), FakeResponse(404, {"detail": "no estimator"})]
+        [FakeResponse(200, {"usd": "0.12"}), FakeResponse(404, {"detail": "no estimator"})]
     )
     api = make_api(session)
     assert api.estimate("kling-video/x", {"prompt": "x"}) == 0.12
@@ -174,7 +247,12 @@ def test_upload_flow_puts_bytes_and_returns_public_url():
         [
             FakeResponse(
                 200,
-                {"upload_url": "https://s3/put", "public_url": "https://cdn/ref.png"},
+                {
+                    "upload_url": "https://s3/put",
+                    "public_url": "https://cdn/ref.png",
+                    "content_type": "image/png",
+                    "upload_headers": {"Content-Type": "image/png"},
+                },
             ),
             FakeResponse(200, {}),
         ]
@@ -230,14 +308,25 @@ def test_https_reference_passes_through_untouched():
 def test_a_credential_path_is_refused_before_it_is_read():
     session = FakeSession([])
     with pytest.raises(errors_mod.HiggsfieldError) as caught:
-        make_api(session).reference_url("/root/.hermes/.env")
+        make_api(session).reference_url("~/.hermes/.env")
     assert caught.value.kind == "invalid_input"
     assert session.calls == []
 
 
-def test_estimate_fails_open_on_a_transient_error():
+def test_a_transient_estimate_error_is_no_price_not_an_exception():
+    # The client reports "unknown" (None, no last_estimate); the provider's cap decides.
     session = FakeSession([FakeResponse(503, {"detail": "try later"})])
-    assert make_api(session).estimate("m", {"prompt": "x"}) is None
+    api = make_api(session)
+    assert api.estimate("m", {"prompt": "x"}) is None
+    assert api.last_estimate is None
+
+
+@pytest.mark.parametrize(("status", "kind"), [(401, "auth_required"), (403, "insufficient_balance")])
+def test_auth_and_balance_errors_on_the_estimate_stop_the_job(status, kind):
+    session = FakeSession([FakeResponse(status, {"detail": "no"})])
+    with pytest.raises(errors_mod.HiggsfieldError) as caught:
+        make_api(session).estimate("m", {"prompt": "x"})
+    assert caught.value.kind == kind
 
 
 def test_unknown_reference_shape_is_invalid_input():
@@ -259,3 +348,49 @@ def test_extract_media_reads_video_and_result_shapes():
 def test_cost_of_finds_nested_estimates():
     assert api_mod.cost_of({"estimate": {"cost": 0.5}}) == 0.5
     assert api_mod.cost_of({"credits": 3}) is None
+
+
+# -- the key never leaves api.higgsfield.ai (review #2 SF2) -----------------
+
+STATUS = "https://api.higgsfield.ai/requests/r1/status"
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://evil.example/steal",
+        "http://api.higgsfield.ai/requests/r1/status",  # right host, plain http
+        "https://api.higgsfield.ai.evil.example/requests/r1/status",
+        "https://api.higgsfield.ai:8443/requests/r1/status",
+    ],
+)
+def test_poll_refuses_to_send_the_key_off_host_or_over_http(url):
+    session = FakeSession([FakeResponse(200, {"status": "completed"})])
+    with pytest.raises(errors_mod.HiggsfieldError) as caught:
+        make_api(session).poll(url, timeout_s=10, kind="image")
+    assert caught.value.kind == "invalid_response"
+    assert session.calls == []  # nothing was sent, with or without the key
+
+
+def test_the_key_goes_only_to_https_on_the_base_host():
+    api = make_api(FakeSession())
+    assert api.is_trusted(STATUS)
+    assert api.is_trusted("https://API.higgsfield.ai:443/x")
+    assert not api.is_trusted("http://api.higgsfield.ai/x")
+    assert not api.is_trusted("https://cdn.higgsfield.ai/x")
+    assert not api.is_trusted("https://evil.example/x")
+
+
+def test_status_target_falls_back_to_the_request_id_on_the_base_host():
+    api = make_api(FakeSession())
+    assert api.status_target({"request_id": "r1", "status_url": STATUS}) == STATUS
+    assert api.status_target({"request_id": "r1", "status_url": "/requests/r1/status"}) == (
+        "/requests/r1/status"
+    )
+    for foreign in ("https://evil.example/steal", "http://api.higgsfield.ai/requests/r1/status"):
+        assert api.status_target({"request_id": "r1", "status_url": foreign}) == (
+            "requests/r1/status"
+        )
+    with pytest.raises(errors_mod.HiggsfieldError) as caught:
+        api.status_target({"status_url": "https://evil.example/steal"})
+    assert caught.value.kind == "invalid_response"

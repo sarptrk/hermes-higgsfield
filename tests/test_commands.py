@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import argparse
 
+import pytest
 from _bootstrap import PLUGIN
-from fakes import FakeCtx
+from fakes import FakeCompleted, FakeCtx
 
 commands = PLUGIN.commands
 providers = PLUGIN.providers
+catalog = PLUGIN.catalog
 
 
 def make_ctx(**values):
@@ -18,6 +20,16 @@ def make_ctx(**values):
 def run(argv, ctx=None, interactive=False):
     ctx = ctx or make_ctx()
     return commands.dispatch(argv, ctx=ctx, get=ctx.get_config, interactive=interactive)
+
+
+class _ReadyCLI:
+    """A HiggsfieldCLI stand-in whose readiness probe says ready; never spawns."""
+
+    def __init__(self, binary, timeout_s=1200):
+        self.binary = binary
+
+    def readiness(self):
+        return PLUGIN.cli_runner.Readiness("ready", "ok")
 
 
 def test_register_wires_providers_and_both_command_surfaces():
@@ -48,6 +60,60 @@ def test_status_warns_about_credits_on_the_cli_route(monkeypatch):
     assert "deducts plan credits" in text
 
 
+def _status_with_cli_output(monkeypatch, code, stderr):
+    """`status` through the real probe, with a fake subprocess behind the CLI wrapper."""
+    monkeypatch.undo()  # drop the conftest stub that skips the probe
+    monkeypatch.setattr(PLUGIN.settings, "get_secret_str", lambda name: "")
+    monkeypatch.setattr(PLUGIN.settings, "_host_model", lambda kind: "")
+    monkeypatch.setattr(PLUGIN.settings.shutil, "which", lambda name: "/usr/bin/higgsfield")
+    calls = []
+
+    def fake_run(argv, **kwargs):
+        calls.append(argv)
+        return FakeCompleted(code, "", stderr)
+
+    real_init = PLUGIN.cli_runner.HiggsfieldCLI.__init__
+
+    def init(self, binary, **kwargs):
+        real_init(self, binary, runner=fake_run, **kwargs)
+
+    monkeypatch.setattr(PLUGIN.cli_runner.HiggsfieldCLI, "__init__", init)
+    return run(["status"], ctx=make_ctx(auth_mode="cli")), calls
+
+
+def test_status_says_not_ready_for_a_cli_that_was_never_logged_in(monkeypatch):
+    text, calls = _status_with_cli_output(
+        monkeypatch, 4, "Error: No workspace selected.\nHint: Run: hf workspace set <workspace_id>\n"
+    )
+    assert "CLI login: not ready: log in / pick a workspace" in text
+    assert "higgsfield auth login" in text
+    assert "higgsfield workspace set <id>" in text
+    assert "Traceback" not in text and "Error:" not in text
+    assert [call[1:] for call in calls] == [["model", "list", "--json"]]  # free probe only
+
+
+def test_status_says_ready_when_the_probe_succeeds(monkeypatch):
+    text, _ = _status_with_cli_output(monkeypatch, 0, "")
+    assert "CLI login: ready" in text
+
+
+def test_status_does_not_probe_the_cli_on_the_api_route(monkeypatch):
+    monkeypatch.setattr(PLUGIN.settings, "get_secret_str", lambda name: "abcdef12:secret")
+    text = run(["status"], ctx=make_ctx(auth_mode="api"))
+    assert "CLI login" not in text
+
+
+def test_status_on_auto_without_a_key_does_not_use_or_probe_the_cli(monkeypatch):
+    monkeypatch.setattr(PLUGIN.settings.shutil, "which", lambda name: "/usr/bin/higgsfield")
+    monkeypatch.setattr(
+        commands, "_cli_readiness_line", lambda settings: pytest.fail("probed the CLI")
+    )
+    text = run(["status"], ctx=make_ctx(auth_mode="auto"))
+    assert "Route: unavailable" in text
+    assert "host-wide" in text and "mode cli" in text
+    assert "Image model: higgsfield-ai/soul/standard" in text  # the API catalog auto would use
+
+
 def test_status_explains_an_unconfigured_install(monkeypatch):
     monkeypatch.setattr(PLUGIN.settings.shutil, "which", lambda name: None)
     text = run(["status"], ctx=make_ctx())
@@ -64,6 +130,30 @@ def test_models_lists_only_the_active_route(monkeypatch):
     assert "* gpt_image_2_5" in text  # the current default is marked
 
 
+def test_model_lines_count_references_the_hermes_way(monkeypatch):
+    """Hermes' schema offers image_url + max_reference_images refs; the list says the same (review #2 nit)."""
+    monkeypatch.setattr(PLUGIN.settings.shutil, "which", lambda name: "/usr/bin/higgsfield")
+    text = run(["models", "image"], ctx=make_ctx(auth_mode="cli"))
+    line = next(row for row in text.splitlines() if " nano_banana_2 " in row)
+    spec = catalog.CLI_IMAGE_MODELS["nano_banana_2"]
+    assert spec.max_reference_images == 14
+    assert "image_url + 13 refs" in line
+    assert "14 refs" not in line
+
+
+def test_help_works_even_when_the_settings_cannot_load(monkeypatch):
+    """`help` needs no settings, so a broken settings load cannot hide it (review #2 nit)."""
+
+    def broken(cls, get, **kwargs):
+        raise RuntimeError("settings exploded")
+
+    monkeypatch.setattr(commands.Settings, "load", classmethod(broken))
+    text = run(["help"])
+    assert "settings exploded" not in text
+    assert "/higgsfield" in text or "higgsfield" in text.lower()
+    assert "model" in text and "mode" in text
+
+
 def test_models_for_one_kind_only():
     text = run(["models", "video"], ctx=make_ctx(auth_mode="cli"))
     assert "seedance_2_5" in text
@@ -75,6 +165,42 @@ def test_model_sets_the_setting():
     text = run(["model", "image", "nano_banana_2"], ctx=ctx)
     assert "✓" in text
     assert ctx.writes["image_model"] == "nano_banana_2"
+    assert "takes precedence" not in text  # no host model set
+
+
+def test_model_warns_when_the_host_model_takes_precedence(monkeypatch):
+    hosts = {"image": "seedream_v4_5", "video": ""}
+    monkeypatch.setattr(PLUGIN.settings, "_host_model", lambda kind: hosts[kind])
+    ctx = make_ctx(auth_mode="cli")
+    text = run(["model", "image", "nano_banana_2"], ctx=ctx)
+    assert ctx.writes == {"image_model": "nano_banana_2"}  # never writes image_gen.model
+    note = text.splitlines()[-1]
+    assert "image_gen.model is seedream_v4_5" in note
+    assert "`hermes tools`" in note and "takes precedence" in note
+    assert "hermes config set image_gen.model nano_banana_2" in note
+    # Same model, or a foreign host id: nothing to warn about.
+    assert "takes precedence" not in run(["model", "image", "seedream_v4_5"], ctx=make_ctx(auth_mode="cli"))
+    hosts["image"] = "fal-ai/flux-2-pro"
+    assert "takes precedence" not in run(["model", "image", "nano_banana_2"], ctx=make_ctx(auth_mode="cli"))
+
+
+def test_the_wizard_model_step_warns_when_the_host_model_takes_precedence(monkeypatch):
+    saved, switched = {}, []
+    _stub_hermes_cli(
+        monkeypatch, choices=[1, 0, 0], yes_no=[False], answer="", saved=saved, switched=switched
+    )
+    monkeypatch.setattr(commands, "_is_interactive", lambda: True)
+    monkeypatch.setattr(PLUGIN.settings.shutil, "which", lambda name: "/usr/bin/higgsfield")
+    monkeypatch.setattr(
+        PLUGIN.settings, "_host_model", lambda kind: "kling3_0" if kind == "video" else ""
+    )
+    monkeypatch.setattr(commands, "HiggsfieldCLI", _ReadyCLI)
+    first_video = next(iter(catalog.CLI_VIDEO_MODELS))
+    assert first_video != "kling3_0"
+    # The picker's default follows resolve_model (the host model); index 0 is another one.
+    text = run(["setup"], ctx=make_ctx(auth_mode="cli"), interactive=True)
+    assert "video_gen.model is kling3_0" in text
+    assert "image_gen.model" not in text
 
 
 def test_model_rejects_a_foreign_id_and_lists_the_catalog():
@@ -95,6 +221,16 @@ def test_mode_sets_the_setting_and_warns_about_credits():
     text = run(["mode", "cli"], ctx=ctx)
     assert ctx.writes["auth_mode"] == "cli"
     assert "deducts plan credits" in text
+    assert "host-wide" in text and "every Hermes profile" in text
+
+
+def test_mode_auto_says_it_never_uses_the_cli_login(monkeypatch):
+    monkeypatch.setattr(PLUGIN.settings.shutil, "which", lambda name: "/usr/bin/higgsfield")
+    ctx = make_ctx()
+    text = run(["mode", "auto"], ctx=ctx)
+    assert ctx.writes["auth_mode"] == "auto"
+    assert "Route now: unavailable" in text
+    assert "deducts plan credits" not in text  # auto never spends plan credits
 
 
 def test_mode_rejects_an_unknown_value():
@@ -217,7 +353,7 @@ def test_setup_wizard_stores_the_key_models_and_provider(monkeypatch):
     assert saved == {"HIGGSFIELD_API_KEY": "kid:secret"}
     # The API route's own ids — the wizard must not fall back to the CLI catalog.
     assert ctx.writes["image_model"] == "higgsfield-ai/soul/standard"
-    assert ctx.writes["video_model"] == "kling-video/v2.5-turbo/pro/text-to-video"
+    assert ctx.writes["video_model"] == "kling-video/v2.5-turbo/pro/text-to-video"  # index 0
     assert ("image_gen.provider", "higgsfield") in switched
     assert ("video_gen.provider", "higgsfield") in switched
     assert "kid:secret" not in text  # the key is only ever shown masked
@@ -236,21 +372,105 @@ def test_setup_wizard_cli_route_checks_the_binary(monkeypatch):
     )
     monkeypatch.setattr(commands, "_is_interactive", lambda: True)
 
-    class StubCLI:
-        @staticmethod
-        def find(path=""):
-            return "/usr/bin/higgsfield"
+    monkeypatch.setattr(PLUGIN.settings.shutil, "which", lambda name: "/usr/bin/higgsfield")
 
+    class StubCLI:
         def __init__(self, binary, timeout_s=1200):
             self.binary = binary
 
-        def logged_in(self):
-            return False
+        def readiness(self):
+            return PLUGIN.cli_runner.Readiness("not_ready", PLUGIN.cli_runner.WORKSPACE_FIX)
 
     monkeypatch.setattr(commands, "HiggsfieldCLI", StubCLI)
     ctx = make_ctx(auth_mode="auto")
     text = run(["setup"], ctx=ctx, interactive=True)
-    assert ctx.writes["auth_mode"] == "cli"
+    assert ctx.writes["auth_mode"] == "cli"  # stored explicitly: auto never means the CLI
     assert saved == {}
     assert "higgsfield auth login" in text
+    assert "host-wide" in text
     assert switched == []  # declined the provider switch
+
+
+def test_setup_wizard_on_auto_offers_the_api_catalog_after_storing_a_key(monkeypatch):
+    """The stored key is not visible to the secret scope yet; auto must still mean api."""
+    saved, switched = {}, []
+    _stub_hermes_cli(
+        monkeypatch,
+        choices=[2, 0, 0],  # auto, then the first image and video model
+        yes_no=[True, False],  # store a key, decline the provider switch
+        answer="kid:secret",
+        saved=saved,
+        switched=switched,
+    )
+    monkeypatch.setattr(commands, "_is_interactive", lambda: True)
+    monkeypatch.setattr(PLUGIN.settings.shutil, "which", lambda name: "/usr/bin/higgsfield")
+
+    class StubCLI:
+        def __init__(self, binary, timeout_s=1200):
+            self.binary = binary
+
+        def readiness(self):
+            return PLUGIN.cli_runner.Readiness("ready", "ok")
+
+    monkeypatch.setattr(commands, "HiggsfieldCLI", StubCLI)
+    ctx = make_ctx(auth_mode="auto")
+    text = run(["setup"], ctx=ctx, interactive=True)
+    assert ctx.writes["auth_mode"] == "auto"
+    assert saved == {"HIGGSFIELD_API_KEY": "kid:secret"}
+    assert ctx.writes["image_model"] in catalog.API_IMAGE_MODELS
+    assert ctx.writes["video_model"] in catalog.API_VIDEO_MODELS
+    assert "kid:secret" not in text
+
+
+def test_setup_wizard_on_auto_without_a_key_uses_neither_the_cli_nor_its_catalog(monkeypatch):
+    saved, switched = {}, []
+    _stub_hermes_cli(
+        monkeypatch, choices=[2, 0, 0], yes_no=[False, False], answer="", saved=saved, switched=switched
+    )
+    monkeypatch.setattr(commands, "_is_interactive", lambda: True)
+    monkeypatch.setattr(PLUGIN.settings.shutil, "which", lambda name: "/usr/bin/higgsfield")
+
+    class NoCLI:
+        def __init__(self, binary, timeout_s=1200):
+            raise AssertionError("auto must not probe the CLI")
+
+    monkeypatch.setattr(commands, "HiggsfieldCLI", NoCLI)
+    ctx = make_ctx(auth_mode="auto")
+    text = run(["setup"], ctx=ctx, interactive=True)
+    assert saved == {}
+    assert ctx.writes["auth_mode"] == "auto"
+    assert ctx.writes["image_model"] in catalog.API_IMAGE_MODELS
+    assert ctx.writes["video_model"] in catalog.API_VIDEO_MODELS
+    assert "mode cli" in text  # tells the user how to opt in to the CLI login
+
+
+def test_setup_cli_check_honours_cli_path(monkeypatch, tmp_path):
+    binary = tmp_path / "hf-custom"
+    binary.write_text("#!/bin/sh\n")
+    binary.chmod(0o755)
+    monkeypatch.setattr(PLUGIN.settings.shutil, "which", lambda name: None)
+    seen = []
+
+    class StubCLI:
+        def __init__(self, binary, timeout_s=1200):
+            seen.append(binary)
+
+        def readiness(self):
+            return PLUGIN.cli_runner.Readiness("ready", "ok")
+
+    monkeypatch.setattr(commands, "HiggsfieldCLI", StubCLI)
+    settings = PLUGIN.settings.Settings.load(
+        lambda key, default=None: {"cli_path": str(binary)}.get(key, default), use_secret_scope=False
+    )
+    assert "CLI found at" in commands._cli_check(settings)
+    assert seen == [str(binary)]
+    missing = PLUGIN.settings.Settings.load(
+        lambda key, default=None: {"cli_path": str(tmp_path / "nope")}.get(key, default),
+        use_secret_scope=False,
+    )
+    assert "cli_path" in commands._cli_check(missing)
+
+
+def test_the_wizard_masks_the_key_like_status_does():
+    assert PLUGIN.settings.mask_key("abcdefghij:secret") == "abcd…ij"
+    assert PLUGIN.settings.mask_key("abc:secret") == "ab…"

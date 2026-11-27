@@ -32,8 +32,14 @@ from agent.video_gen_provider import (
     success_response as video_success_response,
 )
 
-from .api_client import HiggsfieldAPI, extract_media, job_summary
-from .catalog import IMAGE, VIDEO, ModelSpec, catalog, default_model
+from .api_client import (
+    HiggsfieldAPI,
+    estimate_stand_in,
+    extract_media,
+    job_summary,
+    prepare_reference,
+)
+from .catalog import IMAGE, VIDEO, ModelSpec, catalog
 from .cli_runner import HiggsfieldCLI
 from .errors import HiggsfieldError
 from .settings import PROVIDER_NAME, Getter, Settings
@@ -41,9 +47,6 @@ from .settings import PROVIDER_NAME, Getter, Settings
 logger = logging.getLogger(__name__)
 
 DISPLAY_NAME = "Higgsfield"
-MAX_IMAGE_REFERENCES = 16  # gpt_image_2_5, the widest image model in the CLI
-API_MAX_VIDEO_SECONDS = 10
-CLI_MAX_VIDEO_SECONDS = 12
 
 # What the host's save helpers can raise when a result URL is not fetchable.
 # Falling back to the bare URL is better than failing a job that already ran.
@@ -52,6 +55,9 @@ _SAVE_FAILURES = (ValueError, OSError, RuntimeError, httpx.HTTPError)
 
 class _HiggsfieldBase:
     """Identity, availability and settings shared by both providers."""
+
+    #: ``image`` or ``video``; set by each provider class.
+    kind: str = IMAGE
 
     def __init__(self, get: Getter) -> None:
         self._get = get
@@ -67,8 +73,29 @@ class _HiggsfieldBase:
     def settings(self) -> Settings:
         return Settings.load(self._get)
 
+    def _resolve(self, settings: Settings, requested: str | None = None) -> ModelSpec:
+        """The model a call will use. ``default_model()``, ``capabilities()`` and
+        ``generate()`` all go through here, so the schema the host builds always
+        describes the model that will actually run."""
+        return settings.resolve_model(self.kind, requested)
+
+    def default_model(self) -> str | None:
+        """The model ``generate()`` runs when Hermes passes no model of ours.
+
+        Same order as ``generate()``: the host's ``<kind>_gen.model`` (when it is
+        in this route's catalog), else the plugin setting, else the route default.
+        The host builds the tool schema from ``<kind>_gen.model or
+        default_model()``; returning the bare route default here would describe
+        a different model than the one ``generate()`` runs.
+        """
+        return self._resolve(self.settings()).id
+
+    def list_models(self) -> list[dict[str, Any]]:
+        mode = self.settings().route_hint
+        return [spec.row() for spec in catalog(mode, self.kind).values()]
+
     def is_available(self) -> bool:
-        """Offline: a stored key or the binary on PATH. No network, no spawn."""
+        """Offline: a stored key, or the binary when ``auth_mode`` is ``cli``. No network, no spawn."""
         return self.settings().mode is not None
 
     def get_setup_schema(self) -> dict[str, Any]:
@@ -98,9 +125,11 @@ class _HiggsfieldBase:
         reason = self.settings().availability()[1]
         return _error(kind, reason, "auth_required", prompt, aspect, "")
 
-    def _reference_values(self, spec: ModelSpec, sources: list[str]) -> list[str]:
-        limit = spec.max_reference_images
-        return sources[:limit] if limit > 0 else []
+
+def _blank_prompt(kind: str, prompt: str, aspect_ratio: str, model: str) -> dict[str, Any]:
+    """Hermes' image tool rejects only ``""``; a whitespace-only prompt reaches us, and must stop here."""
+    return _error(kind, f"A prompt is required for {kind} generation.", "invalid_input",
+                  prompt, aspect_ratio, model)
 
 
 def _error(
@@ -141,31 +170,111 @@ def _text_only_message(mode: str, kind: str, spec: ModelSpec, modality: str) -> 
     return message
 
 
-def _guard_cost(settings: Settings, estimate: float | None, kind: str) -> None:
-    """Refuse a job priced above ``max_cost_usd`` (0 disables the check)."""
+def _guard_cost(
+    settings: Settings,
+    client: HiggsfieldAPI,
+    model_path: str,
+    payload: dict[str, Any],
+    kind: str,
+) -> None:
+    """Refuse a job priced above ``max_cost_usd`` (0 disables the check).
+
+    * a numeric ``usd`` above the cap → refuse;
+    * an answer without a numeric ``usd`` (``type: description``, per-second
+      pricing) → refuse too: the cap cannot be checked, and nothing has been
+      uploaded or submitted yet, so nothing is billed;
+    * the estimate call itself failing (network, 429/5xx) → refuse as well. The
+      user set a cap, so an unchecked job is not one they agreed to pay for;
+      nothing has been submitted, and a retry usually gets a price.
+    """
     cap = settings.max_cost_usd
-    if not cap or estimate is None:
+    if not cap:
         return
+    estimate = client.estimate(model_path, payload)
+    if estimate is None:
+        answer = client.last_estimate
+        if answer is None:
+            raise HiggsfieldError(
+                f"max_cost_usd is ${cap:.2f}, but the price check for {model_path} "
+                "failed, so the cap cannot be applied. Nothing was submitted, uploaded or billed.",
+                "cost_limit",
+                hint="Try again in a moment, or set max_cost_usd to 0 to skip the price check.",
+            )
+        pricing = str(answer.get("pricing_description") or "").strip()
+        raise HiggsfieldError(
+            f"max_cost_usd is ${cap:.2f}, but Higgsfield gave no USD estimate for "
+            f"{model_path}"
+            + (f"; its pricing is: {pricing}" if pricing else ".")
+            + " Nothing was submitted, uploaded or billed.",
+            "cost_limit",
+            hint=(
+                "Set max_cost_usd to 0 to turn the cap off for this model, or pick a "
+                "model the estimate endpoint prices in USD."
+            ),
+        )
     if estimate > cap:
         raise HiggsfieldError(
-            f"Estimated {kind} cost ${estimate:.2f} is above max_cost_usd ${cap:.2f}.",
+            f"Estimated {kind} cost ${estimate:.2f} is above max_cost_usd ${cap:.2f}. "
+            "Nothing was submitted, uploaded or billed.",
             "cost_limit",
             hint="Raise max_cost_usd in settings, or pick a cheaper model.",
         )
 
 
-def _status_url(job: dict[str, Any], model_path: str) -> str:
-    for key in ("status_url", "statusUrl", "poll_url"):
-        value = job.get(key)
-        if isinstance(value, str) and value:
-            return value
-    request_id = job.get("request_id") or job.get("id")
-    if isinstance(request_id, str) and request_id:
-        return f"/requests/{request_id}/status"
-    raise HiggsfieldError(
-        "Higgsfield accepted the job but returned no way to poll it.",
-        "invalid_response",
-    )
+def _source_problem(mode: str, kind: str, spec: ModelSpec, sources: list[str]) -> str:
+    """Why ``sources`` cannot go to ``spec`` (empty when they can).
+
+    Checked in ``generate()`` before anything is uploaded, spawned or sent, on
+    both routes.
+    """
+    if sources and "image" not in spec.modalities:
+        return _text_only_message(mode, kind, spec, "image")
+    too_many = spec.source_count_problem(len(sources))
+    if too_many:
+        return too_many
+    if not sources and "text" not in spec.modalities:
+        alternative = next(
+            (c.id for c in catalog(mode, kind).values() if "text" in c.modalities), ""
+        )
+        message = (
+            f"{spec.id} only works on a source image (edit / image-to-video) and "
+            "none was given. Pass image_url"
+        )
+        return message + (f", or switch to {alternative} for text-only prompts." if alternative else ".")
+    return ""
+
+
+def _attach_references(payload: dict[str, Any], spec: ModelSpec, urls: list[str]) -> None:
+    """Put source URLs under the field this model documents (``image_url`` or ``image_urls``)."""
+    if not urls:
+        return
+    if spec.reference_list:
+        payload[spec.reference_key] = list(urls)
+    else:
+        payload[spec.reference_key] = urls[0]
+
+
+def _price_then_attach(
+    settings: Settings,
+    client: HiggsfieldAPI,
+    spec: ModelSpec,
+    payload: dict[str, Any],
+    sources: list[str],
+    kind: str,
+) -> None:
+    """Check the references offline, price the job, and only then upload.
+
+    The estimate sees remote URLs as given and every local / ``data:`` reference
+    as :data:`ESTIMATE_PLACEHOLDER_URL` (see there for the live evidence that the
+    price does not depend on it). A refusal therefore leaves nothing uploaded,
+    submitted or billed.
+    """
+    prepared = [prepare_reference(value) for value in sources]
+    if settings.max_cost_usd:
+        priced = dict(payload)
+        _attach_references(priced, spec, [estimate_stand_in(ref) for ref in prepared])
+        _guard_cost(settings, client, spec.id, priced, kind)
+    _attach_references(payload, spec, [client.resolve_reference(ref) for ref in prepared])
 
 
 def _save(kind: str, url: str) -> str:
@@ -181,9 +290,34 @@ def _save(kind: str, url: str) -> str:
 
 
 def _extra(mode: str, spec: ModelSpec, job: dict[str, Any]) -> dict[str, Any]:
+    """Job id, route and model, plus ``cost_usd`` on the API route only.
+
+    The API reports USD (estimate, receipt, job body). The CLI prices in plan
+    credits with no verified USD ratio, so a ``cost``/``price``/``credits`` field
+    in its JSON must never be passed off as dollars.
+    """
     extra: dict[str, Any] = {"mode": mode, "route": mode, "model": spec.id}
-    extra.update(job_summary(job))
+    summary = job_summary(job)
+    if mode != "api":
+        summary.pop("cost_usd", None)
+    extra.update(summary)
     return extra
+
+
+#: Hermes' image ``resolution`` creative control is the enum ``["1K", "2K"]``
+#: (tools/image_generation_tool.py, ``_CREATIVE_CONTROL_PARAMS``).
+_HERMES_IMAGE_RESOLUTIONS = ("1k", "2k")
+
+
+def _takes_hermes_resolution(spec: ModelSpec) -> bool:
+    """Advertise ``resolution`` only for a model that has one of Hermes' values.
+
+    ``pick_resolution`` maps a value case-insensitively onto the model's enum, else
+    to the model's default. A model with no resolutions (``soul/standard``) or only
+    ``720p``/``1080p`` (Soul V2 on the API) would silently ignore 1K/2K, so it
+    does not offer the control; ``model_params`` can still set its own values.
+    """
+    return any(value.lower() in _HERMES_IMAGE_RESOLUTIONS for value in spec.resolutions)
 
 
 # -- image ------------------------------------------------------------------
@@ -192,20 +326,15 @@ def _extra(mode: str, spec: ModelSpec, job: dict[str, Any]) -> dict[str, Any]:
 class HiggsfieldImageProvider(_HiggsfieldBase, ImageGenProvider):
     """``image_generate`` on Higgsfield: text-to-image and reference editing."""
 
-    def list_models(self) -> list[dict[str, Any]]:
-        mode = self.settings().mode or "cli"
-        return [spec.row() for spec in catalog(mode, IMAGE).values()]
-
-    def default_model(self) -> str | None:
-        mode = self.settings().mode or "cli"
-        return default_model(mode, IMAGE)
+    kind = IMAGE
 
     def capabilities(self) -> dict[str, Any]:
-        spec = self.settings().resolve_model(IMAGE)
+        spec = self._resolve(self.settings())
         return {
             "modalities": list(spec.modalities),
-            "max_reference_images": spec.max_reference_images,
-            "creative_controls": ["resolution"],
+            # Hermes counts these on top of image_url; the catalog counts all inputs.
+            "max_reference_images": spec.extra_references,
+            "creative_controls": ["resolution"] if _takes_hermes_resolution(spec) else [],
         }
 
     def generate(
@@ -218,7 +347,9 @@ class HiggsfieldImageProvider(_HiggsfieldBase, ImageGenProvider):
         **kwargs: Any,
     ) -> dict[str, Any]:
         settings = self.settings()
-        spec = settings.resolve_model(IMAGE, kwargs.get("model"))
+        spec = self._resolve(settings, kwargs.get("model"))
+        if not (prompt or "").strip():
+            return _blank_prompt(IMAGE, prompt, aspect_ratio, spec.id)
         mode = settings.mode
         if mode is None:
             return self._unavailable(prompt, aspect_ratio, IMAGE)
@@ -227,15 +358,9 @@ class HiggsfieldImageProvider(_HiggsfieldBase, ImageGenProvider):
             kwargs.get("resolution") or settings.extra_params(spec).get("resolution")
         )
         sources = [value for value in (image_url, *(reference_image_urls or [])) if value]
-        if sources and "image" not in spec.modalities:
-            return _error(
-                IMAGE,
-                _text_only_message(mode, IMAGE, spec, "image"),
-                "invalid_input",
-                prompt,
-                aspect_ratio,
-                spec.id,
-            )
+        problem = _source_problem(mode, IMAGE, spec, sources)
+        if problem:
+            return _error(IMAGE, problem, "invalid_input", prompt, aspect_ratio, spec.id)
         try:
             job = (
                 self._api(settings, spec, prompt, aspect, resolution, sources)
@@ -264,22 +389,19 @@ class HiggsfieldImageProvider(_HiggsfieldBase, ImageGenProvider):
         resolution: str | None,
         sources: list[str],
     ) -> dict[str, Any]:
+        # generate() already refused more sources than the model takes.
+        wanted = sources[: spec.max_sources]
         client = HiggsfieldAPI(settings.api_key)
         try:
-            payload: dict[str, Any] = {"prompt": prompt, "aspect_ratio": aspect}
+            payload: dict[str, Any] = {"prompt": prompt}
+            if spec.aspect_ratios:
+                payload["aspect_ratio"] = aspect
             if resolution:
                 payload["resolution"] = resolution
             payload.update(settings.extra_params(spec))
-            refs = [client.reference_url(value) for value in self._reference_values(spec, sources)]
-            if refs:
-                # The console's edit models take one source image plus extras; the
-                # exact list key is unverified against the live API (see SPEC).
-                payload["image_url"] = refs[0]
-                if len(refs) > 1:
-                    payload["reference_image_urls"] = refs[1:]
-            _guard_cost(settings, client.estimate(spec.id, payload) if settings.max_cost_usd else None, IMAGE)
+            _price_then_attach(settings, client, spec, payload, wanted, IMAGE)
             job = client.submit(spec.id, payload)
-            final = client.poll(_status_url(job, spec.id), timeout_s=settings.image_timeout_s, kind=IMAGE)
+            final = client.poll(client.status_target(job), timeout_s=settings.image_timeout_s, kind=IMAGE)
             return {**final, "job_id": job_summary(job).get("job_id", "")}
         finally:
             client.close()
@@ -314,31 +436,29 @@ class HiggsfieldImageProvider(_HiggsfieldBase, ImageGenProvider):
 class HiggsfieldVideoProvider(_HiggsfieldBase, VideoGenProvider):
     """``video_generate`` on Higgsfield: text-to-video and image-to-video."""
 
-    def list_models(self) -> list[dict[str, Any]]:
-        mode = self.settings().mode or "cli"
-        return [spec.row() for spec in catalog(mode, VIDEO).values()]
-
-    def default_model(self) -> str | None:
-        mode = self.settings().mode or "cli"
-        return default_model(mode, VIDEO)
+    kind = VIDEO
 
     def capabilities(self) -> dict[str, Any]:
-        spec = self.settings().resolve_model(VIDEO)
+        spec = self._resolve(self.settings())
         durations = [value for value in spec.durations if value > 0]
-        low = spec.min_duration or (min(durations) if durations else 1)
-        high = max([spec.max_duration, *durations, low])
-        return {
+        caps: dict[str, Any] = {
             "modalities": list(spec.modalities),
             "aspect_ratios": list(spec.aspect_ratios),
             "resolutions": list(spec.resolutions),
-            "max_duration": high,
-            "min_duration": low,
             "supports_audio": spec.supports_audio,
             "supports_negative_prompt": spec.supports_negative_prompt,
             "supports_seed": spec.supports_seed,
             "supports_upscale": False,
-            "max_reference_images": spec.max_reference_images,
+            # Hermes counts these on top of image_url; the catalog counts all inputs.
+            "max_reference_images": spec.extra_references,
         }
+        if durations or spec.min_duration or spec.max_duration:
+            low = spec.min_duration or (min(durations) if durations else 1)
+            caps["min_duration"] = low
+            caps["max_duration"] = max([spec.max_duration, *durations, low])
+        # Neither: the endpoint documents no duration, so advertise none rather
+        # than a made-up "1-1 seconds" bound (Hermes then sets no min/max).
+        return caps
 
     def generate(
         self,
@@ -356,7 +476,9 @@ class HiggsfieldVideoProvider(_HiggsfieldBase, VideoGenProvider):
         **kwargs: Any,
     ) -> dict[str, Any]:
         settings = self.settings()
-        spec = settings.resolve_model(VIDEO, model)
+        spec = self._resolve(settings, model)
+        if not (prompt or "").strip():
+            return _blank_prompt(VIDEO, prompt, aspect_ratio, spec.id)
         mode = settings.mode
         if mode is None:
             return self._unavailable(prompt, aspect_ratio, VIDEO)
@@ -364,15 +486,9 @@ class HiggsfieldVideoProvider(_HiggsfieldBase, VideoGenProvider):
         picked_resolution = spec.pick_resolution(resolution)
         seconds = spec.clamp_duration(duration)
         sources = [value for value in (image_url, *(reference_image_urls or [])) if value]
-        if sources and "image" not in spec.modalities:
-            return _error(
-                VIDEO,
-                _text_only_message(mode, VIDEO, spec, "image"),
-                "invalid_input",
-                prompt,
-                aspect_ratio,
-                spec.id,
-            )
+        problem = _source_problem(mode, VIDEO, spec, sources)
+        if problem:
+            return _error(VIDEO, problem, "invalid_input", prompt, aspect_ratio, spec.id)
         request = {
             "prompt": prompt,
             "aspect_ratio": aspect,
@@ -407,30 +523,27 @@ class HiggsfieldVideoProvider(_HiggsfieldBase, VideoGenProvider):
     def _api(
         self, settings: Settings, spec: ModelSpec, request: dict[str, Any]
     ) -> dict[str, Any]:
+        given = [request.get("image_url"), *(request.get("reference_image_urls") or [])]
+        wanted = [value for value in given if value][: spec.max_sources]
         client = HiggsfieldAPI(settings.api_key)
         try:
             payload: dict[str, Any] = {"prompt": request["prompt"]}
-            if request.get("aspect_ratio"):
+            # Only fields the endpoint documents: Kling 2.5 / Hailuo 2.3 have no
+            # aspect_ratio, and Hailuo Standard has no resolution.
+            if request.get("aspect_ratio") and spec.aspect_ratios:
                 payload["aspect_ratio"] = request["aspect_ratio"]
             if request.get("duration"):
                 payload["duration"] = request["duration"]
-            if request.get("resolution"):
+            if request.get("resolution") and spec.resolutions:
                 payload["resolution"] = request["resolution"]
             if request.get("negative_prompt") and spec.supports_negative_prompt:
                 payload["negative_prompt"] = request["negative_prompt"]
             if request.get("seed") is not None and spec.supports_seed:
                 payload["seed"] = request["seed"]
             payload.update(settings.extra_params(spec))
-            if request.get("image_url"):
-                refs = [request["image_url"], *(request.get("reference_image_urls") or [])]
-                payload["image_url"] = client.reference_url(refs[0])
-                if len(refs) > 1:
-                    payload["reference_image_urls"] = [
-                        client.reference_url(value) for value in refs[1:]
-                    ]
-            _guard_cost(settings, client.estimate(spec.id, payload) if settings.max_cost_usd else None, VIDEO)
+            _price_then_attach(settings, client, spec, payload, wanted, VIDEO)
             job = client.submit(spec.id, payload)
-            return client.poll(_status_url(job, spec.id), timeout_s=settings.video_timeout_s, kind=VIDEO)
+            return client.poll(client.status_target(job), timeout_s=settings.video_timeout_s, kind=VIDEO)
         finally:
             client.close()
 

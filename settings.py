@@ -2,8 +2,10 @@
 
 Two rules shape this module:
 
-* the resolved *route* (``api`` or ``cli``) is decided offline — a present key
-  first, then the binary on ``PATH`` — so ``is_available()`` never dials out;
+* the resolved *route* (``api`` or ``cli``) is decided offline, so
+  ``is_available()`` never dials out: ``auto`` is the API route when a key is
+  present and unavailable otherwise; the CLI route (a host-wide login) runs only
+  when ``auth_mode`` is ``cli`` (catalog rule 11);
 * a model id is only meaningful inside the route it came from, so every lookup
   goes through :mod:`catalog` and an unknown id (an OpenRouter slug under
   ``image_gen.model``) falls back to the route default instead of being sent.
@@ -19,9 +21,9 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
-from agent.secret_scope import get_secret_str
+from agent.secret_scope import UnscopedSecretError, get_secret_str
 
-from .catalog import IMAGE, ModelSpec, catalog, default_model
+from .catalog import IMAGE, VIDEO, ModelSpec, catalog, default_model
 
 API_KEY_ENV = "HIGGSFIELD_API_KEY"
 DEFAULT_BINARY = "higgsfield"
@@ -43,6 +45,13 @@ def _as_dict(value: Any) -> dict[str, Any]:
     return dict(value) if isinstance(value, Mapping) else {}
 
 
+#: Said wherever the CLI route is offered or chosen (catalog rule 11).
+CLI_LOGIN_SCOPE = (
+    "The CLI login is host-wide: every Hermes profile on this machine shares it, "
+    "and it is not profile-scoped."
+)
+
+
 @dataclass(frozen=True)
 class Settings:
     """One snapshot of the plugin's settings. Cheap to rebuild; never cached."""
@@ -57,6 +66,13 @@ class Settings:
     cli_timeout_s: float = 1200.0
     cli_path: str = ""
     model_params: Mapping[str, Any] = field(default_factory=dict)
+    #: Set when the secret scope refused the key read (multiplexed gateway with no
+    #: profile scope). The route is then unknown, never silently the CLI.
+    secret_error: str = ""
+    #: Hermes' own ``image_gen.model`` / ``video_gen.model``. When the id belongs to
+    #: the active route's catalog it beats the plugin setting (see resolve_model).
+    host_image_model: str = ""
+    host_video_model: str = ""
 
     # -- construction -------------------------------------------------------
 
@@ -65,9 +81,11 @@ class Settings:
         """Build from ``get``; the key also comes from the secret scope by default."""
         mode = str(get("auth_mode", "auto") or "auto").strip().lower()
         raw_params = _as_dict(get("model_params", {}))
+        api_key, secret_error = _api_key(use_secret_scope)
         return cls(
             auth_mode=mode if mode in MODES else "auto",
-            api_key=_api_key(use_secret_scope),
+            api_key=api_key,
+            secret_error=secret_error,
             image_model=str(get("image_model", "") or "").strip(),
             video_model=str(get("video_model", "") or "").strip(),
             max_cost_usd=max(0.0, _as_float(get("max_cost_usd", 0.0), 0.0)),
@@ -76,6 +94,8 @@ class Settings:
             cli_timeout_s=max(60.0, _as_float(get("cli_timeout_s", 1200.0), 1200.0)),
             cli_path=str(get("cli_path", "") or "").strip(),
             model_params=raw_params,
+            host_image_model=_host_model(IMAGE),
+            host_video_model=_host_model(VIDEO),
         )
 
     # -- route --------------------------------------------------------------
@@ -86,9 +106,14 @@ class Settings:
 
     @property
     def binary(self) -> str | None:
-        """Absolute path to the CLI, or ``None``. ``shutil.which`` only: no spawn."""
+        """Absolute path to the CLI, or ``None``. ``shutil.which`` only: no spawn.
+
+        ``cli_path`` comes back expanded and resolved (``~``, relative to the
+        working directory, symlinks): the CLI is spawned without a shell, so the
+        path that passed the check has to be the one that runs.
+        """
         if self.cli_path:
-            return self.cli_path if _is_executable(self.cli_path) else None
+            return _executable_path(self.cli_path)
         return shutil.which(DEFAULT_BINARY)
 
     @property
@@ -98,6 +123,13 @@ class Settings:
 
     def availability(self) -> tuple[str | None, str]:
         """``(mode, reason)`` — the reason is the fix line shown by ``status``."""
+        if self.secret_error and self.auth_mode != "cli":
+            # Falling back to the CLI here would bill a host-wide CLI login that may
+            # belong to another profile; only an explicit `cli` choice may use it.
+            return None, (
+                f"Secret scope unavailable: {self.secret_error} Not falling back to "
+                "the CLI route; set auth_mode to cli to use the CLI login on purpose."
+            )
         if self.auth_mode == "api":
             if self.has_key:
                 return "api", "API mode (forced): key present."
@@ -115,26 +147,68 @@ class Settings:
             )
         if self.has_key:
             return "api", "Auto: API key present."
+        # Catalog rule 11: auto never falls back to the CLI. Its login is not this
+        # profile's credential, so using (and billing) it is an explicit choice.
         if self.binary:
-            return "cli", f"Auto: no key, using the CLI at {self.binary}."
+            return None, (
+                f"Auto: no API key stored, so nothing runs. A Higgsfield CLI was found at "
+                f"{self.binary}; `hermes higgsfield mode cli` (or `/higgsfield mode cli`) "
+                f"uses that CLI's login. {CLI_LOGIN_SCOPE} Or store a key with "
+                "`hermes higgsfield setup`."
+            )
         return None, (
             "Nothing configured: no API key and no `higgsfield` binary. Run "
             "`hermes higgsfield setup`."
         )
+
+    @property
+    def route_hint(self) -> str:
+        """The route whose catalog applies: the active one, else the one configured.
+
+        ``auto`` only ever runs the API route, so an unavailable ``auto`` (no key
+        yet) shows the API catalog; only ``auth_mode: cli`` means the CLI catalog.
+        """
+        return self.mode or ("cli" if self.auth_mode == "cli" else "api")
 
     # -- models -------------------------------------------------------------
 
     def resolve_model(
         self, kind: str, requested: str | None = None, *, route: str | None = None
     ) -> ModelSpec:
-        """Plugin setting > the tool's configured model (when it is ours) > default."""
-        mode = route or self.mode or "cli"
+        """The model a call runs. First hit wins, each only if it is in this route's catalog:
+
+        1. ``requested``: the model Hermes passed to ``generate()``;
+        2. the host's ``<kind>_gen.model`` (what ``hermes tools`` writes);
+        3. the plugin setting ``<kind>_model``;
+        4. the route default.
+
+        Hermes calls ``generate(model=<kind>_gen.model or default_model())`` and
+        builds the tool schema from that same id, so the host's choice has to win
+        here too, or the schema would describe one model while another one runs.
+        Without ``requested`` (``capabilities()``, ``default_model()``, ``status``)
+        the same order applies from step 2, so all three agree. A foreign id (an
+        OpenRouter or FAL slug) is skipped, never sent.
+        """
+        mode = route or self.route_hint
         models = catalog(mode, kind)
-        for candidate in (self._configured(kind), requested):
+        for candidate in (requested, self.host_model(kind), self._configured(kind)):
             name = (candidate or "").strip()
             if name and name in models:
                 return models[name]
         return models[default_model(mode, kind)]
+
+    def host_model(self, kind: str) -> str:
+        """Hermes' ``<kind>_gen.model`` as read at load time (may be a foreign id)."""
+        return self.host_image_model if kind == IMAGE else self.host_video_model
+
+    def host_override(self, kind: str, *, route: str | None = None) -> str:
+        """The host's ``<kind>_gen.model`` when it is in this route's catalog, else ``""``.
+
+        Such an id takes precedence over the plugin's ``<kind>_model`` setting.
+        """
+        mode = route or self.route_hint
+        name = self.host_model(kind).strip()
+        return name if name and name in catalog(mode, kind) else ""
 
     def _configured(self, kind: str) -> str:
         return self.image_model if kind == IMAGE else self.video_model
@@ -149,35 +223,58 @@ class Settings:
 
     def masked_key(self) -> str:
         """``abcd…wxyz`` for status output. Never the full key."""
-        key = self.api_key
-        if not key:
-            return "(none)"
-        key_id = key.split(":", 1)[0]
-        if len(key_id) <= 6:
-            return f"{key_id[:2]}…"
-        return f"{key_id[:4]}…{key_id[-2:]}"
+        return mask_key(self.api_key) if self.api_key else "(none)"
 
 
-def _api_key(use_secret_scope: bool) -> str:
-    """The API key, read only through the secret scope (never from a config file).
+def mask_key(value: str) -> str:
+    """Show only a few characters of the key id; never the secret half."""
+    key_id = (value or "").split(":", 1)[0]
+    if len(key_id) <= 6:
+        return f"{key_id[:2]}…"
+    return f"{key_id[:4]}…{key_id[-2:]}"
+
+
+def _api_key(use_secret_scope: bool) -> tuple[str, str]:
+    """``(key, error)``: the API key, read only through the secret scope.
 
     ``config_schema`` declares the key as a ``secret``, which Hermes stores in the
     profile's ``.env`` and exposes through ``get_secret``; reading it any other way
-    would put a credential in plaintext config (catalog rule 11).
+    would put a credential in plaintext config (catalog rule 11). Only Hermes'
+    ``UnscopedSecretError`` (a multiplexed session with no profile scope) is
+    caught, and it is reported instead of being read as "no key"; any other
+    failure is a real bug and propagates.
     """
     if not use_secret_scope:
-        return ""
+        return "", ""
     try:
-        return get_secret_str(API_KEY_ENV).strip()
-    except Exception:  # noqa: BLE001 - an unscoped/multiplexed session must not break loading
+        return (get_secret_str(API_KEY_ENV) or "").strip(), ""
+    except UnscopedSecretError as exc:
+        return "", str(exc) or "no profile secret scope is active"
+
+
+def _host_model(kind: str) -> str:
+    """Hermes' ``<kind>_gen.model`` (read-only, cached by Hermes), or ``""``.
+
+    The same public helpers the bundled image/video plugins use. A missing or
+    unreadable config only means "no host preference", never a failed load.
+    """
+    try:
+        from hermes_cli.config import cfg_get, load_config_readonly
+
+        value = cfg_get(load_config_readonly(), f"{kind}_gen", "model")
+    except Exception:  # noqa: BLE001 - optional context; any config error = no preference
         return ""
+    return value.strip() if isinstance(value, str) else ""
 
 
-def _is_executable(path: str) -> bool:
+def _executable_path(path: str) -> str | None:
+    """``path`` expanded and resolved when it is an executable file, else ``None``."""
     from pathlib import Path
 
     try:
-        candidate = Path(path).expanduser()
-        return candidate.is_file() and candidate.stat().st_mode & 0o111 != 0
-    except OSError:
-        return False
+        candidate = Path(path).expanduser().resolve()
+        if candidate.is_file() and candidate.stat().st_mode & 0o111 != 0:
+            return str(candidate)
+    except (OSError, RuntimeError):  # unreadable, or a symlink loop
+        return None
+    return None

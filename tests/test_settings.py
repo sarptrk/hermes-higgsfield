@@ -21,11 +21,24 @@ def test_auto_prefers_the_key(getter, tmp_path, monkeypatch):
     assert "key present" in settings.availability()[1]
 
 
-def test_auto_falls_back_to_the_binary(getter, monkeypatch):
+def test_auto_without_a_key_never_uses_the_cli_login(getter, monkeypatch):
+    """SF4 / catalog rule 11: the host-wide CLI login is opt-in (auth_mode cli) only."""
+    monkeypatch.setattr(settings_mod.shutil, "which", lambda name: "/usr/bin/higgsfield")
+    mode, reason = _settings(getter).availability()
+    assert mode is None
+    assert "/usr/bin/higgsfield" in reason
+    assert "`hermes higgsfield mode cli`" in reason and "`/higgsfield mode cli`" in reason
+    assert "host-wide" in reason and "every Hermes profile on this machine" in reason
+    assert "not profile-scoped" in reason
+
+
+def test_auto_without_a_key_has_the_api_catalog(getter, monkeypatch):
+    """Unavailable auto shows the models it would run once a key is stored."""
     monkeypatch.setattr(settings_mod.shutil, "which", lambda name: "/usr/bin/higgsfield")
     settings = _settings(getter)
-    assert settings.mode == "cli"
-    assert "/usr/bin/higgsfield" in settings.availability()[1]
+    assert settings.route_hint == "api"
+    assert settings.resolve_model("image").id == catalog.API_DEFAULT_IMAGE
+    assert _settings(getter, auth_mode="cli").route_hint == "cli"
 
 
 def test_nothing_configured_is_unavailable(getter, monkeypatch):
@@ -58,6 +71,33 @@ def test_cli_path_setting_must_be_executable(getter, tmp_path):
     assert settings.binary == str(binary)
 
 
+def _executable(path):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("#!/bin/sh\n")
+    path.chmod(0o755)
+    return path
+
+
+def test_a_home_relative_cli_path_is_returned_expanded(getter, tmp_path, monkeypatch):
+    """SF3: a "~" path passes the check, so it must also be spawnable (no shell expands it)."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    binary = _executable(tmp_path / "bin" / "higgsfield")
+    settings = _settings(getter, auth_mode="cli", cli_path="~/bin/higgsfield")
+    assert settings.binary == str(binary.resolve())
+    assert settings.availability() == ("cli", f"CLI mode (forced): {binary.resolve()}.")
+
+
+def test_a_relative_cli_path_is_returned_absolute(getter, tmp_path, monkeypatch):
+    binary = _executable(tmp_path / "tools" / "higgsfield")
+    link = tmp_path / "hf-link"
+    link.symlink_to(binary)
+    monkeypatch.chdir(tmp_path)
+    assert _settings(getter, auth_mode="cli", cli_path="tools/higgsfield").binary == str(
+        binary.resolve()
+    )
+    assert _settings(getter, auth_mode="cli", cli_path="hf-link").binary == str(binary.resolve())
+
+
 def test_unknown_auth_mode_falls_back_to_auto(getter):
     assert _settings(getter, auth_mode="mcp").auth_mode == "auto"
 
@@ -69,24 +109,42 @@ def test_timeouts_are_floored_and_coerced(getter):
     assert settings.max_cost_usd == 0.0
 
 
-def test_plugin_setting_wins_over_the_tool_model(getter):
-    get = getter(
-        {
-            "auth_mode": "cli",
-            "cli_path": "",
-            "image_model": "nano_banana_2",
-            "video_model": "kling3_0",
-        }
+def _cli_settings(getter, monkeypatch, host_image="", **values):
+    monkeypatch.setattr(settings_mod, "_host_model", lambda kind: host_image if kind == "image" else "")
+    return settings_mod.Settings.load(getter({"auth_mode": "cli", **values}), use_secret_scope=False)
+
+
+def test_the_requested_model_beats_the_host_model_and_the_plugin_setting(getter, monkeypatch):
+    settings = _cli_settings(getter, monkeypatch, host_image="seedream_v4_5", image_model="nano_banana_2")
+    assert settings.resolve_model("image", "gpt_image_2_5").id == "gpt_image_2_5"
+
+
+def test_the_host_model_beats_the_plugin_setting(getter, monkeypatch):
+    # B1: Hermes passes `<kind>_gen.model` to generate() and builds the schema from it.
+    settings = _cli_settings(getter, monkeypatch, host_image="seedream_v4_5", image_model="nano_banana_2")
+    assert settings.resolve_model("image").id == "seedream_v4_5"
+    assert settings.host_override("image") == "seedream_v4_5"
+
+
+def test_foreign_requested_and_host_ids_fall_through_to_the_plugin_setting(getter, monkeypatch):
+    settings = _cli_settings(
+        getter, monkeypatch, host_image="fal-ai/flux-2-pro", image_model="nano_banana_2"
     )
-    settings = settings_mod.Settings.load(get, use_secret_scope=False)
-    assert settings.resolve_model("image", "gpt_image_2_5").id == "nano_banana_2"
-    assert settings.resolve_model("video", "seedance_2_5").id == "kling3_0"
+    assert settings.resolve_model("image", "google/gemini-2.5-flash-image").id == "nano_banana_2"
+    assert settings.host_override("image") == ""  # a foreign host id never overrides
 
 
 def test_tool_model_used_only_when_empty_setting(getter):
     get = getter({"auth_mode": "cli"})
     settings = settings_mod.Settings.load(get, use_secret_scope=False)
     assert settings.resolve_model("image", "seedream_v4_5").id == "seedream_v4_5"
+
+
+def test_the_host_model_stands_in_when_no_model_is_requested(getter, monkeypatch):
+    monkeypatch.setattr(settings_mod, "_host_model", lambda kind: "seedream_v4_5" if kind == "image" else "")
+    settings = settings_mod.Settings.load(getter({"auth_mode": "cli"}), use_secret_scope=False)
+    assert settings.resolve_model("image").id == "seedream_v4_5"
+    assert settings.resolve_model("video").id == catalog.CLI_DEFAULT_VIDEO
 
 
 def test_foreign_model_id_is_ignored(getter):
@@ -124,6 +182,69 @@ def test_the_key_is_read_only_from_the_secret_scope(getter, monkeypatch):
     monkeypatch.setattr(settings_mod, "get_secret_str", lambda name: "kid:fromscope")
     assert settings_mod.Settings.load(get).api_key == "kid:fromscope"
     assert settings_mod.Settings.load(get, use_secret_scope=False).api_key == ""
+
+
+def test_a_config_api_key_is_ignored_even_when_the_getter_returns_it(monkeypatch):
+    # The conftest getter pops ``api_key`` into the secret scope; this one does
+    # not, so a config-file key really is offered to Settings.load.
+    values = {"auth_mode": "api", "api_key": "kid:fromconfigfile"}
+    monkeypatch.setattr(settings_mod, "get_secret_str", lambda name: "")
+    settings = settings_mod.Settings.load(lambda key, default=None: values.get(key, default))
+    assert settings.api_key == ""
+    assert settings.mode is None
+
+
+def _unscoped(name, *args):
+    from agent.secret_scope import UnscopedSecretError
+
+    raise UnscopedSecretError(name, "test: no scope installed")
+
+
+@pytest.mark.parametrize("auth_mode", ["auto", "api"])
+def test_an_unscoped_secret_never_falls_back_to_the_cli(getter, monkeypatch, auth_mode):
+    get = getter({"auth_mode": auth_mode})
+    monkeypatch.setattr(settings_mod, "get_secret_str", _unscoped)
+    monkeypatch.setattr(settings_mod.shutil, "which", lambda name: "/usr/bin/higgsfield")
+    settings = settings_mod.Settings.load(get)
+    mode, reason = settings.availability()
+    assert mode is None  # not "cli": that login may bill another profile's plan
+    assert "secret scope unavailable" in reason.lower()
+    assert "hermes gateway restart" in reason  # Hermes' own actionable sentence
+
+
+def test_an_unscoped_secret_still_allows_a_forced_cli_route(getter, monkeypatch):
+    get = getter({"auth_mode": "cli"})
+    monkeypatch.setattr(settings_mod, "get_secret_str", _unscoped)
+    monkeypatch.setattr(settings_mod.shutil, "which", lambda name: "/usr/bin/higgsfield")
+    assert settings_mod.Settings.load(get).mode == "cli"
+
+
+def test_other_secret_errors_are_not_swallowed(getter, monkeypatch):
+    get = getter({})
+
+    def broken(name, *args):
+        raise RuntimeError("secret backend exploded")
+
+    monkeypatch.setattr(settings_mod, "get_secret_str", broken)
+    with pytest.raises(RuntimeError, match="exploded"):
+        settings_mod.Settings.load(get)
+
+
+def test_a_cli_path_that_cannot_be_stat_ed_is_not_a_binary(getter, tmp_path, monkeypatch):
+    import pathlib
+
+    binary = tmp_path / "higgsfield"
+    binary.write_text("#!/bin/sh\n")
+    binary.chmod(0o755)
+    monkeypatch.setattr(pathlib.Path, "is_file", lambda self: True)
+
+    def denied(self, *args, **kwargs):
+        raise PermissionError("stat denied")
+
+    monkeypatch.setattr(pathlib.Path, "stat", denied)
+    settings = _settings(getter, auth_mode="cli", cli_path=str(binary))
+    assert settings.binary is None
+    assert settings.mode is None
 
 
 @pytest.mark.parametrize("kind", ["image", "video"])

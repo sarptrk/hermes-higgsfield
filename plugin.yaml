@@ -13,49 +13,49 @@ config_schema:
     choices: [auto, api, cli]
     default: auto
     label: "Auth mode"
-    description: "auto follows the credentials it finds: API key first, else the higgsfield CLI. Force api or cli to pin one route."
+    description: "auto uses the API key if present, else reports the plugin unavailable; it never falls back to the higgsfield CLI. cli uses the CLI's own login, which is host-wide (shared by every Hermes profile on this machine, not profile-scoped), so it must be chosen explicitly. If Hermes' secret scope is unavailable, auto and api report the route unavailable; a forced cli still works."
   api_key:
     type: secret
     env: HIGGSFIELD_API_KEY
     label: "Higgsfield API key"
-    description: "Cloud API credential in the form key_id:key_secret, from console.higgsfield.ai. Only needed for API mode."
+    description: "Cloud API credential in the form key_id:key_secret, from console.higgsfield.ai. Needed for API mode; read through Hermes secret scope."
   image_model:
     type: str
     default: ""
     label: "Image model"
-    description: "Model id from the active route's catalog. Empty = the route default. `hermes higgsfield models image` lists the ids."
+    description: "Model id from the active route's catalog. Hermes image_gen.model wins when it names a model of this route; empty = the route default. `hermes higgsfield models image` lists the ids."
   video_model:
     type: str
     default: ""
     label: "Video model"
-    description: "Model id from the active route's catalog. Empty = the route default. `hermes higgsfield models video` lists the ids."
+    description: "Model id from the active route's catalog. Hermes video_gen.model wins when it names a model of this route; empty = the route default. `hermes higgsfield models video` lists the ids."
   max_cost_usd:
     type: float
     default: 0.0
     label: "Max cost per generation (USD, API route only)"
-    description: "Refuse a generation whose estimate is above this. 0 disables the check. API mode estimates in USD; CLI mode compares the same way when a dollar/credit ratio is available."
+    description: "API route only; a per-generation cap, not a session budget. Before uploading or submitting anything, the plugin asks POST /estimate/<model> (local reference images are priced as a placeholder URL). It refuses (nothing uploaded, submitted or billed) when the estimate is above this, has no USD figure (e.g. Kling 2.5 Turbo), or the estimate call fails. 0 disables the check and makes no estimate call. The CLI route has no cap."
   image_timeout_s:
     type: float
     default: 300.0
     label: "Image deadline (seconds)"
-    description: "How long to poll a submitted image before giving up."
+    description: "API route: hard limit for polling a submitted image; each status request and retry pause is capped by the time left (minimum 30)."
   video_timeout_s:
     type: float
     default: 900.0
     label: "Video deadline (seconds)"
-    description: "How long to poll a submitted video before giving up."
+    description: "API route: hard limit for polling a submitted video, like image_timeout_s (minimum 30)."
   cli_timeout_s:
     type: float
     default: 1200.0
     label: "CLI deadline (seconds)"
-    description: "Hard limit for one `higgsfield generate create ... --wait` subprocess."
+    description: "CLI route: hard limit for one `higgsfield generate create ... --wait` subprocess (minimum 60)."
   cli_path:
     type: str
     default: ""
     label: "higgsfield binary"
-    description: "Path to the CLI. Empty = look it up on PATH."
+    description: "Path to the CLI; ~ and relative paths are expanded to an absolute path. Empty = look it up on PATH. Honoured by generation, status and the setup wizard."
   model_params:
     type: dict
     default: {}
     label: "Per-model parameters"
-    description: "Extra flags per model id, e.g. {\"kling3_0\": {\"mode\": \"pro\"}}. Only flags the model documents are passed through."
+    description: "Extra flags per model id, e.g. {\"kling3_0\": {\"mode\": \"pro\"}}. Sent as given and not validated; a flag the model does not accept is rejected by the service or the CLI."

@@ -5,7 +5,19 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
-from _bootstrap import PLUGIN
+
+try:
+    from _bootstrap import PLUGIN
+except pytest.skip.Exception:
+    # Hermes Agent is not available: every test module imports ``_bootstrap``
+    # itself and is skipped with the reason, so the fixtures below never run.
+    PLUGIN = None
+
+
+def pytest_sessionfinish(session, exitstatus):
+    """Without Hermes every module is skipped; that is a clean skip, not "no tests" (5)."""
+    if PLUGIN is None and exitstatus == pytest.ExitCode.NO_TESTS_COLLECTED:
+        session.exitstatus = pytest.ExitCode.OK
 
 
 @pytest.fixture(scope="session")
@@ -30,6 +42,24 @@ def modules():
 def no_live_secret(monkeypatch):
     """Never read the operator's real API key while testing."""
     monkeypatch.setattr(PLUGIN.settings, "get_secret_str", lambda name: "")
+    return None
+
+
+@pytest.fixture(autouse=True)
+def no_host_config(monkeypatch):
+    """Never read the operator's real config.yaml: no host image/video model by default."""
+    monkeypatch.setattr(PLUGIN.settings, "_host_model", lambda kind: "", raising=False)
+    return None
+
+
+@pytest.fixture(autouse=True)
+def no_real_cli_probe(monkeypatch):
+    """``status`` probes the CLI; a test must never spawn the real binary for it."""
+    monkeypatch.setattr(
+        PLUGIN.commands,
+        "_cli_readiness_line",
+        lambda settings: "unknown — not probed in tests",
+    )
     return None
 
 

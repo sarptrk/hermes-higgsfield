@@ -17,7 +17,7 @@ from typing import Any
 
 from .catalog import IMAGE, VIDEO, ModelSpec, catalog
 from .cli_runner import HiggsfieldCLI
-from .settings import API_KEY_ENV, MODES, Getter, Settings
+from .settings import API_KEY_ENV, CLI_LOGIN_SCOPE, MODES, Getter, Settings, mask_key
 
 PLUGIN_KEY = "higgsfield"
 DISCLAIMER = (
@@ -25,7 +25,6 @@ DISCLAIMER = (
     "Unlimited and free generations apply only on higgsfield.ai web. "
     "Higgsfield Developer Terms apply; you are responsible for what the agent generates."
 )
-_VERBS = ("setup", "status", "models", "model", "mode", "help")
 _CONSOLE_URL = "https://console.higgsfield.ai"
 
 
@@ -89,9 +88,9 @@ def dispatch(
     """Run one verb and return the text to show (never prints, never raises)."""
     verb = (argv[0] if argv else "status").strip().lower()
     rest = [part for part in argv[1:] if part]
-    settings = Settings.load(get)
     if verb in ("help", "-h", "--help"):
-        return _help_text()
+        return _help_text()  # needs no settings, so it works even when they cannot load
+    settings = Settings.load(get)
     if verb == "status":
         return _status_text(settings)
     if verb == "models":
@@ -131,7 +130,8 @@ def _status_text(settings: Settings) -> str:
         f"video {int(settings.video_timeout_s)}s, CLI {int(settings.cli_timeout_s)}s"
     )
     if mode == "cli":
-        lines += ["", DISCLAIMER]
+        lines.append(f"CLI login: {_cli_readiness_line(settings)}")
+        lines += ["", DISCLAIMER, CLI_LOGIN_SCOPE]
     configured = _configured_providers()
     if configured:
         lines += [
@@ -145,7 +145,7 @@ def _status_text(settings: Settings) -> str:
 def _models_text(settings: Settings, kind: str) -> str:
     if kind and kind not in (IMAGE, VIDEO):
         return f"Unknown kind {kind!r}; use `image` or `video`."
-    mode = settings.mode or "cli"
+    mode = settings.route_hint
     lines = [f"{kind or 'all'} models for the {mode} route", ""]
     for one in ([kind] if kind else [IMAGE, VIDEO]):
         lines.append(f"{one.title()}:")
@@ -166,7 +166,9 @@ def _model_line(spec: ModelSpec, settings: Settings) -> str:
         bits.append(spec.speed)
     features = []
     if "image" in spec.modalities:
-        features.append(f"{spec.max_reference_images} refs")
+        # Hermes' tool schema counts references on top of ``image_url``.
+        extra = spec.extra_references
+        features.append(f"image_url + {extra} refs" if extra else "image_url only")
     if spec.supports_audio:
         features.append("audio")
     if spec.supports_negative_prompt:
@@ -187,16 +189,35 @@ def _model_text(settings: Settings, rest: Sequence[str], ctx: Any) -> str:
     kind, model_id = rest[0].lower(), rest[1]
     if kind not in (IMAGE, VIDEO):
         return f"✗ Unknown kind {kind!r}; use `image` or `video`."
-    mode = settings.mode or "cli"
+    mode = settings.route_hint
     models = catalog(mode, kind)
     if model_id not in models:
         known = ", ".join(sorted(models))
         return f"✗ {model_id!r} is not a {mode} {kind} model. Known ids: {known}."
     ctx.set_config(f"{kind}_model", model_id)
     spec = models[model_id]
-    return (
+    text = (
         f"✓ {kind.title()} model set to {spec.id} — {spec.display} ({mode} route).\n"
         "Takes effect on the next generation; no restart needed."
+    )
+    note = _host_model_note(settings, kind, model_id, mode)
+    return f"{text}\n{note}" if note else text
+
+
+def _host_model_note(settings: Settings, kind: str, chosen: str, route: str) -> str:
+    """One line when Hermes' ``<kind>_gen.model`` names another model of ours.
+
+    That id wins over the plugin's ``<kind>_model`` (Hermes passes it to
+    ``generate()``), so the user must hear that their pick will not run. The
+    plugin never writes ``<kind>_gen.model`` itself.
+    """
+    host = settings.host_override(kind, route=route)
+    if not host or host == chosen:
+        return ""
+    return (
+        f"Note: Hermes' {kind}_gen.model is {host} (set via `hermes tools`) and takes "
+        f"precedence over this setting. To run {chosen}, pick it in `hermes tools` → "
+        f"{kind.title()} Generation, or run `hermes config set {kind}_gen.model {chosen}`."
     )
 
 
@@ -211,8 +232,8 @@ def _mode_text(settings: Settings, rest: Sequence[str], ctx: Any) -> str:
     settings = Settings.load(ctx.get_config)
     mode, reason = settings.availability()
     lines = [f"✓ auth_mode set to {name}.", f"Route now: {mode or 'unavailable'} — {reason}"]
-    if name in ("cli", "auto"):
-        lines += ["", DISCLAIMER]
+    if name == "cli":
+        lines += ["", DISCLAIMER, CLI_LOGIN_SCOPE]
     if mode is None:
         lines.append("Fix: `hermes higgsfield setup`.")
     return "\n".join(lines)
@@ -239,10 +260,12 @@ def _setup_text(ctx: Any, get: Getter) -> str:
         "",
         "Routes:",
         "  1. Cloud API — prepaid USD credit on your Higgsfield account",
-        "  2. Higgsfield CLI — plan credits, billed per generation",
-        "  3. Auto — key first, else the CLI",
+        "  2. Higgsfield CLI — plan credits, billed per generation, through the",
+        "     CLI's own login",
+        "  3. Auto — the API key when one is stored; never the CLI login",
         "",
         DISCLAIMER,
+        CLI_LOGIN_SCOPE,
         "",
     ]
     # The picker order (api, cli, auto) is not MODES order (auto, api, cli).
@@ -257,15 +280,25 @@ def _setup_text(ctx: Any, get: Getter) -> str:
     ctx.set_config("auth_mode", selected)
     out.append(f"✓ auth_mode = {selected}")
 
+    stored = False
     if selected in ("api", "auto"):
-        out.append(_maybe_store_key(settings))
-    if selected in ("cli", "auto"):
-        out.append(_cli_check())
+        line, stored = _maybe_store_key(settings)
+        out.append(line)
+    if selected == "cli":
+        # Stored as `cli` above, explicitly: auto never uses the CLI login.
+        out.append(_cli_check(settings))
+        out.append(f"  {CLI_LOGIN_SCOPE}")
 
+    had_key = settings.has_key
     settings = Settings.load(get)
-    # Use the route the user just chose: a freshly stored key may not be visible to
-    # the secret scope yet, so re-deriving it here would offer the wrong catalog.
-    route = (settings.mode or "cli") if selected == "auto" else selected
+    # `auto` only ever runs the API route, so it gets the API catalog whether or
+    # not the freshly stored key is visible to the secret scope yet.
+    route = "cli" if selected == "cli" else "api"
+    if selected == "auto" and not (stored or had_key or settings.has_key):
+        out.append(
+            "• auto without a key: nothing runs until a key is stored. To use the "
+            "Higgsfield CLI login instead, run `hermes higgsfield mode cli`."
+        )
     for kind in (IMAGE, VIDEO):
         out.append(_pick_model(ctx, settings, kind, route))
     out.append(_offer_provider_switch())
@@ -273,44 +306,65 @@ def _setup_text(ctx: Any, get: Getter) -> str:
     return "\n".join(out)
 
 
-def _maybe_store_key(settings: Settings) -> str:
+def _maybe_store_key(settings: Settings) -> tuple[str, bool]:
+    """``(report line, whether a new key was stored)``."""
     from hermes_cli.gateway_setup_wizard import save_env_values
     from hermes_cli.setup import prompt, prompt_yes_no
 
     if settings.has_key and not prompt_yes_no("An API key is already stored. Replace it?", default=False):
-        return "• kept the stored API key"
+        return "• kept the stored API key", False
     if not prompt_yes_no(f"Store an API key now? (create one at {_CONSOLE_URL})", default=True):
-        return "• skipped the API key; `/higgsfield mode cli` uses plan credits instead"
+        return "• skipped the API key; `hermes higgsfield mode cli` uses the CLI login (plan credits) instead", False
     value = prompt("Higgsfield API key (key_id:key_secret)", password=True).strip()
     if not value:
-        return "• no key entered"
+        return "• no key entered", False
     if ":" not in value:
-        return "✗ that does not look like key_id:key_secret; nothing was saved"
+        return "✗ that does not look like key_id:key_secret; nothing was saved", False
     save_env_values(**{API_KEY_ENV: value})
-    return f"✓ stored {API_KEY_ENV} (masked as {_mask(value)})"
+    return f"✓ stored {API_KEY_ENV} (masked as {mask_key(value)})", True
 
 
-def _cli_check() -> str:
-    binary = HiggsfieldCLI.find("")
+def _cli_check(settings: Settings) -> str:
+    binary = settings.binary  # honours the cli_path setting, else PATH
     if not binary:
+        where = (
+            f"cli_path ({settings.cli_path}) is not an executable file"
+            if settings.cli_path
+            else "the `higgsfield` binary is not on PATH"
+        )
         return (
-            "✗ the `higgsfield` binary is not on PATH. Install it:\n"
+            f"✗ {where}. Install it:\n"
             "  npm install -g @higgsfield/cli\n"
             "  higgsfield auth login"
         )
     cli = HiggsfieldCLI(binary)
-    state = cli.logged_in()
-    if state is True:
-        return f"✓ CLI found at {binary} and logged in"
-    if state is False:
-        return f"✓ CLI found at {binary}; not logged in — run `higgsfield auth login`"
-    return f"✓ CLI found at {binary}; could not verify login (run `higgsfield auth login` if jobs fail)"
+    state = cli.readiness()
+    if state.state == "ready":
+        return f"✓ CLI found at {binary}, logged in with a workspace selected"
+    if state.state == "not_ready":
+        return f"✓ CLI found at {binary}; not ready — {state.detail}"
+    return (
+        f"✓ CLI found at {binary}; could not verify login ({state.detail}). "
+        "Run `higgsfield auth login` if jobs fail."
+    )
+
+
+def _cli_readiness_line(settings: Settings) -> str:
+    """One status line from a free ``model list`` probe; never a trace, never a spend."""
+    if not settings.binary:
+        return "unknown — binary not found"
+    state = HiggsfieldCLI(settings.binary).readiness()
+    if state.state == "ready":
+        return f"ready — {state.detail}"
+    if state.state == "not_ready":
+        return f"not ready: log in / pick a workspace — {state.detail}"
+    return f"unknown — {state.detail}"
 
 
 def _pick_model(ctx: Any, settings: Settings, kind: str, route: str | None = None) -> str:
     from hermes_cli.setup import prompt_choice
 
-    mode = route or settings.mode or "cli"
+    mode = route or settings.route_hint
     specs = list(catalog(mode, kind).values())
     current = settings.resolve_model(kind, route=mode)
     labels = [f"{spec.id} — {spec.display}" for spec in specs]
@@ -322,7 +376,9 @@ def _pick_model(ctx: Any, settings: Settings, kind: str, route: str | None = Non
     )
     chosen = specs[index]
     ctx.set_config(f"{kind}_model", chosen.id)
-    return f"✓ {kind} model = {chosen.id} ({chosen.display})"
+    line = f"✓ {kind} model = {chosen.id} ({chosen.display})"
+    note = _host_model_note(settings, kind, chosen.id, mode)
+    return f"{line}\n  {note}" if note else line
 
 
 def _offer_provider_switch() -> str:
@@ -394,11 +450,6 @@ def _configured_providers() -> dict[str, str]:
         "image": str((image or {}).get("provider") or ""),
         "video": str((video or {}).get("provider") or ""),
     }
-
-
-def _mask(value: str) -> str:
-    key_id = (value or "").split(":", 1)[0]
-    return f"{key_id[:4]}…{key_id[-2:]}" if len(key_id) > 6 else f"{key_id[:2]}…"
 
 
 def _is_interactive() -> bool:

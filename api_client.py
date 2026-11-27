@@ -1,19 +1,27 @@
 """Higgsfield Cloud API client: submit, poll, estimate, upload, download.
 
-Shape of the protocol (docs.higgsfield.ai, openapi at
-``https://docs.higgsfield.ai/docs/openapi.json``):
+Shape of the protocol (docs.higgsfield.ai; openapi at
+``https://docs.higgsfield.ai/docs/openapi.json``; the official ``higgsfield-client``
+SDK agrees):
 
-* ``POST /<model path>`` with the payload → ``{request_id, status_url}``;
+* ``Authorization: Key <key_id>:<key_secret>`` on every call to api.higgsfield.ai;
+* ``POST /<model path>`` with the payload and an ``Idempotency-Key`` →
+  ``{status: queued, request_id, status_url, cancel_url}``;
 * poll ``status_url`` until a terminal state (``completed``, ``failed``,
   ``nsfw``, ``canceled``), backing off 2s → 10s against a wall-clock deadline;
 * images arrive under ``images[].url``, video under ``video.url``;
-* pay per call in prepaid USD, so ``POST /estimate/<path>`` runs first when the
-  user set ``max_cost_usd``;
-* ``429`` carries ``Retry-After``; 20 concurrent jobs per account is the cap
-  and beyond it the body's ``code`` is ``account_queue_full``.
+* pay per call in prepaid USD, so ``POST /estimate/<path>`` (→ ``{"usd": "0.094"}``,
+  a string) runs first when the user set ``max_cost_usd``;
+* errors are ``{"detail": ...}`` where ``detail`` is a string, a list (validation) or
+  an object with ``code``/``message``/``retry_after_seconds``;
+* requests above the account's concurrency limit are accepted and queued; once the
+  queue is full a submit gets ``429`` with ``Retry-After`` and
+  ``detail.code == "account_queue_full"`` (nothing created or charged), and the
+  documented answer is to wait and resubmit with the same ``Idempotency-Key``.
 
 Every request has an explicit timeout, retries are bounded, and data/local
-references are uploaded first because the API only fetches public URLs.
+references are uploaded (after any price check) because the API only fetches
+public URLs.
 """
 
 from __future__ import annotations
@@ -24,8 +32,10 @@ import random
 import time
 import uuid
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import requests
 
@@ -39,10 +49,13 @@ _CONNECT_TIMEOUT = 10.0
 _READ_TIMEOUT = 90.0
 _SUBMIT_ATTEMPTS = 3
 _POLL_ATTEMPTS = 3
-_RETRY_STATUSES = frozenset({408, 425, 429, 500, 502, 503, 504})
-# Retrying these cannot help: the account is out of money, the queue is capped,
-# or the prompt was refused. Surface the fix immediately instead.
-_NO_RETRY_KINDS = frozenset({"account_queue_full", "insufficient_balance", "content_policy"})
+# 429/500/503 are the documented retryable statuses; 408/502/504 are retried by the
+# official SDK too. 423 (model blocked) is "later", not "now".
+_RETRY_STATUSES = frozenset({408, 429, 500, 502, 503, 504})
+# Retrying these cannot help: the account is out of money or the prompt was
+# refused. ``account_queue_full`` is *not* here: the docs say to wait for
+# Retry-After and resubmit (same Idempotency-Key), and nothing was created.
+_NO_RETRY_KINDS = frozenset({"insufficient_balance", "content_policy"})
 _POLL_INITIAL_S = 2.0
 _POLL_MAX_S = 10.0
 _POLL_GROWTH = 1.4
@@ -59,7 +72,19 @@ _CODE_KINDS = {
     "content_policy": ("content_policy", "Rephrase the prompt: Higgsfield's safety filter refused it."),
     "insufficient_balance": ("insufficient_balance", "Add funds in console.higgsfield.ai."),
     "account_queue_full": ("account_queue_full", "Wait for Retry-After, then submit again."),
+    "admission_control_unavailable": (
+        "api_error",
+        "Higgsfield's queue admission is briefly unavailable; retry with backoff.",
+    ),
 }
+
+# Content types the upload endpoint accepts (docs: File uploads).
+_UPLOAD_CONTENT_TYPES = frozenset(
+    {
+        "image/jpeg", "image/jpg", "image/png", "image/webp", "image/gif",
+        "audio/wav", "audio/x-wav", "video/mp4",
+    }
+)
 
 
 class HiggsfieldAPI:
@@ -83,6 +108,11 @@ class HiggsfieldAPI:
         self._jitter = jitter or (lambda: random.uniform(0.0, 0.4))
         self._owned = session is None
         self.timeout = (_CONNECT_TIMEOUT, _READ_TIMEOUT)
+        #: The body of the last successful ``estimate()`` call, ``None`` when it
+        #: failed or never ran. ``estimate()`` keeps returning a bare USD float
+        #: (scripts/live_smoke.py wraps it), so the rest of the answer, such as
+        #: ``{"type": "description", "pricing_description": ...}``, lives here.
+        self.last_estimate: dict[str, Any] | None = None
 
     # -- plumbing -----------------------------------------------------------
 
@@ -90,20 +120,69 @@ class HiggsfieldAPI:
         if self._owned:
             self.session.close()
 
-    def _headers(self, idempotency_key: str | None) -> dict[str, str]:
-        headers = {
-            "Authorization": f"Key {self._api_key}",
-            "Accept": "application/json",
-            "User-Agent": USER_AGENT,
-        }
+    def _headers(self, url: str, idempotency_key: str | None) -> dict[str, str]:
+        headers = {"Accept": "application/json", "User-Agent": USER_AGENT}
+        # Defence in depth: _url() already refuses anything else, but the key is
+        # attached only to https on the base host, never to a URL a response named.
+        if self.is_trusted(url):
+            headers["Authorization"] = f"Key {self._api_key}"
         if idempotency_key:
             headers["Idempotency-Key"] = idempotency_key
         return headers
 
+    def is_trusted(self, url: str) -> bool:
+        """True for an ``https`` URL on ``base_url``'s host and port: the only place the key goes."""
+        try:
+            target, base = urlsplit(url), urlsplit(self.base_url)
+            return (
+                target.scheme.lower() == "https"
+                and base.scheme.lower() == "https"
+                and bool(target.hostname)
+                and target.hostname == base.hostname
+                and (target.port or 443) == (base.port or 443)
+            )
+        except ValueError:  # e.g. a malformed port
+            return False
+
     def _url(self, path: str) -> str:
-        if path.startswith(("http://", "https://")):
+        """A path on ``base_url``, or an absolute URL that passes :meth:`is_trusted`.
+
+        Every request carries the key, so an absolute URL from a response (a
+        ``status_url``) is only followed when it is https on the API host; plain
+        ``http`` or another host is refused before anything is sent.
+        """
+        if "://" in path[:12]:
+            if not self.is_trusted(path):
+                raise HiggsfieldError(
+                    f"Refusing to send the Higgsfield key to {_origin(path)}: only https "
+                    f"on {_origin(self.base_url)} is trusted.",
+                    "invalid_response",
+                    hint="Retry; if it repeats, report the job to Higgsfield.",
+                )
             return path
         return f"{self.base_url}/{path.lstrip('/')}"
+
+    def status_target(self, job: dict[str, Any]) -> str:
+        """Where to poll a submitted job, without ever leaving the API host.
+
+        The server's ``status_url`` is used when it is relative or https on the
+        base host; otherwise (another host, plain http) the documented
+        ``requests/<id>/status`` on ``base_url`` is polled instead.
+        """
+        for key in ("status_url", "statusUrl", "poll_url"):
+            value = job.get(key)
+            if isinstance(value, str) and value:
+                if "://" not in value[:12] or self.is_trusted(value):
+                    return value
+                break
+        request_id = job.get("request_id") or job.get("id")
+        if isinstance(request_id, str) and request_id:
+            return f"requests/{request_id}/status"
+        raise HiggsfieldError(
+            "Higgsfield accepted the job but returned no way to poll it on "
+            f"{_origin(self.base_url)}.",
+            "invalid_response",
+        )
 
     def _backoff(self, attempt: int, retry_after: float | None) -> float:
         if retry_after is not None and retry_after > 0:
@@ -118,22 +197,34 @@ class HiggsfieldAPI:
         body: dict[str, Any] | None = None,
         idempotency_key: str | None = None,
         attempts: int = _SUBMIT_ATTEMPTS,
+        deadline: float | None = None,
     ) -> dict[str, Any]:
-        """One call with bounded retries on 408/429/5xx and transport errors."""
+        """One call with bounded retries on 408/429/5xx and transport errors.
+
+        With a ``deadline`` (a ``monotonic()`` value) the call is hard-bounded by
+        it: each request timeout and each backoff sleep is capped by the time
+        left, and no new attempt starts once it has passed.
+        """
         url = self._url(path)
         last: HiggsfieldError | None = None
         for attempt in range(max(1, attempts)):
+            timeout = self.timeout
+            if deadline is not None:
+                remaining = deadline - self._mono()
+                if remaining <= 0:
+                    raise last or _deadline_error()
+                timeout = (min(timeout[0], remaining), min(timeout[1], remaining))
             try:
                 response = self.session.request(
                     method,
                     url,
                     json=body,
-                    headers=self._headers(idempotency_key),
-                    timeout=self.timeout,
+                    headers=self._headers(url, idempotency_key),
+                    timeout=timeout,
                 )
             except requests.Timeout as exc:
                 last = HiggsfieldError(
-                    f"Higgsfield timed out after {_READ_TIMEOUT:.0f}s ({exc.__class__.__name__}).",
+                    f"Higgsfield timed out after {timeout[1]:.0f}s ({exc.__class__.__name__}).",
                     "timeout",
                     hint="Retry: the job may still be running.",
                 )
@@ -144,15 +235,18 @@ class HiggsfieldAPI:
                 )
             else:
                 if response.status_code < 400:
-                    return _payload(response)
-                failure = _error_from_response(response)
+                    return _payload(response, method)
+                failure = _error_from_response(response, method)
                 if failure.kind in _NO_RETRY_KINDS:
                     raise failure
                 if response.status_code not in _RETRY_STATUSES or attempt == attempts - 1:
                     raise failure
                 last = failure
             if attempt < attempts - 1:
-                self._sleep(self._backoff(attempt, last.retry_after if last else None))
+                pause = self._backoff(attempt, last.retry_after if last else None)
+                if deadline is not None:
+                    pause = min(pause, max(0.0, deadline - self._mono()))
+                self._sleep(pause)
         raise last or HiggsfieldError("Higgsfield request failed.", "api_error")
 
     # -- generation ---------------------------------------------------------
@@ -183,7 +277,18 @@ class HiggsfieldAPI:
         interval = _POLL_INITIAL_S
         last_status = ""
         while True:
-            body = self._send("GET", status_url, attempts=_POLL_ATTEMPTS)
+            try:
+                body = self._send("GET", status_url, attempts=_POLL_ATTEMPTS, deadline=deadline)
+            except HiggsfieldError as exc:
+                if self._mono() < deadline or exc.kind in _NO_RETRY_KINDS:
+                    raise
+                raise HiggsfieldError(
+                    f"Higgsfield {kind} job did not finish within {int(timeout_s)}s "
+                    f"(last status: {last_status or 'unknown'}). Last status check: "
+                    f"{exc.message}",
+                    "timeout",
+                    hint="Raise the timeout in settings, or check the job in the dashboard.",
+                ) from exc
             status = str(body.get("status") or "").strip().lower()
             last_status = status or last_status
             if status in _COMPLETED:
@@ -216,51 +321,61 @@ class HiggsfieldAPI:
             interval = min(interval * _POLL_GROWTH, _POLL_MAX_S)
 
     def estimate(self, model_path: str, payload: dict[str, Any]) -> float | None:
-        """Preflight cost in USD, or ``None`` when the endpoint does not price it."""
+        """Preflight cost in USD, or ``None`` when it is not known.
+
+        Two answer shapes are live (2026-11): ``{"type": "estimate", "credits":
+        "1.500", "usd": "0.094", ...}`` and, for per-second video pricing,
+        ``{"type": "description", "pricing_description": "..."}`` with no
+        ``usd``. The full body is kept in ``last_estimate`` either way; when the
+        call itself fails it stays ``None``.
+        """
+        self.last_estimate = None
         try:
             body = self._send(
                 "POST", f"estimate/{model_path.lstrip('/')}", body=payload, attempts=1
             )
         except HiggsfieldError as exc:
-            # A preflight is a courtesy, never a reason to lose a valid job:
-            # only an auth/balance problem stops the call, everything else
-            # (unpriced endpoint, transient 429/5xx) means "cost unknown".
+            # A failed preflight is not a price: only an auth/balance problem
+            # stops the call here; everything else (transient 429/5xx, network)
+            # leaves last_estimate None and the caller decides.
             if exc.kind in ("auth_required", "insufficient_balance"):
                 raise
             return None
-        return cost_of(body)
+        self.last_estimate = body if isinstance(body, dict) else {}
+        return cost_of(self.last_estimate)
 
     # -- files --------------------------------------------------------------
 
     def upload_file(self, raw: bytes, filename: str, content_type: str) -> str:
-        """Two-step upload: ask for a signed URL, ``PUT`` the bytes, return ``public_url``."""
-        if not raw:
-            raise HiggsfieldError(f"{filename} is empty.", "invalid_input")
-        if len(raw) > _MAX_REFERENCE_BYTES:
-            raise HiggsfieldError(
-                f"{filename} is larger than {_MAX_REFERENCE_BYTES // (1024 * 1024)} MB.",
-                "invalid_input",
-            )
+        """Presigned upload: ask for a URL, ``PUT`` the bytes, return ``public_url``.
+
+        Contract (docs: File uploads; ``higgsfield-client``): ``POST
+        /files/generate-upload-url`` with ``{"content_type": ...}`` returns
+        ``{public_url, upload_url, content_type, upload_headers}``; the file goes to
+        ``upload_url`` with every header in ``upload_headers`` and *without* the
+        Higgsfield credentials.
+        """
+        content_type = _checked_upload(raw, filename, content_type)
         ticket = self._send(
-            "POST",
-            "files/generate-upload-url",
-            body={
-                "filename": filename,
-                "content_type": content_type,
-                "size": len(raw),
-            },
+            "POST", "files/generate-upload-url", body={"content_type": content_type}
         )
-        upload_url = str(ticket.get("upload_url") or ticket.get("url") or "")
-        public_url = str(ticket.get("public_url") or ticket.get("download_url") or "")
+        upload_url = str(ticket.get("upload_url") or "")
+        public_url = str(ticket.get("public_url") or "")
         if not upload_url:
             raise HiggsfieldError(
                 "Higgsfield did not return an upload URL.", "invalid_response"
             )
+        headers = ticket.get("upload_headers")
+        upload_headers = (
+            {str(k): str(v) for k, v in headers.items()}
+            if isinstance(headers, dict) and headers
+            else {"Content-Type": content_type}
+        )
         try:
             put = self.session.put(
                 upload_url,
                 data=raw,
-                headers={"Content-Type": content_type},
+                headers=upload_headers,
                 timeout=self.timeout,
             )
         except requests.RequestException as exc:
@@ -282,53 +397,127 @@ class HiggsfieldAPI:
 
     def reference_url(self, value: str) -> str:
         """Pass a public URL through; upload ``data:`` URIs and local paths."""
-        raw = (value or "").strip()
-        if not raw:
-            raise HiggsfieldError("Empty image reference.", "invalid_input")
-        if raw.startswith(("http://", "https://")):
-            return raw
-        if raw.startswith("data:"):
-            header, _, encoded = raw.partition(",")
-            media = header[5:].split(";", 1)[0] or "image/png"
-            extension = mimetypes.guess_extension(media) or ".png"
-            try:
-                blob = base64.b64decode(encoded, validate=False)
-            except (ValueError, TypeError) as exc:
-                raise HiggsfieldError(
-                    "Could not decode the inline image reference.", "invalid_input"
-                ) from exc
-            return self.upload_file(blob, f"reference{extension}", media)
-        path = Path(raw).expanduser()
-        from agent.file_safety import raise_if_read_blocked
+        return self.resolve_reference(prepare_reference(value))
 
+    def resolve_reference(self, reference: str | PendingUpload) -> str:
+        """A URL as is; a :class:`PendingUpload` uploaded now (network, after pricing)."""
+        if isinstance(reference, PendingUpload):
+            return self.upload_file(reference.blob, reference.filename, reference.content_type)
+        return reference
+
+
+#: What a local or ``data:`` reference is priced as. ``POST /estimate/<path>`` only
+#: needs a syntactically valid URL in ``image_url`` / ``image_urls``; without one the
+#: image-to-video estimate is ``400 'image_url' is a required property``. Checked
+#: live on 2026-11-27 with free estimate calls: Hailuo 2.3 Standard image-to-video
+#: priced ``https://example.com/placeholder.png`` and
+#: ``https://does-not-exist.invalid/x.png`` the same as a real image (``usd 0.280``),
+#: and ``xai/grok-imagine-image-2.0`` priced ``image_urls: [placeholder]`` at
+#: ``usd 0.070``. So the price check runs on this stand-in, and nothing is uploaded
+#: until the job has passed ``max_cost_usd``.
+ESTIMATE_PLACEHOLDER_URL = "https://example.com/hermes-higgsfield-estimate.png"
+
+
+@dataclass(frozen=True)
+class PendingUpload:
+    """A checked local/inline reference that still has to be uploaded."""
+
+    blob: bytes
+    filename: str
+    content_type: str
+
+
+def estimate_stand_in(reference: str | PendingUpload) -> str:
+    """The URL a reference is priced as: remote URLs as given, uploads as the placeholder."""
+    return ESTIMATE_PLACEHOLDER_URL if isinstance(reference, PendingUpload) else reference
+
+
+def prepare_reference(value: str) -> str | PendingUpload:
+    """Check a reference offline: a public URL as is, else the bytes to upload.
+
+    Everything that can be wrong with a local file or ``data:`` URI (missing,
+    blocked by Hermes' file-safety guard, empty, too large, wrong type) is
+    reported here, before any network call: the price check and the upload come
+    later.
+    """
+    raw = (value or "").strip()
+    if not raw:
+        raise HiggsfieldError("Empty image reference.", "invalid_input")
+    if raw.lower().startswith(("http://", "https://")):
+        return raw
+    if raw[:5].lower() == "data:":
+        header, _, encoded = raw.partition(",")
+        media = header[5:].split(";", 1)[0] or "image/png"
+        extension = mimetypes.guess_extension(media) or ".png"
         try:
-            raise_if_read_blocked(str(path))
-        except ValueError as exc:
+            blob = base64.b64decode(encoded, validate=False)
+        except (ValueError, TypeError) as exc:
             raise HiggsfieldError(
-                f"Cannot use that reference image: {exc}",
-                "invalid_input",
-                hint="Pass a public https URL or an inline data: URI instead.",
+                "Could not decode the inline image reference.", "invalid_input"
             ) from exc
-        if path.is_file():
-            media = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
-            try:
-                blob = path.read_bytes()
-            except OSError as exc:
-                raise HiggsfieldError(
-                    f"Could not read {path}: {exc}", "invalid_input"
-                ) from exc
-            return self.upload_file(blob, path.name, media)
+        name = f"reference{extension}"
+        return PendingUpload(blob, name, _checked_upload(blob, name, media))
+    # Check and read the same absolute, symlink-free path.
+    path = Path(raw).expanduser().resolve()
+    from agent.file_safety import raise_if_read_blocked
+
+    try:
+        raise_if_read_blocked(str(path))
+    except ValueError as exc:
         raise HiggsfieldError(
-            f"Image reference {raw!r} is not a URL, a local file or a data URI.",
+            f"Cannot use that reference image: {exc}",
             "invalid_input",
-            hint="Pass a public https URL, an absolute path, or an image the tool attached.",
+            hint="Pass a public https URL or an inline data: URI instead.",
+        ) from exc
+    if path.is_file():
+        media = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+        try:
+            blob = path.read_bytes()
+        except OSError as exc:
+            raise HiggsfieldError(
+                f"Could not read {path}: {exc}", "invalid_input"
+            ) from exc
+        return PendingUpload(blob, path.name, _checked_upload(blob, path.name, media))
+    raise HiggsfieldError(
+        f"Image reference {raw!r} is not a URL, a local file or a data URI.",
+        "invalid_input",
+        hint="Pass a public https URL, an absolute path, or an image the tool attached.",
+    )
+
+
+def _checked_upload(raw: bytes, filename: str, content_type: str) -> str:
+    """Refuse what Higgsfield's upload would refuse; return the bare content type."""
+    if not raw:
+        raise HiggsfieldError(f"{filename} is empty.", "invalid_input")
+    if len(raw) > _MAX_REFERENCE_BYTES:
+        raise HiggsfieldError(
+            f"{filename} is larger than {_MAX_REFERENCE_BYTES // (1024 * 1024)} MB.",
+            "invalid_input",
         )
+    content_type = (content_type or "").split(";", 1)[0].strip().lower()
+    if content_type not in _UPLOAD_CONTENT_TYPES:
+        raise HiggsfieldError(
+            f"{filename} has content type {content_type or 'unknown'!r}, which Higgsfield "
+            "does not accept for uploads.",
+            "invalid_input",
+            hint="Use a JPEG, PNG, WebP or GIF image.",
+        )
+    return content_type
+
+
+def _origin(url: str) -> str:
+    """``scheme://host[:port]`` of ``url`` for messages; never the path or query."""
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return "an unparseable URL"
+    return f"{parts.scheme}://{parts.netloc}" if parts.netloc else "an unknown host"
 
 
 # -- response parsing -------------------------------------------------------
 
 
-def _payload(response: requests.Response) -> dict[str, Any]:
+def _payload(response: requests.Response, method: str = "") -> dict[str, Any]:
     """JSON body, ``{}`` for an empty 2xx, or an ``invalid_response`` error."""
     if not response.content:
         return {}
@@ -340,43 +529,126 @@ def _payload(response: requests.Response) -> dict[str, Any]:
             raise HiggsfieldError(
                 f"Higgsfield returned non-JSON ({text!r}).", "invalid_response"
             ) from exc
-        raise _error_from_text(response.status_code, text) from exc
+        raise _error_from_text(response.status_code, text, method=method) from exc
     if isinstance(body, dict):
         return body
     return {"result": body}
 
 
-def _error_from_response(response: requests.Response) -> HiggsfieldError:
+def _validation_line(item: Any) -> str:
+    """One entry of a validation ``detail`` list (FastAPI: ``{loc, msg, type}``)."""
+    if isinstance(item, dict):
+        message = str(item.get("msg") or item.get("message") or "").strip()
+        loc = item.get("loc")
+        where = ".".join(str(part) for part in loc if part != "body") if isinstance(loc, list) else ""
+        if message and where:
+            return f"{where}: {message}"
+        return message or str(item)
+    return str(item)
+
+
+def _error_fields(body: Any) -> tuple[str, str, float | None]:
+    """``(message, code, retry_after_seconds)`` from an error body.
+
+    The docs show three shapes of ``detail``: a string (``Invalid credentials``), a
+    list of validation errors, and an object for the queue-full / admission errors
+    (``{"code", "message", "retryable", "limit", "retry_after_seconds"}``).
+    """
+    if not isinstance(body, dict):
+        return "", "", None
+    detail, code, retry_after = "", "", None
+    raw = body.get("detail")
+    if isinstance(raw, dict):
+        detail = str(raw.get("message") or "")
+        code = str(raw.get("code") or "")
+        seconds = raw.get("retry_after_seconds")
+        if isinstance(seconds, (int, float)) and not isinstance(seconds, bool) and seconds > 0:
+            retry_after = float(seconds)
+    elif isinstance(raw, list):
+        detail = "; ".join(line for line in map(_validation_line, raw) if line)
+    elif raw:
+        detail = str(raw)
+    if not detail:
+        detail = str(body.get("message") or body.get("error") or "")
+        if not detail and isinstance(body.get("error"), dict):
+            detail = str(body["error"].get("message") or "")
+    code = code or str(body.get("code") or body.get("error_code") or "")
+    return detail, code, retry_after
+
+
+def _error_from_response(response: requests.Response, method: str = "") -> HiggsfieldError:
     """Map a 4xx/5xx to our error vocabulary, keeping ``Retry-After``."""
-    detail, code = "", ""
     try:
         body = response.json()
     except ValueError:
         body = None
-    if isinstance(body, dict):
-        detail = str(
-            body.get("detail") or body.get("message") or body.get("error") or ""
+    detail, code, body_retry = _error_fields(body)
+    if body is None and not detail:
+        # Not JSON (a proxy's HTML page, a truncated body): show a bounded slice.
+        detail = " ".join(str(getattr(response, "text", "") or "").split())[:300]
+    failure = _error_from_text(response.status_code, detail, code=code, method=method)
+    # A 403 with ``Cache-Control: no-store`` is a disabled or expired API key, not a
+    # low balance (docs: Headers → Response headers).
+    cache_control = str(response.headers.get("Cache-Control") or "").lower()
+    if response.status_code == 403 and "no-store" in cache_control:
+        failure = HiggsfieldError(
+            detail.strip() or "Higgsfield rejected the API key (disabled or expired).",
+            "auth_required",
+            hint="The API key is disabled or expired: create a new one in console.higgsfield.ai.",
         )
-        code = str(body.get("code") or body.get("error_code") or "")
-        if not detail and isinstance(body.get("error"), dict):
-            detail = str(body["error"].get("message") or "")
-    failure = _error_from_text(response.status_code, detail, code=code)
     from agent.retry_utils import parse_retry_after_seconds
 
-    failure.retry_after = parse_retry_after_seconds(response.headers)
+    failure.retry_after = parse_retry_after_seconds(response.headers) or body_retry
     return failure
 
 
-def _error_from_text(status: int, detail: str, *, code: str = "") -> HiggsfieldError:
+def _error_from_text(
+    status: int, detail: str, *, code: str = "", method: str = ""
+) -> HiggsfieldError:
+    """Status + body → error. 404 and 405 depend on the method (live, 2026-11):
+
+    * ``POST /<model-path>`` or ``POST /estimate/<path>`` for an unknown model →
+      ``404 {"detail": "model_not_found"}``;
+    * ``GET /requests/<id>/status`` for an unknown id → ``404 {"detail": "Not found"}``
+      (the request is unknown, the model is not);
+    * ``GET`` on a path that only takes ``POST`` (e.g. a guessed
+      ``/<model-path>/requests/<id>``) → ``405 {"detail": "Method Not Allowed"}``:
+      a wrong endpoint, never a missing model.
+    """
+    text = detail.strip()
+    if status == 405:
+        return HiggsfieldError(
+            f"Higgsfield answered HTTP 405 ({text or 'Method Not Allowed'}) to a "
+            f"{method or 'request'} call: the plugin used an endpoint that does not "
+            "take this method. This is not a missing model.",
+            "api_error",
+            hint="Update the plugin; if it persists, report the model id and route.",
+        )
+    if status == 404 and method.upper() == "GET":
+        return HiggsfieldError(
+            f"Higgsfield does not know this request ({text or 'Not found'}): the "
+            "request id or status URL is wrong or no longer kept.",
+            "request_not_found",
+            hint="Check the job in the Higgsfield dashboard before submitting again.",
+        )
+    if status == 404 and text == "model_not_found":
+        detail = "Higgsfield has no model at this path (model_not_found)."
     if code in _CODE_KINDS:
         kind, hint = _CODE_KINDS[code]
         return HiggsfieldError(
             detail.strip() or f"Higgsfield returned HTTP {status}.",
             kind,
-            status=status,
             hint=hint,
         )
     return errors.from_status(status, detail, code=code)
+
+
+def _deadline_error() -> HiggsfieldError:
+    return HiggsfieldError(
+        "The deadline passed before Higgsfield answered.",
+        "timeout",
+        hint="Raise the timeout in settings, or check the job in the dashboard.",
+    )
 
 
 def _job_id(body: dict[str, Any]) -> str:
@@ -399,12 +671,28 @@ def _job_detail(body: dict[str, Any]) -> str:
     return ""
 
 
+def _usd(value: Any) -> float | None:
+    """A USD amount as a float. The estimate endpoint returns it as a string."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        number = float(value)
+    elif isinstance(value, str):
+        try:
+            number = float(value.strip())
+        except ValueError:
+            return None
+    else:
+        return None
+    return number if number == number and number not in (float("inf"), float("-inf")) else None
+
+
 def cost_of(body: dict[str, Any]) -> float | None:
-    """Find a USD estimate under any of the names the API has used."""
-    for key in ("cost_usd", "total_cost_usd", "cost", "total_cost", "price_usd", "price"):
-        value = body.get(key)
-        if isinstance(value, (int, float)):
-            return float(value)
+    """The USD amount in an estimate (documented: ``{"usd": "0.094"}``) or job body."""
+    for key in ("usd", "cost_usd", "total_cost_usd", "cost", "total_cost", "price_usd", "price"):
+        found = _usd(body.get(key))
+        if found is not None:
+            return found
     for key in ("estimate", "data", "result", "pricing"):
         nested = body.get(key)
         if isinstance(nested, dict):
