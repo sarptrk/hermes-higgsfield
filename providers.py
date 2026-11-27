@@ -33,7 +33,7 @@ from agent.video_gen_provider import (
 )
 
 from .api_client import HiggsfieldAPI, extract_media, job_summary
-from .catalog import IMAGE, VIDEO, ModelSpec, catalog, default_model
+from .catalog import IMAGE, VIDEO, ModelSpec, catalog
 from .cli_runner import HiggsfieldCLI
 from .errors import HiggsfieldError
 from .settings import PROVIDER_NAME, Getter, Settings
@@ -53,6 +53,9 @@ _SAVE_FAILURES = (ValueError, OSError, RuntimeError, httpx.HTTPError)
 class _HiggsfieldBase:
     """Identity, availability and settings shared by both providers."""
 
+    #: ``image`` or ``video``; set by each provider class.
+    kind: str = IMAGE
+
     def __init__(self, get: Getter) -> None:
         self._get = get
 
@@ -66,6 +69,25 @@ class _HiggsfieldBase:
 
     def settings(self) -> Settings:
         return Settings.load(self._get)
+
+    def _resolve(self, settings: Settings, requested: str | None = None) -> ModelSpec:
+        """The model a call will use. ``default_model()``, ``capabilities()`` and
+        ``generate()`` all go through here, so the schema the host builds always
+        describes the model that will actually run."""
+        return settings.resolve_model(self.kind, requested)
+
+    def default_model(self) -> str | None:
+        """The plugin's chosen model (setting, else route default).
+
+        The host builds the tool schema from ``<kind>_gen.model or
+        default_model()``; returning the bare route default here would describe
+        a different model than the one ``generate()`` runs.
+        """
+        return self._resolve(self.settings()).id
+
+    def list_models(self) -> list[dict[str, Any]]:
+        mode = self.settings().mode or "cli"
+        return [spec.row() for spec in catalog(mode, self.kind).values()]
 
     def is_available(self) -> bool:
         """Offline: a stored key or the binary on PATH. No network, no spawn."""
@@ -154,15 +176,24 @@ def _guard_cost(settings: Settings, estimate: float | None, kind: str) -> None:
         )
 
 
-def _require_source(spec: ModelSpec, refs: list[str]) -> None:
-    """Image-only endpoints (edit, image-to-video) require a source in the schema."""
-    if refs or "text" in spec.modalities:
-        return
-    raise HiggsfieldError(
-        f"{spec.id} works on a source image and none was given.",
-        "invalid_input",
-        hint="Pass image_url, or pick a text-capable model.",
-    )
+def _source_problem(mode: str, kind: str, spec: ModelSpec, sources: list[str]) -> str:
+    """Why ``sources`` cannot go to ``spec`` (empty when they can).
+
+    Checked in ``generate()`` before anything is uploaded, spawned or sent, on
+    both routes.
+    """
+    if sources and "image" not in spec.modalities:
+        return _text_only_message(mode, kind, spec, "image")
+    if not sources and "text" not in spec.modalities:
+        alternative = next(
+            (c.id for c in catalog(mode, kind).values() if "text" in c.modalities), ""
+        )
+        message = (
+            f"{spec.id} only works on a source image (edit / image-to-video) and "
+            "none was given. Pass image_url"
+        )
+        return message + (f", or switch to {alternative} for text-only prompts." if alternative else ".")
+    return ""
 
 
 def _attach_references(payload: dict[str, Any], spec: ModelSpec, urls: list[str]) -> None:
@@ -213,16 +244,10 @@ def _extra(mode: str, spec: ModelSpec, job: dict[str, Any]) -> dict[str, Any]:
 class HiggsfieldImageProvider(_HiggsfieldBase, ImageGenProvider):
     """``image_generate`` on Higgsfield: text-to-image and reference editing."""
 
-    def list_models(self) -> list[dict[str, Any]]:
-        mode = self.settings().mode or "cli"
-        return [spec.row() for spec in catalog(mode, IMAGE).values()]
-
-    def default_model(self) -> str | None:
-        mode = self.settings().mode or "cli"
-        return default_model(mode, IMAGE)
+    kind = IMAGE
 
     def capabilities(self) -> dict[str, Any]:
-        spec = self.settings().resolve_model(IMAGE)
+        spec = self._resolve(self.settings())
         return {
             "modalities": list(spec.modalities),
             "max_reference_images": spec.max_reference_images,
@@ -239,7 +264,7 @@ class HiggsfieldImageProvider(_HiggsfieldBase, ImageGenProvider):
         **kwargs: Any,
     ) -> dict[str, Any]:
         settings = self.settings()
-        spec = settings.resolve_model(IMAGE, kwargs.get("model"))
+        spec = self._resolve(settings, kwargs.get("model"))
         mode = settings.mode
         if mode is None:
             return self._unavailable(prompt, aspect_ratio, IMAGE)
@@ -248,15 +273,9 @@ class HiggsfieldImageProvider(_HiggsfieldBase, ImageGenProvider):
             kwargs.get("resolution") or settings.extra_params(spec).get("resolution")
         )
         sources = [value for value in (image_url, *(reference_image_urls or [])) if value]
-        if sources and "image" not in spec.modalities:
-            return _error(
-                IMAGE,
-                _text_only_message(mode, IMAGE, spec, "image"),
-                "invalid_input",
-                prompt,
-                aspect_ratio,
-                spec.id,
-            )
+        problem = _source_problem(mode, IMAGE, spec, sources)
+        if problem:
+            return _error(IMAGE, problem, "invalid_input", prompt, aspect_ratio, spec.id)
         try:
             job = (
                 self._api(settings, spec, prompt, aspect, resolution, sources)
@@ -286,7 +305,6 @@ class HiggsfieldImageProvider(_HiggsfieldBase, ImageGenProvider):
         sources: list[str],
     ) -> dict[str, Any]:
         wanted = self._reference_values(spec, sources)
-        _require_source(spec, wanted)
         client = HiggsfieldAPI(settings.api_key)
         try:
             payload: dict[str, Any] = {"prompt": prompt}
@@ -333,16 +351,10 @@ class HiggsfieldImageProvider(_HiggsfieldBase, ImageGenProvider):
 class HiggsfieldVideoProvider(_HiggsfieldBase, VideoGenProvider):
     """``video_generate`` on Higgsfield: text-to-video and image-to-video."""
 
-    def list_models(self) -> list[dict[str, Any]]:
-        mode = self.settings().mode or "cli"
-        return [spec.row() for spec in catalog(mode, VIDEO).values()]
-
-    def default_model(self) -> str | None:
-        mode = self.settings().mode or "cli"
-        return default_model(mode, VIDEO)
+    kind = VIDEO
 
     def capabilities(self) -> dict[str, Any]:
-        spec = self.settings().resolve_model(VIDEO)
+        spec = self._resolve(self.settings())
         durations = [value for value in spec.durations if value > 0]
         low = spec.min_duration or (min(durations) if durations else 1)
         high = max([spec.max_duration, *durations, low])
@@ -375,7 +387,7 @@ class HiggsfieldVideoProvider(_HiggsfieldBase, VideoGenProvider):
         **kwargs: Any,
     ) -> dict[str, Any]:
         settings = self.settings()
-        spec = settings.resolve_model(VIDEO, model)
+        spec = self._resolve(settings, model)
         mode = settings.mode
         if mode is None:
             return self._unavailable(prompt, aspect_ratio, VIDEO)
@@ -383,15 +395,9 @@ class HiggsfieldVideoProvider(_HiggsfieldBase, VideoGenProvider):
         picked_resolution = spec.pick_resolution(resolution)
         seconds = spec.clamp_duration(duration)
         sources = [value for value in (image_url, *(reference_image_urls or [])) if value]
-        if sources and "image" not in spec.modalities:
-            return _error(
-                VIDEO,
-                _text_only_message(mode, VIDEO, spec, "image"),
-                "invalid_input",
-                prompt,
-                aspect_ratio,
-                spec.id,
-            )
+        problem = _source_problem(mode, VIDEO, spec, sources)
+        if problem:
+            return _error(VIDEO, problem, "invalid_input", prompt, aspect_ratio, spec.id)
         request = {
             "prompt": prompt,
             "aspect_ratio": aspect,
@@ -428,7 +434,6 @@ class HiggsfieldVideoProvider(_HiggsfieldBase, VideoGenProvider):
     ) -> dict[str, Any]:
         given = [request.get("image_url"), *(request.get("reference_image_urls") or [])]
         wanted = self._reference_values(spec, [value for value in given if value])
-        _require_source(spec, wanted)
         client = HiggsfieldAPI(settings.api_key)
         try:
             payload: dict[str, Any] = {"prompt": request["prompt"]}

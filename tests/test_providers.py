@@ -321,3 +321,81 @@ def test_empty_prompt_is_rejected_by_the_tool_layer(prompt, getter):
     # reach the network. Without credentials it fails before any call.
     provider = providers.HiggsfieldImageProvider(getter({"auth_mode": "api"}))
     assert provider.generate(prompt)["success"] is False
+
+
+# -- the model the host's schema describes is the model that runs (B1) ---------
+
+
+def test_default_model_is_the_plugin_choice_not_the_route_default(getter):
+    i2v = "kling-video/v2.5-turbo/pro/image-to-video"
+    video = providers.HiggsfieldVideoProvider(api_settings(getter, video_model=i2v))
+    assert video.default_model() == i2v
+    image = providers.HiggsfieldImageProvider(
+        api_settings(getter, image_model="alibaba/qwen-image-3/edit")
+    )
+    assert image.default_model() == "alibaba/qwen-image-3/edit"
+    # No plugin choice: the route default, as before.
+    plain = providers.HiggsfieldVideoProvider(api_settings(getter))
+    assert plain.default_model() == catalog.API_DEFAULT_VIDEO
+
+
+def test_hermes_builds_an_image_to_video_schema_for_a_picked_i2v_model(monkeypatch, getter):
+    """Hermes' real schema builder, with video_gen.model unset (the common case)."""
+    from tools import video_generation_tool as host
+
+    i2v = "kling-video/v2.5-turbo/pro/image-to-video"
+    provider = providers.HiggsfieldVideoProvider(api_settings(getter, video_model=i2v))
+    monkeypatch.setattr(host, "_read_configured_video_model", lambda: None)
+    monkeypatch.setattr(host, "_resolve_active_provider", lambda: provider)
+    schema = host._build_dynamic_video_schema()
+    assert "image_url" in schema["parameters"]["properties"]
+    assert "text-to-video only" not in schema["description"]
+    assert "image_url is REQUIRED" in schema["description"]
+
+
+def _fake_image_only_cli_model(monkeypatch):
+    spec = catalog.ModelSpec(
+        id="fake_i2v", display="Fake image-to-video", kind="video",
+        modalities=("image",), max_reference_images=1, durations=(5,),
+    )
+    monkeypatch.setitem(catalog.CLI_VIDEO_MODELS, spec.id, spec)
+    return spec
+
+
+def test_an_image_only_model_without_a_source_is_refused_on_the_cli_route(monkeypatch, getter):
+    _fake_image_only_cli_model(monkeypatch)
+    monkeypatch.setattr(PLUGIN.settings.shutil, "which", lambda name: "/usr/bin/higgsfield")
+    spawned = []
+
+    class StubCLI:
+        def __init__(self, binary, timeout_s=1200):
+            spawned.append(binary)
+
+        def generate(self, spec, **kwargs):
+            raise AssertionError("the CLI must not be spawned")
+
+    monkeypatch.setattr(providers, "HiggsfieldCLI", StubCLI)
+    provider = providers.HiggsfieldVideoProvider(
+        getter({"auth_mode": "cli", "video_model": "fake_i2v"})
+    )
+    result = provider.generate("animate it")
+    assert result["success"] is False
+    assert result["error_type"] == "invalid_input"
+    assert "only works on a source image" in result["error"]
+    assert "seedance_2_5" in result["error"]  # names a text-capable model on this route
+    assert spawned == []
+
+
+@pytest.mark.parametrize(
+    ("kind", "model"),
+    [("image", "alibaba/qwen-image-3/edit"), ("video", "minimax/hailuo-2.3/standard/image-to-video")],
+)
+def test_an_image_only_model_without_a_source_is_refused_on_the_api_route(
+    monkeypatch, getter, kind, model
+):
+    session = patch_api(monkeypatch, [])
+    cls = providers.HiggsfieldImageProvider if kind == "image" else providers.HiggsfieldVideoProvider
+    result = cls(api_settings(getter, **{f"{kind}_model": model})).generate("x")
+    assert result["error_type"] == "invalid_input"
+    assert "only works on a source image" in result["error"]
+    assert session.calls == [] and session.puts == []
