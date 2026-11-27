@@ -32,7 +32,7 @@ config_schema:
   max_cost_usd:
     type: float
     default: 0.0
-    label: "Max cost per generation (USD)"
+    label: "Max cost per generation (USD, API route only)"
     description: "Refuse a generation whose estimate is above this. 0 disables the check. API mode estimates in USD; CLI mode compares the same way when a dollar/credit ratio is available."
   image_timeout_s:
     type: float

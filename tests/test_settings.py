@@ -10,7 +10,8 @@ catalog = PLUGIN.catalog
 
 
 def _settings(getter, **values):
-    return settings_mod.Settings.load(getter(values), use_secret_scope=False)
+    """Settings built the way production builds them, key from the secret scope."""
+    return settings_mod.Settings.load(getter(values))
 
 
 def test_auto_prefers_the_key(getter, tmp_path, monkeypatch):
@@ -99,7 +100,8 @@ def test_foreign_model_id_is_ignored(getter):
 
 def test_model_id_from_the_other_route_is_ignored(getter):
     get = getter({"auth_mode": "api", "api_key": "kid:secret"})
-    settings = settings_mod.Settings.load(get, use_secret_scope=False)
+    settings = settings_mod.Settings.load(get)
+    assert settings.mode == "api"
     assert settings.resolve_model("image", "gpt_image_2_5").id == catalog.API_DEFAULT_IMAGE
 
 
@@ -117,10 +119,11 @@ def test_key_masking_never_shows_the_secret(getter):
     assert "supersecret" not in settings.masked_key()
 
 
-def test_secret_scope_is_the_fallback(getter, monkeypatch):
+def test_the_key_is_read_only_from_the_secret_scope(getter, monkeypatch):
+    get = getter({"api_key": "kid:fromconfigfile"})
     monkeypatch.setattr(settings_mod, "get_secret_str", lambda name: "kid:fromscope")
-    settings = settings_mod.Settings.load(getter({}), use_secret_scope=True)
-    assert settings.api_key == "kid:fromscope"
+    assert settings_mod.Settings.load(get).api_key == "kid:fromscope"
+    assert settings_mod.Settings.load(get, use_secret_scope=False).api_key == ""
 
 
 @pytest.mark.parametrize("kind", ["image", "video"])

@@ -99,8 +99,8 @@ class _HiggsfieldBase:
         return _error(kind, reason, "auth_required", prompt, aspect, "")
 
     def _reference_values(self, spec: ModelSpec, sources: list[str]) -> list[str]:
-        limit = spec.max_reference_images or (1 if sources else 0)
-        return sources[:limit] if limit else []
+        limit = spec.max_reference_images
+        return sources[:limit] if limit > 0 else []
 
 
 def _error(
@@ -125,6 +125,22 @@ def _error(
     )
 
 
+def _text_only_message(mode: str, kind: str, spec: ModelSpec, modality: str) -> str:
+    """Explain a modality mismatch and name a model on this route that can do it."""
+    alternative = next(
+        (
+            candidate.id
+            for candidate in catalog(mode, kind).values()
+            if modality in candidate.modalities and candidate.id != spec.id
+        ),
+        "",
+    )
+    message = f"{spec.id} only generates from text and cannot take a source image."
+    if alternative:
+        message += f" Use {alternative}, or drop the image."
+    return message
+
+
 def _guard_cost(settings: Settings, estimate: float | None, kind: str) -> None:
     """Refuse a job priced above ``max_cost_usd`` (0 disables the check)."""
     cap = settings.max_cost_usd
@@ -145,7 +161,7 @@ def _status_url(job: dict[str, Any], model_path: str) -> str:
             return value
     request_id = job.get("request_id") or job.get("id")
     if isinstance(request_id, str) and request_id:
-        return f"{model_path.rstrip('/')}/requests/{request_id}"
+        return f"/requests/{request_id}/status"
     raise HiggsfieldError(
         "Higgsfield accepted the job but returned no way to poll it.",
         "invalid_response",
@@ -185,9 +201,10 @@ class HiggsfieldImageProvider(_HiggsfieldBase, ImageGenProvider):
         return default_model(mode, IMAGE)
 
     def capabilities(self) -> dict[str, Any]:
+        spec = self.settings().resolve_model(IMAGE)
         return {
-            "modalities": ["text", "image"],
-            "max_reference_images": MAX_IMAGE_REFERENCES,
+            "modalities": list(spec.modalities),
+            "max_reference_images": spec.max_reference_images,
             "creative_controls": ["resolution"],
         }
 
@@ -210,6 +227,15 @@ class HiggsfieldImageProvider(_HiggsfieldBase, ImageGenProvider):
             kwargs.get("resolution") or settings.extra_params(spec).get("resolution")
         )
         sources = [value for value in (image_url, *(reference_image_urls or [])) if value]
+        if sources and "image" not in spec.modalities:
+            return _error(
+                IMAGE,
+                _text_only_message(mode, IMAGE, spec, "image"),
+                "invalid_input",
+                prompt,
+                aspect_ratio,
+                spec.id,
+            )
         try:
             job = (
                 self._api(settings, spec, prompt, aspect, resolution, sources)
@@ -269,8 +295,8 @@ class HiggsfieldImageProvider(_HiggsfieldBase, ImageGenProvider):
     ) -> dict[str, Any]:
         cli = HiggsfieldCLI(settings.binary or "", timeout_s=settings.cli_timeout_s)
         params = settings.extra_params(spec)
-        if settings.max_cost_usd:
-            _guard_cost(settings, cli.cost(spec, prompt=prompt), IMAGE)
+        # The cap is USD-only: the CLI prices in credits, with no verified ratio,
+        # so CLI spends are disclosed in the README instead of silently capped.
         return cli.generate(
             spec,
             prompt=prompt,
@@ -297,32 +323,21 @@ class HiggsfieldVideoProvider(_HiggsfieldBase, VideoGenProvider):
         return default_model(mode, VIDEO)
 
     def capabilities(self) -> dict[str, Any]:
-        mode = self.settings().mode or "cli"
-        specs = list(catalog(mode, VIDEO).values())
-        if mode == "api":
-            return {
-                "modalities": ["text", "image"],
-                "aspect_ratios": ["16:9", "9:16", "1:1"],
-                "resolutions": [],
-                "max_duration": API_MAX_VIDEO_SECONDS,
-                "min_duration": 5,
-                "supports_audio": False,
-                "supports_negative_prompt": all(s.supports_negative_prompt for s in specs),
-                "supports_seed": all(s.supports_seed for s in specs),
-                "supports_upscale": False,
-                "max_reference_images": max((s.max_reference_images for s in specs), default=1),
-            }
+        spec = self.settings().resolve_model(VIDEO)
+        durations = [value for value in spec.durations if value > 0]
+        low = spec.min_duration or (min(durations) if durations else 1)
+        high = max([spec.max_duration, *durations, low])
         return {
-            "modalities": ["text", "image"],
-            "aspect_ratios": ["16:9", "9:16", "1:1"],
-            "resolutions": ["480p", "720p", "1080p"],
-            "max_duration": CLI_MAX_VIDEO_SECONDS,
-            "min_duration": 1,
-            "supports_audio": any(s.supports_audio for s in specs),
-            "supports_negative_prompt": any(s.supports_negative_prompt for s in specs),
-            "supports_seed": any(s.supports_seed for s in specs),
+            "modalities": list(spec.modalities),
+            "aspect_ratios": list(spec.aspect_ratios),
+            "resolutions": list(spec.resolutions),
+            "max_duration": high,
+            "min_duration": low,
+            "supports_audio": spec.supports_audio,
+            "supports_negative_prompt": spec.supports_negative_prompt,
+            "supports_seed": spec.supports_seed,
             "supports_upscale": False,
-            "max_reference_images": max((s.max_reference_images for s in specs), default=1),
+            "max_reference_images": spec.max_reference_images,
         }
 
     def generate(
@@ -349,6 +364,15 @@ class HiggsfieldVideoProvider(_HiggsfieldBase, VideoGenProvider):
         picked_resolution = spec.pick_resolution(resolution)
         seconds = spec.clamp_duration(duration)
         sources = [value for value in (image_url, *(reference_image_urls or [])) if value]
+        if sources and "image" not in spec.modalities:
+            return _error(
+                VIDEO,
+                _text_only_message(mode, VIDEO, spec, "image"),
+                "invalid_input",
+                prompt,
+                aspect_ratio,
+                spec.id,
+            )
         request = {
             "prompt": prompt,
             "aspect_ratio": aspect,
@@ -414,8 +438,7 @@ class HiggsfieldVideoProvider(_HiggsfieldBase, VideoGenProvider):
         self, settings: Settings, spec: ModelSpec, request: dict[str, Any]
     ) -> dict[str, Any]:
         cli = HiggsfieldCLI(settings.binary or "", timeout_s=settings.cli_timeout_s)
-        if settings.max_cost_usd:
-            _guard_cost(settings, cli.cost(spec, prompt=request["prompt"]), VIDEO)
+        # See the image route: `max_cost_usd` is an API-mode cap.
         return cli.generate(
             spec,
             prompt=request["prompt"],

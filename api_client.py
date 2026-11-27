@@ -52,7 +52,6 @@ _COMPLETED = frozenset({"completed", "succeeded", "success", "done"})
 _FAILED = frozenset({"failed", "error"})
 _CANCELED = frozenset({"canceled", "cancelled"})
 _NSFW = frozenset({"nsfw", "content_policy"})
-_TERMINAL = _COMPLETED | _FAILED | _CANCELED | _NSFW | frozenset({"timeout"})
 
 # Error codes the API puts in a body's ``code`` alongside the HTTP status.
 _CODE_KINDS = {
@@ -223,9 +222,12 @@ class HiggsfieldAPI:
                 "POST", f"estimate/{model_path.lstrip('/')}", body=payload, attempts=1
             )
         except HiggsfieldError as exc:
-            if exc.status in (400, 404, 405, 501):
-                return None
-            raise
+            # A preflight is a courtesy, never a reason to lose a valid job:
+            # only an auth/balance problem stops the call, everything else
+            # (unpriced endpoint, transient 429/5xx) means "cost unknown".
+            if exc.kind in ("auth_required", "insufficient_balance"):
+                raise
+            return None
         return cost_of(body)
 
     # -- files --------------------------------------------------------------
@@ -297,6 +299,16 @@ class HiggsfieldAPI:
                 ) from exc
             return self.upload_file(blob, f"reference{extension}", media)
         path = Path(raw).expanduser()
+        from agent.file_safety import raise_if_read_blocked
+
+        try:
+            raise_if_read_blocked(str(path))
+        except ValueError as exc:
+            raise HiggsfieldError(
+                f"Cannot use that reference image: {exc}",
+                "invalid_input",
+                hint="Pass a public https URL or an inline data: URI instead.",
+            ) from exc
         if path.is_file():
             media = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
             try:
@@ -349,12 +361,9 @@ def _error_from_response(response: requests.Response) -> HiggsfieldError:
         if not detail and isinstance(body.get("error"), dict):
             detail = str(body["error"].get("message") or "")
     failure = _error_from_text(response.status_code, detail, code=code)
-    retry_after = response.headers.get("Retry-After")
-    if retry_after:
-        try:
-            failure.retry_after = float(retry_after)
-        except ValueError:
-            failure.retry_after = None
+    from agent.retry_utils import parse_retry_after_seconds
+
+    failure.retry_after = parse_retry_after_seconds(response.headers)
     return failure
 
 

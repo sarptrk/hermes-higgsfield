@@ -227,6 +227,19 @@ def test_https_reference_passes_through_untouched():
     assert session.calls == []
 
 
+def test_a_credential_path_is_refused_before_it_is_read():
+    session = FakeSession([])
+    with pytest.raises(errors_mod.HiggsfieldError) as caught:
+        make_api(session).reference_url("/root/.hermes/.env")
+    assert caught.value.kind == "invalid_input"
+    assert session.calls == []
+
+
+def test_estimate_fails_open_on_a_transient_error():
+    session = FakeSession([FakeResponse(503, {"detail": "try later"})])
+    assert make_api(session).estimate("m", {"prompt": "x"}) is None
+
+
 def test_unknown_reference_shape_is_invalid_input():
     session = FakeSession([])
     with pytest.raises(errors_mod.HiggsfieldError) as caught:

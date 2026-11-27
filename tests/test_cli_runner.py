@@ -61,8 +61,11 @@ def test_image_argv_is_complete_and_telemetry_is_off():
     assert argv[argv.index("--aspect_ratio") + 1] == "16:9"
     assert argv[argv.index("--resolution") + 1] == "2k"
     assert argv[argv.index("--quality") + 1] == "high"
-    assert argv[-4:] == ["--wait", "--wait-timeout", "600", "--json"]
+    assert argv[-4:] == ["--wait", "--wait-timeout", "600s", "--json"]
     assert kwargs["env"]["HIGGSFIELD_DISABLE_TELEMETRY"] == "1"
+    # A third-party binary must not inherit any Hermes secret.
+    assert not [key for key in kwargs["env"] if key.endswith(("_KEY", "_TOKEN", "_SECRET"))]
+    assert kwargs["stdin"] is subprocess.DEVNULL
     assert kwargs["timeout"] == 630.0
     assert kwargs["check"] is False
     assert job["images"][0]["url"] == "https://cdn/1.png"
@@ -110,7 +113,6 @@ def test_unparseable_output_is_invalid_response():
 @pytest.mark.parametrize(
     "stdout,stderr",
     [
-        ("", "Error: No workspace selected."),
         ("Not authenticated.", ""),
         ("", "Session expired."),
         ("", "Error: higgsfield: request failed (no response received)\nHint: Run: hf auth login"),
@@ -122,6 +124,24 @@ def test_not_logged_in_maps_to_auth_required(stdout, stderr):
         make_cli(recorder).generate(image_spec(), prompt="x", aspect_ratio="1:1")
     assert caught.value.kind == "auth_required"
     assert "higgsfield auth login" in caught.value.hint
+
+
+def test_a_missing_workspace_is_its_own_kind():
+    recorder = Recorder(FakeCompleted(4, "", "Error: No workspace selected."))
+    with pytest.raises(errors_mod.HiggsfieldError) as caught:
+        make_cli(recorder).generate(image_spec(), prompt="x", aspect_ratio="1:1")
+    assert caught.value.kind == "workspace_missing"
+    assert "higgsfield workspace set" in caught.value.hint
+
+
+def test_a_credential_path_never_reaches_the_cli():
+    recorder = Recorder(FakeCompleted(0, "{}"))
+    with pytest.raises(errors_mod.HiggsfieldError) as caught:
+        make_cli(recorder).generate(
+            image_spec(), prompt="x", aspect_ratio="1:1", image_url="/root/.hermes/.env"
+        )
+    assert caught.value.kind == "invalid_input"
+    assert recorder.calls == []
 
 
 def test_queue_full_and_balance_are_mapped():
@@ -191,20 +211,11 @@ def test_data_uri_is_staged_as_a_file_and_cleaned_up(tmp_path):
     assert seen and not Path(seen[0]).exists()
 
 
-def test_cost_returns_usd_or_none():
-    recorder = Recorder(FakeCompleted(0, '{"cost_usd": 0.4}'))
-    assert make_cli(recorder).cost(image_spec()) == 0.4
-    assert recorder.calls[0][0][:4] == [BINARY, "generate", "cost", "gpt_image_2_5"]
-
-    failing = Recorder(FakeCompleted(1, "", "unsupported"))
-    assert make_cli(failing).cost(image_spec()) is None
-
-
 def test_logged_in_probe():
     ok = Recorder(FakeCompleted(0, "[]"))
     assert make_cli(ok).logged_in() is True
-    out = Recorder(FakeCompleted(2, "", "Error: No workspace selected."))
-    assert make_cli(out).logged_in() is False
+    out = Recorder(FakeCompleted(4, "", "Error: No workspace selected."))
+    assert make_cli(out).logged_in() is None
     unknown = Recorder(FakeCompleted(1, "", "network unreachable"))
     assert make_cli(unknown).logged_in() is None
 

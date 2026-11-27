@@ -229,14 +229,14 @@ _SOUL_ASPECTS = ("1:1", "4:3", "3:4", "3:2", "2:3", "5:4", "4:5", "16:9", "9:16"
 
 API_IMAGE_MODELS: dict[str, ModelSpec] = {
     "higgsfield-ai/soul/v2/standard": ModelSpec(
-        id="higgsfield-ai/soul/v2/standard", display="Soul V2 Standard", kind=IMAGE,
+        id="higgsfield-ai/soul/v2/standard", display="Soul V2 Standard (unverified path)", kind=IMAGE,
         aspect_ratios=_SOUL_ASPECTS, modalities=("text",),
         resolutions=("2K", "4K"), default_resolution="2K",
         speed="~20-40s", strengths="Higgsfield's own portrait/character model.",
         verify_live=True,
     ),
     "higgsfield-ai/soul/standard": ModelSpec(
-        id="higgsfield-ai/soul/standard", display="Soul Standard (openapi path)", kind=IMAGE,
+        id="higgsfield-ai/soul/standard", display="Soul Standard", kind=IMAGE,
         aspect_ratios=_SOUL_ASPECTS, modalities=("text",),
         resolutions=("2K", "4K"), default_resolution="2K",
         speed="~20-40s", strengths="Same model under the path the published openapi lists.",
@@ -280,7 +280,7 @@ API_VIDEO_MODELS: dict[str, ModelSpec] = {
 
 CLI_DEFAULT_IMAGE = "gpt_image_2_5"
 CLI_DEFAULT_VIDEO = "seedance_2_5"
-API_DEFAULT_IMAGE = "higgsfield-ai/soul/v2/standard"
+API_DEFAULT_IMAGE = "higgsfield-ai/soul/standard"
 API_DEFAULT_VIDEO = "kling-video/v2.5-turbo/pro/text-to-video"
 
 
@@ -297,14 +297,3 @@ def default_model(mode: str, kind: str) -> str:
     return CLI_DEFAULT_IMAGE if kind == IMAGE else CLI_DEFAULT_VIDEO
 
 
-def lookup(mode: str, kind: str, model_id: str | None) -> ModelSpec:
-    """The spec for ``model_id`` on this route; falls back to the route default.
-
-    A foreign id (an OpenRouter slug under ``image_gen.model``, say) is ignored
-    rather than sent to Higgsfield, where it could only fail or bill the wrong
-    model.
-    """
-    models = catalog(mode, kind)
-    if model_id and model_id in models:
-        return models[model_id]
-    return models[default_model(mode, kind)]

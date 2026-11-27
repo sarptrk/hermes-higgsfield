@@ -67,7 +67,7 @@ class Settings:
         raw_params = _as_dict(get("model_params", {}))
         return cls(
             auth_mode=mode if mode in MODES else "auto",
-            api_key=_api_key(get, use_secret_scope),
+            api_key=_api_key(use_secret_scope),
             image_model=str(get("image_model", "") or "").strip(),
             video_model=str(get("video_model", "") or "").strip(),
             max_cost_usd=max(0.0, _as_float(get("max_cost_usd", 0.0), 0.0)),
@@ -124,9 +124,11 @@ class Settings:
 
     # -- models -------------------------------------------------------------
 
-    def resolve_model(self, kind: str, requested: str | None = None) -> ModelSpec:
+    def resolve_model(
+        self, kind: str, requested: str | None = None, *, route: str | None = None
+    ) -> ModelSpec:
         """Plugin setting > the tool's configured model (when it is ours) > default."""
-        mode = self.mode or "cli"
+        mode = route or self.mode or "cli"
         models = catalog(mode, kind)
         for candidate in (self._configured(kind), requested):
             name = (candidate or "").strip()
@@ -156,16 +158,26 @@ class Settings:
         return f"{key_id[:4]}…{key_id[-2:]}"
 
 
-def _api_key(get: Getter, use_secret_scope: bool) -> str:
-    """The stored setting first (what config_schema writes), then the secret scope."""
-    raw = get("api_key", "")
-    if isinstance(raw, str) and raw.strip():
-        return raw.strip()
-    return get_secret_str(API_KEY_ENV).strip() if use_secret_scope else ""
+def _api_key(use_secret_scope: bool) -> str:
+    """The API key, read only through the secret scope (never from a config file).
+
+    ``config_schema`` declares the key as a ``secret``, which Hermes stores in the
+    profile's ``.env`` and exposes through ``get_secret``; reading it any other way
+    would put a credential in plaintext config (catalog rule 11).
+    """
+    if not use_secret_scope:
+        return ""
+    try:
+        return get_secret_str(API_KEY_ENV).strip()
+    except Exception:  # noqa: BLE001 - an unscoped/multiplexed session must not break loading
+        return ""
 
 
 def _is_executable(path: str) -> bool:
     from pathlib import Path
 
-    candidate = Path(path).expanduser()
-    return candidate.is_file() and candidate.stat().st_mode & 0o111 != 0
+    try:
+        candidate = Path(path).expanduser()
+        return candidate.is_file() and candidate.stat().st_mode & 0o111 != 0
+    except OSError:
+        return False

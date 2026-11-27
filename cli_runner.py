@@ -23,22 +23,27 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
-from .api_client import cost_of
 from .catalog import IMAGE, ModelSpec
 from .errors import HiggsfieldError
 
 #: What the CLI prints when it has no usable session (exit 2 or 4).
 _AUTH_MARKERS = (
-    "no workspace selected",
     "not authenticated",
     "session expired",
     "unauthorized",
     "hf auth login",
     "higgsfield auth login",
 )
+#: Logged in, but no billing workspace selected — a different fix, so a different kind.
+_WORKSPACE_MARKERS = ("no workspace selected", "workspace not selected")
 _QUEUE_MARKERS = ("queue is full", "account_queue_full", "too many concurrent")
 _BALANCE_MARKERS = ("insufficient", "balance", "out of credits", "payment required")
 _TIMEOUT_MARKERS = ("timed out", "timeout", "deadline exceeded")
+
+#: The only environment a child process needs; everything else (including every
+#: ``*_KEY``/``*_TOKEN``/``*_SECRET``) is withheld from a third-party binary.
+_CHILD_ENV_KEYS = ("PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE", "TZ", "TERM", "USER")
+_REMOTE_PREFIXES = ("data:", "http://", "https://")
 
 Runner = Callable[..., subprocess.CompletedProcess]
 
@@ -80,6 +85,7 @@ class HiggsfieldCLI:
                 text=True,
                 timeout=max(5.0, float(timeout)),
                 env=self._env(),
+                stdin=subprocess.DEVNULL,
                 check=False,
             )
         except subprocess.TimeoutExpired as exc:
@@ -99,13 +105,14 @@ class HiggsfieldCLI:
 
     @staticmethod
     def _env() -> dict[str, str]:
-        """Inherited environment plus the telemetry opt-out.
+        """A minimal child environment plus the telemetry opt-out.
 
-        The only ``os.environ`` use in the plugin: a child process must inherit
-        ``PATH``/``HOME`` for the CLI to find its own config, and the CLI reads
-        its opt-out from the environment. No setting or secret is read here.
+        The child gets the handful of variables any CLI needs to find its own
+        config, and nothing else: no Hermes secret, no ``HIGGSFIELD_API_KEY``,
+        no provider tokens. The CLI authenticates through its own login, which
+        this plugin never reads or copies (catalog rule 11).
         """
-        env = dict(os.environ)
+        env = {name: os.environ[name] for name in _CHILD_ENV_KEYS if name in os.environ}
         env["HIGGSFIELD_DISABLE_TELEMETRY"] = "1"
         env.setdefault("NO_COLOR", "1")
         return env
@@ -147,27 +154,14 @@ class HiggsfieldCLI:
             if audio is not None and spec.supports_audio:
                 argv += ["--sound", "on" if audio else "off"]
             argv += _param_flags(params or {})
-            argv += ["--wait", "--wait-timeout", str(int(timeout)), "--json"]
+            # The CLI parses this as a Go duration: a bare integer is rejected.
+            argv += ["--wait", "--wait-timeout", f"{max(5, int(timeout))}s", "--json"]
             code, out, err = self._exec(argv, timeout + 30.0)
         finally:
             staging.cleanup()
         if code != 0:
             raise _failure_from_output(code, out, err)
         return _parse_job(out, err)
-
-    def cost(self, spec: ModelSpec, *, prompt: str = "") -> float | None:
-        """Best-effort preflight via ``higgsfield generate cost``; ``None`` if unpriced."""
-        argv = ["generate", "cost", spec.id, "--json"]
-        if prompt:
-            argv += ["--prompt", prompt]
-        try:
-            code, out, _ = self._exec(argv, 60.0)
-        except HiggsfieldError:
-            return None
-        if code != 0:
-            return None
-        body = _loads(out)
-        return cost_of(body) if isinstance(body, dict) else None
 
     def logged_in(self) -> bool | None:
         """``True``/``False`` from ``model list``; ``None`` when the check itself failed."""
@@ -177,7 +171,10 @@ class HiggsfieldCLI:
             return None
         if code == 0:
             return True
-        return False if _looks_unauthenticated(f"{out}\n{err}") else None
+        text = f"{out}\n{err}"
+        if _looks_workspace_missing(text):
+            return None
+        return False if _looks_unauthenticated(text) else None
 
     # -- argv helpers -------------------------------------------------------
 
@@ -191,6 +188,8 @@ class HiggsfieldCLI:
         sources = [value for value in (image_url, *(reference_image_urls or [])) if value]
         if not sources:
             return []
+        for source in sources:
+            _guard_local_source(source)
         limit = max(1, spec.max_reference_images)
         flags: list[str] = []
         for index, source in enumerate(sources[:limit]):
@@ -261,10 +260,43 @@ def _looks_unauthenticated(text: str) -> bool:
     return any(marker in lowered for marker in _AUTH_MARKERS)
 
 
+def _looks_workspace_missing(text: str) -> bool:
+    lowered = text.lower()
+    return any(marker in lowered for marker in _WORKSPACE_MARKERS)
+
+
+def _guard_local_source(value: str) -> None:
+    """Refuse a local reference path Hermes denies before it reaches disk or the CLI.
+
+    URLs and inline ``data:`` URIs pass through. A local path is checked with the
+    same guard the bundled providers use, so a prompt-injected
+    ``image_url="/root/.hermes/.env"`` cannot be read or uploaded.
+    """
+    if value.lower().startswith(_REMOTE_PREFIXES):
+        return
+    from agent.file_safety import raise_if_read_blocked
+
+    try:
+        raise_if_read_blocked(str(Path(value).expanduser()))
+    except ValueError as exc:
+        raise HiggsfieldError(
+            f"Cannot use that reference image: {exc}",
+            "invalid_input",
+            hint="Pass an http(s) URL or an inline data: URI instead.",
+        ) from exc
+
+
 def _failure_from_output(code: int, stdout: str, stderr: str) -> HiggsfieldError:
     """Map a non-zero exit to ``auth_required`` / queue / balance / generic."""
     text = f"{stdout}\n{stderr}".strip()
     detail = _clean_detail(text)
+    if _looks_workspace_missing(text):
+        return HiggsfieldError(
+            detail or "The Higgsfield CLI is logged in but has no workspace selected.",
+            "workspace_missing",
+            hint="Run `higgsfield workspace set <id>` (list them with "
+            "`higgsfield workspace list`), or `higgsfield workspace unset`",
+        )
     if _looks_unauthenticated(text):
         return HiggsfieldError(
             detail or "The Higgsfield CLI is not logged in.",

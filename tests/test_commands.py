@@ -31,13 +31,14 @@ def test_register_wires_providers_and_both_command_surfaces():
     assert "model" in ctx.registered["command"]["args_hint"]
 
 
-def test_status_shows_route_models_and_cap():
-    text = run(["status"], ctx=make_ctx(auth_mode="api", api_key="abcdef12:secret"))
+def test_status_shows_route_models_and_cap(monkeypatch):
+    monkeypatch.setattr(PLUGIN.settings, "get_secret_str", lambda name: "abcdef12:secret")
+    text = run(["status"], ctx=make_ctx(auth_mode="api"))
     assert "Route: api" in text
     assert "API key: abcd…12" in text
     assert "secret" not in text
     assert "Cost cap: off" in text
-    assert "Image model: higgsfield-ai/soul/v2/standard" in text
+    assert "Image model: higgsfield-ai/soul/standard" in text
 
 
 def test_status_warns_about_credits_on_the_cli_route(monkeypatch):
@@ -214,8 +215,9 @@ def test_setup_wizard_stores_the_key_models_and_provider(monkeypatch):
     text = run(["setup"], ctx=ctx, interactive=True)
     assert ctx.writes["auth_mode"] == "api"
     assert saved == {"HIGGSFIELD_API_KEY": "kid:secret"}
-    assert ctx.writes["image_model"] == "nano_banana_2"
-    assert ctx.writes["video_model"] == "seedance_2_5"
+    # The API route's own ids — the wizard must not fall back to the CLI catalog.
+    assert ctx.writes["image_model"] == "higgsfield-ai/soul/standard"
+    assert ctx.writes["video_model"] == "kling-video/v2.5-turbo/pro/text-to-video"
     assert ("image_gen.provider", "higgsfield") in switched
     assert ("video_gen.provider", "higgsfield") in switched
     assert "kid:secret" not in text  # the key is only ever shown masked

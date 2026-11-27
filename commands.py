@@ -263,8 +263,11 @@ def _setup_text(ctx: Any, get: Getter) -> str:
         out.append(_cli_check())
 
     settings = Settings.load(get)
+    # Use the route the user just chose: a freshly stored key may not be visible to
+    # the secret scope yet, so re-deriving it here would offer the wrong catalog.
+    route = (settings.mode or "cli") if selected == "auto" else selected
     for kind in (IMAGE, VIDEO):
-        out.append(_pick_model(ctx, settings, kind))
+        out.append(_pick_model(ctx, settings, kind, route))
     out.append(_offer_provider_switch())
     out += ["", "Done. `hermes higgsfield status` shows the result."]
     return "\n".join(out)
@@ -304,12 +307,12 @@ def _cli_check() -> str:
     return f"✓ CLI found at {binary}; could not verify login (run `higgsfield auth login` if jobs fail)"
 
 
-def _pick_model(ctx: Any, settings: Settings, kind: str) -> str:
+def _pick_model(ctx: Any, settings: Settings, kind: str, route: str | None = None) -> str:
     from hermes_cli.setup import prompt_choice
 
-    mode = settings.mode or "cli"
+    mode = route or settings.mode or "cli"
     specs = list(catalog(mode, kind).values())
-    current = settings.resolve_model(kind)
+    current = settings.resolve_model(kind, route=mode)
     labels = [f"{spec.id} — {spec.display}" for spec in specs]
     index = prompt_choice(
         f"Default {kind} model?",

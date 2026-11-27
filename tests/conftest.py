@@ -34,11 +34,17 @@ def no_live_secret(monkeypatch):
 
 
 @pytest.fixture
-def getter():
-    """A ``Settings.load``-compatible getter over a dict."""
+def getter(monkeypatch):
+    """A ``Settings.load``-compatible getter over a dict.
+
+    ``api_key`` is not a config value any more: the key lives in the secret
+    scope, so a dict entry is routed there to exercise the real path.
+    """
 
     def make(values: dict[str, Any] | None = None):
         data = dict(values or {})
+        key = str(data.pop("api_key", "") or "")
+        monkeypatch.setattr(PLUGIN.settings, "get_secret_str", lambda name, _key=key: _key)
 
         def get(key: str, default: Any = None) -> Any:
             return data.get(key, default)

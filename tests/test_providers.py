@@ -78,21 +78,16 @@ def test_image_api_happy_path(monkeypatch, getter):
     assert body["aspect_ratio"] == "1:1"
 
 
-def test_image_with_a_reference_is_an_edit(monkeypatch, getter):
-    session = patch_api(
-        monkeypatch,
-        [
-            FakeResponse(200, {"request_id": "r1", "status_url": "https://api/s/1"}),
-            FakeResponse(200, {"status": "completed", "images": ["https://cdn/out.png"]}),
-        ],
-    )
+def test_a_text_only_image_model_refuses_a_source_image(monkeypatch, getter):
+    session = patch_api(monkeypatch, [])
     provider = providers.HiggsfieldImageProvider(api_settings(getter))
     result = provider.generate(
         "make it blue", "landscape", image_url="https://cdn/in.png"
     )
-    assert result["success"] is True
-    assert result["modality"] == "image"
-    assert session.calls[0]["json"]["image_url"] == "https://cdn/in.png"
+    assert result["success"] is False
+    assert result["error_type"] == "invalid_input"
+    assert "cannot take a source image" in result["error"]
+    assert session.calls == []  # nothing was uploaded, nothing was billed
 
 
 def test_401_is_reported_as_auth_required(monkeypatch, getter):
@@ -248,19 +243,35 @@ def test_image_capabilities_are_honest(getter):
     assert caps["creative_controls"] == ["resolution"]
 
 
-def test_video_capabilities_follow_the_route(getter):
+def test_video_capabilities_come_from_the_selected_model(getter):
     api_caps = providers.HiggsfieldVideoProvider(
         getter({"auth_mode": "api", "api_key": "k:s"})
     ).capabilities()
+    api_spec = catalog.catalog("api", "video")[catalog.API_DEFAULT_VIDEO]
     assert api_caps["max_duration"] == 10
     assert api_caps["min_duration"] == 5
     assert api_caps["supports_audio"] is False
     assert api_caps["supports_seed"] is False
+    # The default API video model is text-to-video only, so the schema says so.
+    assert "image" not in api_caps["modalities"]
+    assert api_caps["max_reference_images"] == api_spec.max_reference_images == 0
 
     cli_caps = providers.HiggsfieldVideoProvider(getter({"auth_mode": "cli"})).capabilities()
+    cli_spec = catalog.catalog("cli", "video")[catalog.CLI_DEFAULT_VIDEO]
     assert cli_caps["max_duration"] == 12
-    assert cli_caps["supports_audio"] is True
+    assert cli_caps["supports_audio"] == cli_spec.supports_audio is True
+    assert cli_caps["max_reference_images"] == cli_spec.max_reference_images
     assert cli_caps["supports_upscale"] is False
+
+
+def test_video_image_to_video_needs_an_image_model(getter):
+    provider = providers.HiggsfieldVideoProvider(
+        getter({"auth_mode": "api", "api_key": "k:s"})
+    )
+    result = provider.generate("animate", image_url="https://cdn/in.png")
+    assert result["success"] is False
+    assert result["error_type"] == "invalid_input"
+    assert "cannot take a source image" in result["error"]
 
 
 def test_capabilities_satisfy_the_video_schema_contract(getter):
