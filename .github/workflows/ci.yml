@@ -28,7 +28,7 @@ on:
   pull_request:
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.ref }}-${{ matrix.python-version }}
   cancel-in-progress: true
 
 permissions:
@@ -37,6 +37,10 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.14"]
     env:
       HERMES_TAG: v0.23.4
     steps:
@@ -44,9 +48,10 @@ jobs:
 
       - uses: actions/setup-python@v7
         with:
-          # Hermes runs on 3.14 and gates most of its dependencies on that
-          # marker; an older interpreter installs a Hermes without them.
-          python-version: "3.14"
+          # Hermes supports >=3.11,<3.15. 3.14 is what it runs on and gates
+          # most of its dependencies on that marker; 3.11 is its declared
+          # floor, so both ends of the range are tested.
+          python-version: ${{ matrix.python-version }}
 
       - name: Create the venv and install the tools
         run: |
@@ -65,6 +70,20 @@ jobs:
           uv pip install --python "$RUNNER_TEMP/venv/bin/python" \
             --override "$RUNNER_TEMP/overrides.txt" \
             -e "$RUNNER_TEMP/hermes-agent"
+
+      # K2: the plugin's own declared ranges (requests, httpx) must install
+      # cleanly on each interpreter, not just ride along with Hermes' pins.
+      # The plugin is not a distributable package (flat layout, shipped by
+      # `hermes plugins install`), so install what pyproject declares.
+      - name: Install the plugin's declared dependency ranges
+        run: |
+          "$RUNNER_TEMP/venv/bin/python" - <<'PY'
+          import pathlib, subprocess, sys, tomllib
+          project = tomllib.loads(pathlib.Path("pyproject.toml").read_text())["project"]
+          subprocess.check_call(
+              [sys.executable, "-m", "pip", "install", *project["dependencies"]]
+          )
+          PY
 
       - name: Lint (ruff)
         run: python -m ruff check .

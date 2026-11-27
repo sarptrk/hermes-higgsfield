@@ -23,22 +23,22 @@ config_schema:
     type: str
     default: ""
     label: "Image model"
-    description: "Model id from the active route's catalog, or `auto`. Hermes image_gen.model wins when it names a model of this route; `auto` picks per request (reference images, sound, aspect, duration) then by price, and refuses rather than downgrading when the pick would exceed a cap; empty = the route default. `hermes higgsfield models image` lists the ids, `hermes higgsfield auto explain image` shows the reasoning."
+    description: "Model id from the active route's catalog, or `auto`. Hermes image_gen.model wins when it names a model of this route, and an explicit id this route can run beats `auto` (a foreign id is ignored and does not disable the router); `auto` picks per request (reference images and their count, sound, aspect, duration), picks the cheapest qualifying model for `standard` or walks the curated ladder for `high`, and refuses rather than downgrading when the pick would exceed the route's cap; empty = the route default. `hermes higgsfield models image` lists the ids, `hermes higgsfield auto explain image` shows the reasoning."
   video_model:
     type: str
     default: ""
     label: "Video model"
-    description: "Model id from the active route's catalog, or `auto`. Hermes video_gen.model wins when it names a model of this route; `auto` picks per request (reference images, sound, aspect, duration) then by price, and refuses rather than downgrading when the pick would exceed a cap; empty = the route default. `hermes higgsfield models video` lists the ids, `hermes higgsfield auto explain video` shows the reasoning."
+    description: "Model id from the active route's catalog, or `auto`. Hermes video_gen.model wins when it names a model of this route, and an explicit id this route can run beats `auto` (a foreign id is ignored and does not disable the router); `auto` picks per request (reference images and their count, sound, aspect, duration), picks the cheapest qualifying model for `standard` or walks the curated ladder for `high`, and refuses rather than downgrading when the pick would exceed the route's cap; empty = the route default. `hermes higgsfield models video` lists the ids, `hermes higgsfield auto explain video` shows the reasoning."
   auto_quality:
     type: str
     default: "standard"
     label: "auto: quality direction"
-    description: "Read only when image_model or video_model is `auto`. `standard` walks the quality ladder from the cheapest qualifying model up, `high` from the best down. The caps still apply: a pick over a cap is refused, never silently downgraded."
+    description: "Read only when image_model or video_model is `auto`. `standard` picks the cheapest qualifying model on the same price basis the cap check uses, `high` walks the curated ladder from the best down. The caps still apply: a pick over a cap is refused, never silently downgraded."
   max_cost_usd:
     type: float
     default: 0.0
     label: "Max cost per generation (USD, API route only)"
-    description: "API route only; a per-generation cap, not a session budget. Before uploading or submitting anything, the plugin asks POST /estimate/<model> (local reference images are priced as a placeholder URL). It refuses (nothing uploaded, submitted or billed) when the estimate is above this, has no USD figure (e.g. a per-second price when no duration is sent), or the estimate call fails. 0 disables the check and makes no estimate call. The CLI route's equivalent is max_credits."
+    description: "API route only; a per-generation cap, not a session budget. Before uploading or submitting anything, the plugin asks POST /estimate/<model> (local reference images are priced as a placeholder URL). It refuses (nothing uploaded, submitted or billed) when the estimate is above this, has no USD figure (e.g. a per-second price when no duration is sent), or the estimate call fails. A value that cannot be read (a non-number, `true`, a negative) is not treated as off: every paid generation is refused until it is fixed. 0 disables the check and makes no estimate call. The CLI route's equivalent is max_credits."
   image_timeout_s:
     type: float
     default: 300.0
@@ -58,7 +58,7 @@ config_schema:
     type: float
     default: 0.0
     label: "Max cost per generation (plan credits, CLI route only)"
-    description: "CLI route only; a per-generation cap in plan credits, not a session budget. With a cap set, the plugin runs `higgsfield generate cost` with the same arguments (wait flags dropped) before creating anything, and refuses (nothing created or charged) when the price is above this, carries no readable credit figure, or the price call fails. An exit 3 from the CLI is its own rejection of the arguments and is reported as invalid_input instead. 0 disables the check and makes no cost call."
+    description: "CLI route only; a per-generation cap in plan credits, not a session budget. With a cap set, the plugin runs `higgsfield generate cost` with the same arguments (wait flags dropped) before creating anything, and refuses (nothing created or charged) when the price is above this, carries no readable credit figure, or the price call fails. An exit 3 from the CLI is its own rejection of the arguments and is reported as invalid_input instead. A value that cannot be read (a non-number, `true`, a negative) is not treated as off: every paid generation is refused until it is fixed. 0 disables the check and makes no cost call."
   model_cache_ttl_hours:
     type: float
     default: 24.0
