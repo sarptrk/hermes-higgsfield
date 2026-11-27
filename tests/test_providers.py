@@ -558,6 +558,42 @@ def test_list_models_and_default_model_are_route_scoped(getter):
     assert api_provider.default_model() == catalog.API_DEFAULT_IMAGE
 
 
+def test_list_models_publishes_the_documented_price(getter):
+    """The host picker renders a Price column from ``row["price"]`` (C1)."""
+    def rows(cls, values):
+        return {row["id"]: row for row in cls(getter(values)).list_models()}
+
+    cli_images = rows(providers.HiggsfieldImageProvider, {"auth_mode": "cli"})
+    assert cli_images["gpt_image_2_5"]["price"] == "0.25 credits"
+    assert cli_images["text2image_soul_v2"]["price"] == "0.12 credits"
+
+    cli_videos = rows(providers.HiggsfieldVideoProvider, {"auth_mode": "cli"})
+    assert cli_videos["veo3_1_lite"]["price"] == "6 credits"
+    assert cli_videos["seedance_2_5"]["price"] == "28 credits"
+
+    api = {"auth_mode": "api", "api_key": "k:s"}
+    api_images = rows(providers.HiggsfieldImageProvider, api)
+    assert api_images["higgsfield-ai/soul/standard"]["price"] == "$0.094"
+    # No live price was recorded for this path: an empty field, not an invented one.
+    assert "price" not in api_images["alibaba/qwen-image-3/edit"]
+
+    api_videos = rows(providers.HiggsfieldVideoProvider, api)
+    assert api_videos["minimax/hailuo-2.3/standard/text-to-video"]["price"] == "$0.28 (6 s)"
+
+
+def test_every_price_is_documented_or_empty():
+    """No invented prices: every non-empty price is a credit count or a USD figure."""
+    for route in ("cli", "api"):
+        for kind in (catalog.IMAGE, catalog.VIDEO):
+            for spec in catalog.catalog(route, kind).values():
+                price = spec.price
+                if not price:
+                    continue
+                assert price.startswith("$") or price.endswith("credit") or price.endswith(
+                    "credits"
+                ), (route, kind, spec.id, price)
+
+
 def test_setup_schema_points_at_the_console(getter):
     schema = providers.HiggsfieldImageProvider(getter({})).get_setup_schema()
     assert schema["name"] == "Higgsfield"
