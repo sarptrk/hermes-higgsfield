@@ -4,7 +4,7 @@ All notable changes to this project are documented here.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.2.0] - 2026-11-27
 
 ### Changed
 
@@ -154,4 +154,5 @@ Real key, four generations, $0.448 in total, all succeeded:
 - A discovered video model usually has no duration control (no duration enum in the schema, and the schema does not state the server's bounds), and a reference count with no rule in the schema is the plugin's assumption of 1.
 - Discovery is a 24-hour snapshot by default; `models --refresh` forces a new one and `model_cache_ttl_hours: 0` turns it off.
 
+[0.2.0]: https://github.com/sarptrk/hermes-higgsfield/commits/main
 [0.1.0]: https://github.com/sarptrk/hermes-higgsfield/commits/main
