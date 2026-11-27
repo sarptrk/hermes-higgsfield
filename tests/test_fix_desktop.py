@@ -352,6 +352,11 @@ def test_status_ready_when_the_cli_is_logged_in(
 
 
 def test_importing_the_package_leaves_sys_path_alone(api, monkeypatch):
+    # The test runner already has the plugin roots on sys.path, which would hide
+    # an insert behind its own `not in sys.path` guard. Strip them first, so an
+    # import that adds them back is caught.
+    roots = {str(api.PKG_DIR), str(api.PKG_DIR.parent)}
+    monkeypatch.setattr(sys, "path", [p for p in sys.path if p not in roots])
     before = list(sys.path)
     monkeypatch.setattr(api, "_package_name", lambda: "higgsfield_syspath_probe")
     api._PACKAGE = None
