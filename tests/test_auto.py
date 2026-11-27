@@ -41,19 +41,18 @@ def test_every_catalog_model_sits_on_exactly_one_rung(kind):
 
 @pytest.mark.parametrize("kind", [catalog.IMAGE, catalog.VIDEO])
 def test_every_rung_is_commented_with_its_trade_off(kind):
-    """Each rung's line in auto.py carries a comment: price and speed/quality."""
+    """Each rung's line in auto.py sits under a comment: price and speed/quality."""
     source = inspect.getsource(auto)
-    ladder_source = source.split(f"{kind.upper()}_LADDER: tuple", 1)[1].split(")", 1)[0]
-    rows = [line.strip() for line in ladder_source.splitlines() if line.strip().startswith('"')]
-    assert rows, "ladder not found in the source"
-    for row in rows[1:]:
-        assert row, row
-    commented = [
-        line.strip()
-        for line in ladder_source.splitlines()
-        if line.strip().startswith("#")
-    ]
-    assert len(commented) >= len(rows) - 1
+    marker = f"{kind.upper()}_LADDER: tuple[str, ...] = (\n"
+    block = source.split(marker, 1)[1].split("\n)\n", 1)[0]
+    lines = [line for line in block.splitlines() if line.strip()]
+    rungs = [line for line in lines if line.strip().startswith('"')]
+    assert rungs, "ladder not found in the source"
+    for index, line in enumerate(lines):
+        if line.strip().startswith('"'):
+            previous = lines[index - 1].strip()
+            assert previous.startswith("#"), f"{line.strip()} has no comment above it"
+            assert "—" in previous, f"{line.strip()}'s comment names no trade-off"
 
 
 def test_the_router_imports_no_settings_at_module_level():

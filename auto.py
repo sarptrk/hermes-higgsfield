@@ -101,11 +101,13 @@ VIDEO_LADDER: tuple[str, ...] = (
     "kling-video/v2.5-turbo/standard/image-to-video",
     # CLI 4.5 credits, ~1-2 min, 3-15s — fast Kling, no audio
     "kling3_0_turbo",
-    # API $0.0375-0.1500/s, ~2-5 min — Wan 3.0 with native audio
+    # API $0.0375-0.1500/s, ~2-5 min — Wan 3.0 with native audio, text-to-video
     "alibaba/wan-3.0/text-to-video",
+    # API $0.0375-0.1500/s, ~2-5 min — Wan 3.0 on a still, source required
     "alibaba/wan-3.0/image-to-video",
-    # API $0.0525/s (~$0.26 per 5 s), ~2-5 min — Kling quality tier
+    # API $0.0525/s (~$0.26 per 5 s), ~2-5 min — Kling quality tier, text-to-video
     "kling-video/v2.5-turbo/pro/text-to-video",
+    # API $0.0525/s, ~2-5 min — Kling quality tier on a still, source required
     "kling-video/v2.5-turbo/pro/image-to-video",
     # CLI 6 credits, ~2-5 min — cinematic motion plus native sound
     "kling3_0",
@@ -115,33 +117,43 @@ VIDEO_LADDER: tuple[str, ...] = (
     "minimax_hailuo",
     # API $0.28 per 6 s, ~1-3 min — Hailuo with the prompt optimizer
     "minimax/hailuo-2.3/standard/text-to-video",
+    # API $0.28 per 6 s, ~1-3 min — Hailuo on a still, source required
     "minimax/hailuo-2.3/standard/image-to-video",
-    # API $0.30 per 5 s, ~1-3 min — negative prompt and seed
+    # API $0.30 per 5 s, ~1-3 min — negative prompt and seed, text-to-video
     "pixverse/v6/text-to-video",
+    # API $0.30 per 5 s, ~1-3 min — PixVerse on a still, source required
     "pixverse/v6/image-to-video",
     # API $0.0714/s (~$0.36 per 5 s), ~2-5 min — Kling 3.0 Standard, sound
     "kling-video/v3.0/std/text-to-video",
+    # API $0.0714/s, ~2-5 min — Kling 3.0 Standard on a still, source required
     "kling-video/v3.0/std/image-to-video",
     # API $0.0750-0.1125/s, ~1-3 min — Wan 2.7, negative prompt and seed
     "wan/v2.7/text-to-video",
+    # API $0.0750-0.1125/s, ~1-3 min — Wan 2.7 on a still, source required
     "wan/v2.7/image-to-video",
-    # API $0.0804-0.8907/s, ~1-4 min — Seedance 2.0 with audio
+    # API $0.0804-0.8907/s, ~1-4 min — Seedance 2.0 with audio, text-to-video
     "bytedance/seedance-2.0/text-to-video",
+    # API $0.0804-0.8907/s, ~1-4 min — Seedance 2.0 on a still, source required
     "bytedance/seedance-2.0/image-to-video",
     # API $0.0839-0.1049/s, ~1-3 min — fast Kling 3.0, no sound field
     "kling-video/v3.0-turbo/text-to-video",
+    # API $0.0839-0.1049/s, ~1-3 min — fast Kling 3.0 on a still, source required
     "kling-video/v3.0-turbo/image-to-video",
     # API $0.0962/s (~$0.48 per 5 s), ~2-6 min — Kling's best 3.0 tier
     "kling-video/v3.0/pro/text-to-video",
+    # API $0.0962/s, ~2-6 min — Kling's best 3.0 tier on a still, source required
     "kling-video/v3.0/pro/image-to-video",
-    # API $0.54 per 6 s, ~1-3 min — LTX-2.5 Fast with audio
+    # API $0.54 per 6 s, ~1-3 min — LTX-2.5 Fast with audio, text-to-video
     "lightricks/ltx-2.5/text-to-video/fast",
+    # API $0.54 per 6 s, ~1-3 min — LTX-2.5 Fast on a still, source required
     "lightricks/ltx-2.5/image-to-video/fast",
-    # API $0.65 per 5 s, ~2-5 min — MiniMax H3, fixed 2K
+    # API $0.65 per 5 s, ~2-5 min — MiniMax H3, fixed 2K, text-to-video
     "minimax/h3/text-to-video",
+    # API $0.65 per 5 s, ~2-5 min — MiniMax H3 on a still, source required
     "minimax/h3/image-to-video",
     # API $0.1177-0.6518/s, ~2-6 min — SOTA general video with native audio
     "bytedance/seedance-2.5/text-to-video",
+    # API $0.1177-0.6518/s, ~2-6 min — Seedance 2.5 on a still, source required
     "bytedance/seedance-2.5/image-to-video",
     # CLI 16 credits, ~2-5 min — Google's flagship, 4/6/8 s only
     "veo3_1",
