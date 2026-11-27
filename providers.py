@@ -202,6 +202,20 @@ def _text_only_message(
     return message
 
 
+def _refuse_unreadable_cap(settings: Settings) -> None:
+    """Refuse while a spending cap exists but cannot be read.
+
+    A cap that cannot be enforced is not the same as no cap: the job would be
+    submitted unpriced and uncapped. Checked before any client is built.
+    """
+    if settings.cap_error:
+        raise HiggsfieldError(
+            f"Refusing to generate: {settings.cap_error}.",
+            "cost_limit",
+            hint="Fix the cap in the plugin settings; 0 turns it off.",
+        )
+
+
 def _guard_cost(
     settings: Settings,
     client: HiggsfieldAPI,
@@ -220,12 +234,7 @@ def _guard_cost(
       user set a cap, so an unchecked job is not one they agreed to pay for;
       nothing has been submitted, and a retry usually gets a price.
     """
-    if settings.cap_error:
-        raise HiggsfieldError(
-            f"Refusing to generate: {settings.cap_error}.",
-            "cost_limit",
-            hint="Fix the cap in the plugin settings; 0 turns it off.",
-        )
+    _refuse_unreadable_cap(settings)
     cap = settings.max_cost_usd
     if not cap:
         return
@@ -311,7 +320,7 @@ def _price_then_attach(
     submitted or billed.
     """
     prepared = [prepare_reference(value) for value in sources]
-    if settings.max_cost_usd:
+    if settings.cap_error or settings.max_cost_usd:
         priced = dict(payload)
         _attach_references(priced, spec, [estimate_stand_in(ref) for ref in prepared])
         _guard_cost(settings, client, spec.id, priced, kind)
@@ -466,6 +475,7 @@ class HiggsfieldImageProvider(_HiggsfieldBase, ImageGenProvider):
     ) -> dict[str, Any]:
         # generate() already refused more sources than the model takes.
         wanted = sources[: spec.max_sources]
+        _refuse_unreadable_cap(settings)
         client = HiggsfieldAPI(settings.api_key)
         try:
             payload: dict[str, Any] = {"prompt": prompt}
@@ -630,6 +640,7 @@ class HiggsfieldVideoProvider(_HiggsfieldBase, VideoGenProvider):
     ) -> dict[str, Any]:
         given = [request.get("image_url"), *(request.get("reference_image_urls") or [])]
         wanted = [value for value in given if value][: spec.max_sources]
+        _refuse_unreadable_cap(settings)
         client = HiggsfieldAPI(settings.api_key)
         try:
             payload: dict[str, Any] = {"prompt": request["prompt"]}
