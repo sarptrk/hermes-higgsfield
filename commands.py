@@ -16,7 +16,7 @@ import re
 import sys
 import textwrap
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -1038,11 +1038,42 @@ def _write_readiness_cache(path: Path, binary: str, state: Readiness) -> None:
         pass
 
 
+def _store_probed_models(settings: Settings, models: Sequence[Mapping[str, Any]]) -> None:
+    """Keep the ``model list`` the readiness probe already paid for (C15).
+
+    The probe runs the same free ``model list --json`` as ``models --refresh``, so
+    its parsed answer is written in the same document shape: the list, the CLI
+    version already known and any cached schemas. ``models`` is empty or ``None``
+    for a failed or unparsable probe, and then nothing is written — a good cache
+    is never replaced by nothing.
+    """
+    if not models:
+        return
+    cache = discovery.cache_for(settings)
+    if not cache.enabled:
+        return
+    previous = cache.read() or {}
+    schemas = {
+        str(key): dict(value)
+        for key, value in (previous.get("schemas") or {}).items()
+        if isinstance(value, Mapping)
+    }
+    cache.save(
+        {
+            "fetched_at": cache.clock(),
+            "cli_version": str(previous.get("cli_version") or ""),
+            "models": [dict(entry) for entry in models],
+            "schemas": schemas,
+        }
+    )
+
+
 def _cli_readiness(settings: Settings) -> Readiness | None:
     """The free, cached ``model list`` probe; ``None`` when no binary is installed.
 
     Status, doctor and the ``Next`` line share it, so one probe answers all of
     them inside the window and a failed probe stays a value, never an exception.
+    A successful probe's model list is kept in the model cache (C15).
     """
     if not settings.binary:
         return None
@@ -1053,6 +1084,7 @@ def _cli_readiness(settings: Settings) -> Readiness | None:
             state = HiggsfieldCLI(settings.binary).readiness()
         except Exception as exc:  # noqa: BLE001 - a status read must never fail the turn
             state = Readiness("unknown", f"probe failed: {exc}")
+        _store_probed_models(settings, state.models or ())
         _write_readiness_cache(path, settings.binary, state)
     return state
 
