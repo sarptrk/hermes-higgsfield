@@ -6,67 +6,80 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [0.1.0] — Unreleased
 
-First cut. Built and tested against Higgsfield's published documentation, the Cloud API's `openapi.json`, the CLI's own help output and mocked HTTP. No generation has been run against a live account yet.
+First cut. The API route was run against the live Higgsfield service on 2026-11-27; the CLI route was checked offline against the real CLI 1.2.2 binary and has not been run live (no login yet).
 
 ### Added
 
 **Providers**
-- `image_gen` provider `higgsfield`, usable by Hermes's `image_generate` tool: text-to-image, and source-image editing on models that accept a reference image.
-- `video_gen` provider `higgsfield`, usable by `video_generate`: text-to-video and image-to-video, with duration, aspect ratio, resolution, negative prompt, audio and seed mapped per model.
-- Capabilities declared per model and filtered through the tool schema, so a parameter the selected model does not support is never offered.
-- Aspect mapping (`landscape` / `square` / `portrait` → 16:9 / 1:1 / 9:16 or the model's nearest ratio), duration snapping to the model's enum or bounds, case-insensitive resolution mapping.
-- Results downloaded into the Hermes media cache, with the remote URL as fallback; job id, route, model and cost reported in `extra`.
+- `image_gen` provider `higgsfield` for Hermes's `image_generate`: text-to-image and source-image editing.
+- `video_gen` provider `higgsfield` for `video_generate`: text-to-video and image-to-video, with duration, aspect ratio, resolution, negative prompt, audio and seed mapped per model.
+- Capabilities and the default model are reported per selected model (plugin setting, then Hermes' `image_gen.model` / `video_gen.model`, then the route default), so the tool schema describes the model that runs; a selected image-to-video model gets an `image_url` parameter.
+- Source images: `max_reference_images` is told to Hermes as the total minus one (references on top of `image_url`); more images than the model takes return `invalid_input` instead of being dropped.
+- An image-only model (edit, image-to-video) called without a source image returns `invalid_input` on both routes, before any upload, spawn or HTTP call. A text-only model given a source image does the same.
+- Aspect mapping (`landscape` / `square` / `portrait` to 16:9 / 1:1 / 9:16 or the model's nearest ratio), duration snapping to the model's enum or bounds, case-insensitive resolution mapping. A video model without documented durations advertises no duration bounds.
+- Results downloaded into the Hermes media cache, with the remote URL as fallback; job id, route, model and cost in `extra`.
 
-**Two auth routes, one setting**
-- `auth_mode: api` — Higgsfield Cloud on prepaid USD, key `key_id:key_secret` from `console.higgsfield.ai`, `Authorization: Key …` against `api.higgsfield.ai`, read only through `agent.secret_scope.get_secret()`.
-- `auth_mode: cli` — plan credits through the official `higgsfield` CLI as a subprocess (`generate create … --wait --json`), with `HIGGSFIELD_DISABLE_TELEMETRY=1`; the CLI owns its login and the plugin never reads its token file or starts a login.
-- `auth_mode: auto` — offline resolution (API key first, then the CLI binary), decided without network access or a subprocess spawn beyond `shutil.which`.
-- `is_available()` stays offline, so a plugin with no credential loads and reports unavailable instead of breaking the plugin list.
+**Two routes, one setting**
+- `auth_mode: api`: Higgsfield Cloud on prepaid USD, key `key_id:key_secret`, `Authorization: Key ...` against `api.higgsfield.ai`, read only through `agent.secret_scope.get_secret()`.
+- `auth_mode: cli`: plan credits through the official `higgsfield` CLI as a subprocess (`generate create ... --wait --json`). The CLI owns its login; the plugin never reads its token file and never runs `higgsfield auth login`.
+- `auth_mode: auto`: offline resolution, API key first, then the CLI binary (`shutil.which` or `cli_path`). If Hermes' secret scope is unavailable (`UnscopedSecretError`), `auto` and `api` report the route unavailable instead of falling back to the CLI; forced `cli` still works.
+- `is_available()` stays offline, so a plugin with no credential loads and reports unavailable.
+- CLI child environment is an allowlist: `PATH`, `HOME`, `TMPDIR`, locale, `TZ`, `TERM`, `USER`, `XDG_CONFIG_HOME`, the CLI's own `HIGGSFIELD_*` config pointers, `HTTP(S)_PROXY` / `NO_PROXY` (both cases) and `SSL_CERT_FILE` / `SSL_CERT_DIR`. `HIGGSFIELD_API_KEY` and other `*_KEY` secrets are never passed. `HIGGSFIELD_DISABLE_TELEMETRY=1` and `HIGGSFIELD_NO_UPDATE_CHECK=1` are always set; stdin is closed. A proxy URL can carry proxy credentials.
+- Local reference paths are resolved (`~`, symlinks) and checked against Hermes' file-safety guard before being read or uploaded, on both routes. That guard covers Hermes credential stores and `.env` files, not every secret on disk.
 
 **Per-route model catalogs**
-- CLI catalog: 6 image ids (`gpt_image_2_5`, `nano_banana_2`, `nano_banana_flash`, `seedream_v4_5`, `text2image_soul_v2`, `flux_2`) and 8 video ids (`seedance_2_5`, `kling3_0`, `kling3_0_turbo`, `veo3_1`, `veo3_1_lite`, `minimax_hailuo`, `seedance_2_0`, `wan2_7`).
-- API catalog: 2 image paths and 5 video paths, from the published `openapi.json`.
-- Route-scoped lookup: a model id from the other route, or another backend's id sitting in `image_gen.model`, is ignored rather than sent to Higgsfield.
-- Route defaults: `gpt_image_2_5` / `seedance_2_5` (CLI), `higgsfield-ai/soul/v2/standard` / `kling-video/v2.5-turbo/pro/text-to-video` (API).
-- Per-model extra flags through `model_params`, limited to flags the model documents.
+- CLI: 6 image ids (`gpt_image_2_5`, `nano_banana_2`, `nano_banana_flash`, `seedream_v4_5`, `text2image_soul_v2`, `flux_2`) and 8 video ids (`seedance_2_5`, `kling3_0`, `kling3_0_turbo`, `veo3_1`, `veo3_1_lite`, `minimax_hailuo`, `seedance_2_0`, `wan2_7`).
+- API: 4 image paths (`higgsfield-ai/soul/standard`, `higgsfield-ai/soul/v2/standard`, `xai/grok-imagine-image-2.0`, `alibaba/qwen-image-3/edit`) and 5 video paths (Kling 2.5 Turbo Pro text-to-video, Kling 2.5 Turbo Pro and Standard image-to-video, Hailuo 2.3 Standard text-to-video and image-to-video). Kling 2.5 Turbo and Hailuo 2.3 have no `aspect_ratio` or sound field, and Hailuo is fixed at 768p; the plugin does not send those fields.
+- Route defaults: `gpt_image_2_5` / `seedance_2_5` (CLI); `higgsfield-ai/soul/standard` / `minimax/hailuo-2.3/standard/text-to-video` (API). The API video default is the USD-priced Hailuo rather than Kling 2.5 Turbo Pro, which the estimate endpoint does not price in USD.
+- Route-scoped lookup: a model id from the other route, or another backend's id in `image_gen.model`, is ignored rather than sent to Higgsfield.
+- Per-model extra flags through `model_params`, sent as given and not validated.
 
 **Cost control**
-- `max_cost_usd` estimate-first in API mode: `POST /estimate/<path>` runs before submitting, and an over-cap request is refused without being created.
-- CLI mode preflight through `higgsfield generate cost <job_type>` when a dollar/credit ratio is available.
-- Reported cost and job id returned in the result's `extra`.
+- `max_cost_usd`, API route only and per generation. With a cap set, `POST /estimate/<path>` runs before submitting. The plugin refuses, with nothing submitted or billed (`cost_limit`), when the estimate is above the cap, when it carries no USD figure (`type: description`, as for Kling 2.5 Turbo Pro text-to-video, with the pricing text quoted), or when the estimate call itself fails (fail closed). A `401` or `403` on the estimate stops the job. With the cap at `0` no estimate call is made. The CLI route has no cap.
 
 **Commands and setup**
-- `hermes higgsfield setup` — wizard: route (with the plan-credits warning), credential, image and video model, and an offer to set `image_gen.provider` / `video_gen.provider`.
-- `hermes higgsfield status | models [image|video] | model <image|video> <id> | mode <api|cli>`.
-- `/higgsfield status | models | model | mode` in chat and through the gateway, same verbs as the CLI command, text output only.
-- Row in `hermes tools` under Image Generation and Video Generation, with the API console link beside the key field.
-- No agent-facing model selection: the model is configuration, changed by the user ([hermes-agent#83080](https://github.com/NousResearch/hermes-agent/issues/83080)).
+- `hermes higgsfield setup`: wizard for route (with the plan-credits warning), key, models and provider selection. Its CLI check honours `cli_path`.
+- `hermes higgsfield status | models [image|video] | model <image|video> <id> | mode <api|cli|auto>`. `status` reports route, masked key, CLI binary, models, cap, timeouts and, on the CLI route, a free readiness probe (`model list --json`).
+- `/higgsfield status | models | model | mode` in chat and through the gateway, same verbs, text output only.
+- A row in `hermes tools` under Image Generation and Video Generation, with the API console link beside the key field.
+- No agent-facing model selection: the model is configuration ([hermes-agent#83080](https://github.com/NousResearch/hermes-agent/issues/83080)).
 
 **Errors**
-- One exception type carrying a stable `error_type` plus a one-line fix, mapped from HTTP status and Higgsfield's own `code`, so callers see `auth_required`, `insufficient_balance`, `rate_limited`, `model_unavailable`, `model_not_found`, `invalid_input`, `timeout`, `api_error` instead of a raw status code.
-- `account_queue_full` handled separately: nothing was created or charged.
-- NSFW and rejected terminal states surface as `content_policy`.
+- One exception type with a stable `error_type` and a one-line fix, mapped from HTTP status, Higgsfield's own `code` and CLI output: `auth_required`, `workspace_missing`, `insufficient_balance`, `cost_limit`, `account_queue_full`, `rate_limited`, `model_unavailable`, `model_not_found`, `request_not_found`, `invalid_input`, `timeout`, `content_policy`, `provider_error`, `canceled`, `invalid_response`, `missing_dependency`, `api_error`.
+- `404` is `model_not_found` only on a submit or estimate (`{"detail":"model_not_found"}`) and `request_not_found` on a status poll. `405` is `api_error` (a wrong endpoint, not a missing model). A `403` with `Cache-Control: no-store` is `auth_required` (disabled or expired key). Non-JSON error bodies are reported as a 300-character text slice.
+- `workspace_missing` / "No workspace selected." is printed by the CLI both when it is not logged in at all and when it is logged in without a workspace; the fix names `higgsfield auth login`, `higgsfield workspace set <id>` and `workspace unset` (personal account).
 
 **Transport**
-- `Idempotency-Key` on every API submission; poll backoff from 2 s to 10 s against a per-media deadline; retry on 408, 429 (honouring `Retry-After`) and 5xx up to three attempts; fail fast on other 4xx.
-- Presigned upload (`POST /files/generate-upload-url`, then `PUT`) for local paths and data-URI reference images.
+- `Idempotency-Key` on every API submission; poll backoff from 2 s to 10 s against a per-media deadline; retry on 408, 429 (honouring `Retry-After`) and 5xx up to three attempts; fail fast on other 4xx. The estimate call is a single attempt.
+- Presigned upload (`POST /files/generate-upload-url`, then `PUT`) for local paths and `data:` references on the API route; temporary files, removed after the call, on the CLI route.
 - Hard timeout on every request and on the CLI subprocess.
 
-**Tests**
-- Offline suite covering the API happy path, poll backoff and deadline, NSFW, 401 fail-fast, 429 with `Retry-After`, the upload flow, CLI JSON parsing, CLI not logged in, missing binary, model precedence and foreign ids, the capability contract, and the command handlers.
-- No test spends money or needs a key.
+**Scripts and tests**
+- `scripts/offline_e2e.py`: Hermes' real image and video tool handlers against the real CLI binary with an empty HOME; no network, cannot spend.
+- `scripts/live_smoke.py`: gated live test with `--dry-run`, `--estimate-only`, `--i-accept-spend`, `--max-usd`, `--max-credits` and a JSONL log; the key comes only from the process environment and is never printed.
+- Offline test suite covering the API route, polling, error mapping, uploads, the CLI argv contract against the real 1.2.2 binary (`tests/test_cli_contract.py`, which can never log in or spend), the readiness probe, model precedence, the capability contract, cost refusal and the command handlers. No test spends money or needs a key.
 
 **Docs**
-- README with both routes, model tables, configuration reference, costs, troubleshooting and the disclosure section.
-- MIT license.
+- README with both routes, model tables generated from the catalog, readiness check, costs, troubleshooting, the rule-11 explanation for the CLI route, disclosure and the scripts; banner, demo GIF and edit example made by this plugin. MIT license.
+
+### Verified live (API route, 2026-11-27)
+
+Real key, four generations, $0.448 in total, all succeeded:
+- `higgsfield-ai/soul/standard`, 16:9 image: estimate $0.094 (1.5 credits), 15 s, 1696x960 PNG; response shape `images[].url`.
+- `minimax/hailuo-2.3/standard/image-to-video`, 6 s from a local image (upload via `POST /files/generate-upload-url`, presigned S3 `PUT`, `public_url`): estimate $0.280 (4.48 credits), 114 s, 1356x768 h264 at 24 fps; response shape `video.url`. A `max_cost_usd` of 0.25 refused it before submitting.
+- `higgsfield-ai/soul/v2/standard`, 16:9 image: estimate $0.004 (0.05 credits), 23 s, 1696x960; the path works although it is absent from the published openapi.
+- `xai/grok-imagine-image-2.0`, reference edit of the first image through `image_urls`: estimate $0.070 (1.12 credits), 33 s, 1280x720 JPG.
+- Status polling is `GET /requests/<id>/status` (`queued`, `in_progress`, `completed`). One API credit was $0.0625 in these estimates. Free probes: the Kling 2.5 Turbo Pro text-to-video estimate is a pricing description with no USD figure; the text-only Grok estimate is $0.080.
 
 ### Known limitations
 
-- **Not live-verified.** Every path that needs an account — real generations, the estimate endpoint, the upload flow, the exact API model paths — is exercised against mocks only. API paths and the two route defaults are marked † in the README.
-- The API catalog is small on purpose: the published `openapi.json` lists nine paths, and the console's full list needs an account to map.
+- **CLI route not live-tested.** The argv contract is verified offline against CLI 1.2.2; no login exists yet. Per-model CLI parameter names (`sound`, `generate_audio`, `quality`, `variant`, `mode`) and the `--json` output shape of a completed job are unverified.
+- Not run live: `alibaba/qwen-image-3/edit`, the Kling 2.5 Turbo entries, Hailuo 2.3 text-to-video and every CLI model.
+- `max_cost_usd` is API-only and refuses models whose estimate has no USD figure.
+- The API catalog is small on purpose; the console offers more models.
+- `model_params` entries are not validated.
 - MCP mode is not implemented. Direct Higgsfield MCP auth fails in Hermes ([hermes-agent#82416](https://github.com/NousResearch/hermes-agent/issues/82416)).
-- Marketing Studio, Soul ID, presets, Genjutsu workflows, audio and 3D are out of scope for v1.
-- The CLI catalog's live model list (`higgsfield model list --json`) is not read yet; the ids are static.
-- CLI-mode cost comparison needs a dollar/credit ratio; without one, `max_cost_usd` does not block a CLI generation.
+- Marketing Studio, Soul ID, presets, workflows, audio and 3D are out of scope.
+- The CLI model list (`higgsfield model list --json`) is not read; the ids are static.
 
 [0.1.0]: https://github.com/sarptrk/hermes-higgsfield/commits/main
