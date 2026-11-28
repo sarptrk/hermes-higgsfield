@@ -50,6 +50,22 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **A 2xx submit whose answer cannot be read or carries no job to follow** is reported as "may
   have been accepted, check the dashboard" instead of a plain error, so it is not retried into a
   second charge.
+- **A failed status read after a submit is an unknown outcome, not a known error.** A 401, 403,
+  404, 405, a 3xx or a 5xx on the `status_url` used to be re-raised as a plain error: the lock was
+  released and a retry allowed while the job could still finish and bill. Now every poll failure
+  that is not a terminal job body carries `outcome_unknown` and the request id, and the dashboard
+  refuses the next `/generate` until it is confirmed. The error keeps its own kind and message, so
+  a 404 still reads as "Higgsfield does not know this request".
+- **An unrecognized CLI `generate create` failure is unknown too.** Only the kinds that prove no
+  billable job exists (not logged in, no workspace, invalid input, a plan or balance refusal, a
+  full queue, a terminal failed/NSFW/canceled job) are reported as known; any other non-zero exit
+  says the job may have been created and may still be billed, and tells you to check the dashboard
+  before resubmitting.
+- **A URL's query string never reaches an error or a log line.** Presigned upload URLs and result
+  CDN links carry their credentials in the query (`X-Amz-Signature`, `token=`), and transport
+  exceptions echo the URL they failed on. One scrubber now strips the query and fragment from
+  every `http(s)` URL in an error message, the result cache's debug log and the CLI's own error
+  text, keeping only scheme, host and path, and still masks the API key.
 - **Uploads:** a rejected presigned upload is a normal `api_error` (it raised `TypeError` on an
   unsupported `status=` argument); uploads refuse a non-`https` URL and no longer follow
   redirects.
@@ -61,6 +77,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Fixed
 
+- **A dict at a named price field is unreadable, not skippable.** `{"usd": {}, "price": "0.01"}`
+  used to price as $0.01 because the empty object at `usd` was skipped; a present named price key
+  whose value cannot be read now makes the whole answer unreadable, so a cap refuses it.
+- **Only the documented `202` proves a queued job was canceled and refunded.** Any 2xx used to be
+  read as a cancel, including a 200 whose body said `in_progress`; now a 200, a 204, a 400
+  ("already started") or a failed cancel call leaves the outcome unknown and says the cancel could
+  not be confirmed, with the request id.
+- **A client timeout in the desktop page re-reads `/status` and shows what it finds.** The
+  reconciled status was fetched and then dropped, so a generation still running on the backend
+  looked like a plain error and left Generate enabled; the page now shows the live lock (and says
+  the job is still running), keeps Generate and Estimate disabled while it is in flight or
+  unknown, and only offers the "I checked" confirmation for a real unknown outcome.
 - **`auto` names the models a cap skipped.** Under a cap the pick's reason lists every over-cap
   model with its price in the route's own unit (for example
   `skipped over your $0.10 cap: recraft/v4.1/pro/text-to-image ($0.21)`), and `auto` refuses only
