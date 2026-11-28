@@ -21,7 +21,7 @@ Catalog rule 11 says a plugin never reads another tool's login, such as a vendor
 
 ## Status
 
-v0.3.0, beta. The **API route** was run against the live service on 2026-11-27. The **CLI route** has had free live checks only, no paid generation: on 2026-11-27 a logged-in CLI 1.2.2 returned every catalog model's parameter schema (`higgsfield model get <id> --json`, recorded in `tests/fixtures/cli_models/`), the full model list (`higgsfield model list --json`, 125 entries at that moment, recorded in `tests/fixtures/cli_model_list.json`) and priced the plugin's own calls (`higgsfield generate cost`). Every argv the plugin builds is checked against those schemas offline (`tests/test_cli_schema_conformance.py` for the curated models, `tests/test_discovery_conformance.py` for every discovered one), and the argv shape against the real binary (`tests/test_cli_contract.py`, which can never log in or spend). No discovered model has been generated, so their parameters are the schema's word, not a run. A paid CLI generation was attempted on 2026-11-27 and refused before any charge: the account was on a Higgsfield free trial, which only allows Higgsfield's own MCP server (`only_mcp_usage_on_trial_is_available`, now reported as `plan_required`). So the `--json` result of a finished CLI job is still unverified; treat the first CLI generation on a paid plan as the real test and watch the credits.
+v0.3.2, beta. The **API route** was run against the live service on 2026-11-27 and again on 2026-11-28 (the idempotency probe, below). The **CLI route** has had free live checks only, no paid generation: on 2026-11-27 a logged-in CLI 1.2.2 returned every catalog model's parameter schema (`higgsfield model get <id> --json`, recorded in `tests/fixtures/cli_models/`), the full model list (`higgsfield model list --json`, 125 entries at that moment, recorded in `tests/fixtures/cli_model_list.json`) and priced the plugin's own calls (`higgsfield generate cost`). Every argv the plugin builds is checked against those schemas offline (`tests/test_cli_schema_conformance.py` for the curated models, `tests/test_discovery_conformance.py` for every discovered one), and the argv shape against the real binary (`tests/test_cli_contract.py`, which can never log in or spend). No discovered model has been generated, so their parameters are the schema's word, not a run. A paid CLI generation was attempted on 2026-11-27 and refused before any charge: the account was on a Higgsfield free trial, which only allows Higgsfield's own MCP server (`only_mcp_usage_on_trial_is_available`, now reported as `plan_required`). So the `--json` result of a finished CLI job is still unverified; treat the first CLI generation on a paid plan as the real test and watch the credits.
 
 ## Tested against the live service
 
@@ -95,7 +95,7 @@ bug (`modelRows`) that blanked the page.
 - **`model_params` is not validated.** Entries are sent as given. A flag the model does not accept is rejected by the service or the CLI.
 - **The API catalog is a checked subset.** 35 models, each checked against its page on Higgsfield's docs; the docs list more paths than this plugin exposes.
 
-### Verified live on 2026-11-28
+## Verified live on 2026-11-28
 
 `scripts/probe_idempotency.py` settled the two money-path claims the offline suite
 cannot: a submit whose answer is lost (the real POST sent, the body never read)
