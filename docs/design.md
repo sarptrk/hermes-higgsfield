@@ -48,6 +48,16 @@ A second run drove every feature against the live service from a throwaway Herme
 - Untestable here: the Electron page rendering, a chat turn through a live gateway, the interactive setup wizard (needs a TTY), and a paid CLI generation (free-trial account).
 - Two cosmetic bugs it found are fixed in 0.2.1: `auto explain video` said "text-to-image", and sub-cent amounts in a cap refusal read "$0.00".
 
+## Desktop half: styling rule
+
+The desktop app ships a Tailwind build that scans its own sources, not installed plugins. Utility
+classes that the app itself does not use (`md:grid-cols-4`, `max-w-[720px]`, `text-[0.8rem]`)
+compile to nothing, so a plugin that leans on them renders unstyled in the real app while looking
+fine in a dev harness that loads Tailwind Play. Layout, widths and the type scale in
+`desktop/plugin.js` are therefore inline styles; only classes the app already uses (`flex`,
+`gap-3`, `text-sm`) are kept. A harness render caught both this and a temporal-dead-zone shadowing
+bug (`modelRows`) that blanked the page.
+
 ## Known limitations
 
 - **PixVerse V6 image-to-video fails live.** Three jobs (1 s, 5 s, and 5 s with `generate_audio: false`) were accepted and priced, then failed on

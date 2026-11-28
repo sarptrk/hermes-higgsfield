@@ -195,12 +195,14 @@ function commandLine(command, key) {
 }
 
 function panel(children, extraClass, page) {
+  // Layout lives in inline styles, not utility classes: the app's Tailwind
+  // build does not scan plugin JS, so classes like md:grid-cols-4 or
+  // max-w-[720px] compile to nothing and the page would run edge to edge.
   return jsxs('div', {
-    className: [
-      'flex h-full flex-col gap-3 overflow-auto text-sm',
-      page ? 'mx-auto w-full max-w-[720px] p-6' : 'p-3',
-      extraClass || '',
-    ].join(' '),
+    className: ['flex h-full flex-col gap-3 overflow-auto text-sm', extraClass || ''].join(' '),
+    style: page
+      ? { width: '100%', maxWidth: '720px', margin: '0 auto', padding: '24px', boxSizing: 'border-box' }
+      : { padding: '12px', boxSizing: 'border-box' },
     children,
   })
 }
@@ -300,6 +302,58 @@ function selectField(id, title, value, options, onChange, hint) {
   ]
   if (hint) children.push(note(hint))
   return jsxs('label', { className: 'flex flex-col gap-1', htmlFor: id, children }, 'field-' + id)
+}
+
+function statCard(label, value, detail, key) {
+  return jsxs(
+    'div',
+    {
+      className: 'flex flex-col gap-0.5',
+      style: {
+        border: '1px solid var(--ui-stroke-secondary)',
+        borderRadius: '6px',
+        padding: '8px 10px',
+        minWidth: 0,
+        overflow: 'hidden',
+      },
+      children: [
+        jsx('div', {
+          style: {
+            color: 'var(--ui-text-tertiary)',
+            fontSize: '10.5px',
+            letterSpacing: '0.04em',
+            textTransform: 'uppercase',
+          },
+          children: label,
+        }),
+        jsx('div', {
+          title: String(value),
+          style: {
+            fontWeight: 500,
+            fontSize: '13px',
+            overflow: 'hidden',
+            textOverflow: 'ellipsis',
+            whiteSpace: 'nowrap',
+          },
+          children: value,
+        }),
+        detail
+          ? jsx('div', {
+              title: String(detail),
+              style: {
+                color: 'var(--ui-text-quaternary)',
+                fontSize: '10.5px',
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                whiteSpace: 'nowrap',
+              },
+              children: detail,
+            })
+          : null,
+      ],
+    },
+    key,
+  )
 }
 
 function HiggsfieldPane({ page } = {}) {
@@ -471,6 +525,18 @@ function HiggsfieldPane({ page } = {}) {
   }
 
   const rowsFor = which => rowsByKind[which]
+  const catalogRows = which => rowsFor(which).filter(row => !row.auto)
+  const autoPick = which => {
+    const row = rowsFor(which).find(candidate => candidate.auto)
+    return row && row.resolved ? row.resolved : ''
+  }
+  const capText = () => {
+    if (!status) return '\u2014'
+    if (status.caps && status.caps.error) return 'config error'
+    const caps = status.caps || {}
+    if (status.route === 'cli') return caps.max_credits ? `${caps.max_credits} credits` : 'off'
+    return caps.max_cost_usd ? `$${caps.max_cost_usd}` : 'off'
+  }
   const modelSelect = (which, title) =>
     selectField(
       which + '-model',
@@ -498,7 +564,7 @@ function HiggsfieldPane({ page } = {}) {
               ? `${status.route === 'cli' ? 'CLI route' : 'API route'} \u00b7 ${readiness.label}`
               : 'Checking the backend\u2026',
           }),
-          status && status.active
+          status && status.active && !page
             ? jsx('div', {
                 className: 'break-all text-[0.7rem]',
                 style: { color: 'var(--ui-text-quaternary)' },
@@ -509,6 +575,54 @@ function HiggsfieldPane({ page } = {}) {
       },
       'header',
     ),
+
+    page
+      ? jsxs(
+          'div',
+          {
+            // Inline grid: the app's Tailwind build does not scan plugin JS, so
+            // utility classes like md:grid-cols-4 compile to nothing here.
+            style: {
+              display: 'grid',
+              gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))',
+              gap: '8px',
+            },
+            children: [
+              statCard(
+                'Route',
+                status ? (status.route === 'cli' ? 'CLI' : 'API') : '\u2014',
+                status
+                  ? status.key_stored
+                    ? 'API key stored'
+                    : status.cli_logged_in
+                      ? 'CLI logged in'
+                      : readiness.label
+                  : '',
+                'route',
+              ),
+              statCard(
+                'Cap / generation',
+                capText(),
+                status && status.route === 'cli' ? 'plan credits' : 'checked before upload',
+                'cap',
+              ),
+              statCard(
+                'Image models',
+                catalogRows('image').length ? String(catalogRows('image').length) : '\u2014',
+                autoPick('image') ? `auto: ${autoPick('image')}` : '',
+                'images',
+              ),
+              statCard(
+                'Video models',
+                catalogRows('video').length ? String(catalogRows('video').length) : '\u2014',
+                autoPick('video') ? `auto: ${autoPick('video')}` : '',
+                'videos',
+              ),
+            ],
+          },
+          'stats',
+        )
+      : null,
 
     selectField(
       'kind',
