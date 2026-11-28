@@ -1011,6 +1011,7 @@ def test_a_symlink_to_a_denied_file_is_refused_on_the_api_route(monkeypatch, get
     )
     result = provider.generate("x", image_url=str(blocked_symlink))
     assert result["error_type"] == "invalid_input"
+    assert "Cannot use that reference image" in result["error"]
     assert session.calls == [] and session.puts == []
 
 

@@ -333,6 +333,7 @@ def test_a_credential_path_is_refused_before_it_is_read():
     with pytest.raises(errors_mod.HiggsfieldError) as caught:
         make_api(session).reference_url("~/.hermes/.env")
     assert caught.value.kind == "invalid_input"
+    assert "Cannot use that reference image" in str(caught.value)
     assert session.calls == []
 
 
@@ -443,3 +444,42 @@ def test_an_oversized_inline_reference_is_refused_before_decoding(monkeypatch):
         make_api(FakeSession([])).reference_url(f"data:image/png;base64,{encoded}")
     assert caught.value.kind == "invalid_input"
     assert "once decoded" in str(caught.value)
+
+
+def test_a_denied_image_typed_reference_is_refused_by_the_file_safety_guard(tmp_path, monkeypatch):
+    """A path Hermes denies is refused by the guard itself, never read or uploaded.
+
+    The file is named ``.png`` so the upload content-type check cannot mask a
+    missing guard: without ``raise_if_read_blocked`` it would be read and sent.
+    """
+    home = tmp_path / "guard-home"
+    (home / "vault").mkdir(parents=True)
+    secret = home / "vault" / "proof.png"
+    secret.write_bytes(b"\x89PNG\r\n\x1a\nnot really a png")
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    reads: list[str] = []
+    real_read_bytes = Path.read_bytes
+
+    def _recording_read_bytes(self, *args, **kwargs):
+        reads.append(str(self))
+        return real_read_bytes(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_bytes", _recording_read_bytes)
+    # Scripted so that, without the guard, the upload would succeed silently.
+    session = FakeSession(
+        [
+            FakeResponse(200, {"id": "u", "upload_url": "https://u/x", "public_url": "https://p/x"}),
+            FakeResponse(200, {}),
+            FakeResponse(200, {}),
+        ]
+    )
+    try:
+        outcome: object = make_api(session).reference_url(str(secret))
+    except errors_mod.HiggsfieldError as exc:
+        outcome = exc
+    assert reads == [], f"the denied file was read: {reads}"
+    assert session.calls == [] and session.puts == [], "the denied file reached the network"
+    assert isinstance(outcome, errors_mod.HiggsfieldError), f"not refused: {outcome!r}"
+    assert outcome.kind == "invalid_input"
+    assert "Cannot use that reference image" in str(outcome)
+    assert "vault" in str(outcome)
