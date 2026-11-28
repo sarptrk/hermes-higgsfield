@@ -11,7 +11,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ### Fixed
 
 - `auto explain video` labelled a text-only video request "text-to-image"; it now says "text-to-video".
-- `auto` no longer picks `pixverse/v6/image-to-video`: it failed live on Higgsfield's side at 1 s and 5 s. It stays in the catalog, so pinning it still works, and `auto explain` gives the reason.
+- `auto` no longer picks `pixverse/v6/image-to-video`: it failed live on Higgsfield's side at 1 s, 5 s and 5 s with audio off, with a payload that matches the endpoint's documented schema. It stays in the catalog, so pinning it still works, and `auto explain` gives the reason.
 - A cap refusal printed sub-cent amounts as "$0.00" (for example a $0.004 estimate against a $0.001 cap); amounts under one cent now keep three decimals.
 
 ### Documented
