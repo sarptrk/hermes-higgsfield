@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Any, NamedTuple
 from urllib.parse import urlsplit
 
+from .api_client import _scrub
 from .catalog import IMAGE, ModelSpec
 from .errors import HiggsfieldError
 
@@ -805,9 +806,10 @@ def _failure_from_output(code: int, stdout: str, stderr: str) -> HiggsfieldError
 
 
 def _clean_detail(text: str, limit: int = 400) -> str:
+    """The CLI's own words, minus hints and any URL query (a signed link)."""
     lines = [line.strip() for line in text.splitlines() if line.strip()]
     useful = [line for line in lines if not line.lower().startswith("hint:")]
-    return " ".join(useful)[:limit]
+    return _scrub(" ".join(useful))[:limit]
 
 
 def _parse_model_list(text: str) -> list[dict[str, Any]]:

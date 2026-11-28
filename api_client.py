@@ -108,13 +108,42 @@ _UPLOAD_CONTENT_TYPES = frozenset(
 )
 
 
-def _scrub(text: str, api_key: str) -> str:
-    """``text`` with the API key (and its colon-separated parts) masked.
+_URL_RE = re.compile(r"https?://[^\s'\"<>()\[\]]+", re.IGNORECASE)
 
-    Transport exceptions and error bodies sometimes echo request headers or the
-    key itself; the key must never reach a tool result (F6).
+
+def _strip_url_secrets(text: str) -> str:
+    """Every http(s) URL in ``text``, minus its query string and fragment.
+
+    Presigned upload URLs and result CDN links carry their credentials in the
+    query (``X-Amz-Signature``, ``X-Amz-Credential``, ``token=``), and a
+    transport exception echoes the URL it failed on. Scheme, host, port and path
+    are enough to say what was unreachable, so the rest is dropped (G7).
     """
-    if not text or not api_key:
+
+    def clean(match: re.Match[str]) -> str:
+        url = match.group(0)
+        cut = len(url)
+        for mark in ("?", "#"):
+            at = url.find(mark)
+            if at != -1:
+                cut = min(cut, at)
+        return url[:cut]
+
+    return _URL_RE.sub(clean, text)
+
+
+def _scrub(text: str, api_key: str = "") -> str:
+    """``text`` with every URL query stripped and the API key masked.
+
+    Transport exceptions and error bodies sometimes echo request headers, the
+    key itself or a signed URL. Neither may reach a tool result or a log line
+    (F6, G7). The key is optional so callers with no key (the CLI's own output,
+    which never carries one) get the URL scrub alone.
+    """
+    if not text:
+        return text
+    text = _strip_url_secrets(text)
+    if not api_key:
         return text
     for secret in {api_key, *api_key.split(":")}:
         if len(secret) >= 8:

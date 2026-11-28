@@ -35,6 +35,7 @@ from agent.video_gen_provider import (
 from . import auto
 from .api_client import (
     HiggsfieldAPI,
+    _origin,
     estimate_stand_in,
     extract_media,
     job_summary,
@@ -504,7 +505,13 @@ def _save(kind: str, url: str) -> str:
                                   timeout=_RESULT_DOWNLOAD_TIMEOUT_S)
         return str(path)
     except _SAVE_FAILURES as exc:
-        logger.debug("Higgsfield result could not be cached (%s); returning URL", exc)
+        # The URL may be a signed CDN link: log the exception type and the host,
+        # never the exception text or the URL itself (G7).
+        logger.debug(
+            "Higgsfield result could not be cached (%s from %s); returning URL",
+            type(exc).__name__,
+            _origin(url),
+        )
         return url
 
 
