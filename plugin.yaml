@@ -1,5 +1,5 @@
 name: higgsfield
-version: 0.3.0
+version: 0.3.1
 description: "Higgsfield image and video generation for Hermes (image_gen.provider / video_gen.provider: higgsfield). Two routes: the Higgsfield Cloud API on prepaid USD, or the official higgsfield CLI on plan credits."
 author: Sarp Turker
 kind: backend

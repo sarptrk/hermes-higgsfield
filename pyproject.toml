@@ -1,6 +1,6 @@
 [project]
 name = "hermes-higgsfield"
-version = "0.3.0"
+version = "0.3.1"
 description = "Higgsfield image and video generation for Hermes Agent (image_gen / video_gen provider)."
 readme = "README.md"
 license = "MIT"

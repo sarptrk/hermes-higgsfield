@@ -6,6 +6,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-11-28
+
+### Fixed
+
+- **Generate no longer stays disabled after a finished job.** After a client timeout the page
+  shows the `/status` it re-read, but that snapshot was preferred over every later answer, so
+  once the job finished the page still reported it as in flight and left Generate disabled until
+  a reload. Every `/status` now carries `served_at`, and the page believes the newer of the
+  snapshot and the polled answer; equal or missing stamps fall to the polled answer, the only one
+  that keeps refreshing. Found by the second independent review of the 0.3.0 fix round.
+
 ## [0.3.0] - 2026-11-28
 
 ### Changed
@@ -292,7 +303,8 @@ Real key, four generations, $0.448 in total, all succeeded:
 - A discovered video model usually has no duration control (no duration enum in the schema, and the schema does not state the server's bounds), and a reference count with no rule in the schema is the plugin's assumption of 1.
 - Discovery is a 24-hour snapshot by default; `models --refresh` forces a new one and `model_cache_ttl_hours: 0` turns it off.
 
-[Unreleased]: https://github.com/sarptrk/hermes-higgsfield/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/sarptrk/hermes-higgsfield/compare/v0.3.1...HEAD
+[0.3.1]: https://github.com/sarptrk/hermes-higgsfield/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/sarptrk/hermes-higgsfield/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/sarptrk/hermes-higgsfield/releases/tag/v0.2.1
 [0.2.0]: https://github.com/sarptrk/hermes-higgsfield/releases/tag/v0.2.0
