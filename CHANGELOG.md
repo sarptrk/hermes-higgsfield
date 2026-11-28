@@ -11,11 +11,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ### Fixed
 
 - `auto explain video` labelled a text-only video request "text-to-image"; it now says "text-to-video".
+- `auto` no longer picks `pixverse/v6/image-to-video`: it failed live on Higgsfield's side at 1 s and 5 s. It stays in the catalog, so pinning it still works, and `auto explain` gives the reason.
 - A cap refusal printed sub-cent amounts as "$0.00" (for example a $0.004 estimate against a $0.001 cap); amounts under one cent now keep three decimals.
 
 ### Documented
 
-- Results of the full live end-to-end run, and PixVerse V6 image-to-video failing at 1 s on the service.
+- Results of both live end-to-end passes (57 pass, 2 fail, both the same PixVerse model).
 
 ### Added
 

@@ -165,6 +165,14 @@ VIDEO_LADDER: tuple[str, ...] = (
 
 LADDERS: dict[str, tuple[str, ...]] = {IMAGE: IMAGE_LADDER, VIDEO: VIDEO_LADDER}
 
+#: Models ``auto`` never picks, with the reason it shows. They stay on the ladder
+#: and in the catalog, so pinning one by id still works.
+AUTO_SKIP: dict[str, str] = {
+    "pixverse/v6/image-to-video": (
+        "failed live twice on Higgsfield's side (1 s and 5 s, 2026-11-27); pin it by id to try it"
+    ),
+}
+
 
 # -- prices -----------------------------------------------------------------
 
@@ -377,6 +385,8 @@ def _drop_reason(spec: ModelSpec, kind: str, req: Requirements) -> str:
     """Why ``spec`` cannot honour ``req``; ``""`` when it can. One named reason."""
     if spec.kind != kind:
         return f"it is a {spec.kind} model, not {kind}"
+    if spec.id in AUTO_SKIP:
+        return AUTO_SKIP[spec.id]
 
     takes_images = "image" in spec.modalities
     if req.needs_reference and not takes_images:
