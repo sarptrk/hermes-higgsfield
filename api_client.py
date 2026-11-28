@@ -267,6 +267,32 @@ class HiggsfieldAPI:
         job, so the error says to check the dashboard instead of risking a
         second charge (D-NET-1).
         """
+        return self._send_with_status(
+            method,
+            path,
+            body=body,
+            idempotency_key=idempotency_key,
+            attempts=attempts,
+            deadline=deadline,
+            submit=submit,
+        )[0]
+
+    def _send_with_status(
+        self,
+        method: str,
+        path: str,
+        *,
+        body: dict[str, Any] | None = None,
+        idempotency_key: str | None = None,
+        attempts: int = _SUBMIT_ATTEMPTS,
+        deadline: float | None = None,
+        submit: bool = False,
+    ) -> tuple[dict[str, Any], int]:
+        """:meth:`_send`, plus the HTTP status of the answer it accepted.
+
+        Only the cancel call needs the status: the documented proof that a
+        queued request was canceled is ``202``, never "any 2xx" (G4).
+        """
         url = self._url(path)
         last: HiggsfieldError | None = None
         for attempt in range(max(1, attempts)):
@@ -329,7 +355,7 @@ class HiggsfieldAPI:
                     )
                 if response.status_code < 400:
                     try:
-                        return _payload(response, method)
+                        return _payload(response, method), response.status_code
                     except HiggsfieldError as exc:
                         if submit:
                             raise self._uncertain_submit(
@@ -532,26 +558,46 @@ class HiggsfieldAPI:
         known_id: str,
         last_error: str = "",
     ) -> NoReturn:
-        """What the deadline means: cancel a queued job, else report the unknown."""
+        """What the deadline means: cancel a queued job, else report the unknown.
+
+        Only HTTP ``202`` — the documented answer of ``POST /requests/{id}/cancel``
+        — proves the queued request was canceled and refunded. Any other 2xx, a
+        400 ("already started, can no longer be canceled") or a failed call
+        proves nothing, so the outcome stays unknown (G4).
+        """
         request_id = _job_id(body) or known_id
+        cancel_note = ""
         if status == "queued" and cancel_url:
             try:
-                self._send("POST", cancel_url, attempts=1)
-            except HiggsfieldError:
+                _, canceled_status = self._send_with_status(
+                    "POST", cancel_url, attempts=1
+                )
+            except HiggsfieldError as exc:
                 # The request may have started, so the cancel was refused; a
                 # failed cancel proves nothing about the job's state.
-                pass
+                cancel_note = f"the cancel call failed: {exc.message}"
             else:
-                error = HiggsfieldError(
-                    f"Higgsfield {kind} job {request_id or '?'} was canceled while "
-                    "still queued: it was refunded, nothing was charged.",
-                    "canceled",
-                    hint="Nothing was billed. Submit again when you are ready.",
+                if canceled_status == 202:
+                    error = HiggsfieldError(
+                        f"Higgsfield {kind} job {request_id or '?'} was canceled while "
+                        "still queued: it was refunded, nothing was charged.",
+                        "canceled",
+                        hint="Nothing was billed. Submit again when you are ready.",
+                    )
+                    error.request_id = request_id
+                    raise error
+                cancel_note = (
+                    f"the cancel answered HTTP {canceled_status}, which does not "
+                    "prove the job stopped"
                 )
-                error.request_id = request_id
-                raise error
         detail = f"last status: {status or 'unknown'}"
-        if last_error:
+        if cancel_note:
+            message = (
+                f"Higgsfield {kind} job {request_id or '?'} was still queued at the "
+                f"deadline, but the cancel could not be confirmed ({detail}): "
+                f"{cancel_note}."
+            )
+        elif last_error:
             message = (
                 f"Higgsfield {kind} job {request_id or '?'} could not be confirmed "
                 f"finished ({detail}). Last status check failed: {last_error}."

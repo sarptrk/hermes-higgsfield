@@ -274,7 +274,9 @@ JOB = {
 
 
 def test_a_job_still_queued_at_the_deadline_is_canceled_and_refunded():
-    session = FakeSession(_queued_script() + [FakeResponse(200, {"status": "canceled"})])
+    # The documented cancel answer is 202 with no body: that is the proof.
+    # Three queued reads fit before the deadline; the fourth request is the cancel.
+    session = FakeSession(_queued_script(3) + [FakeResponse(202)])
     clock = Clock()
     api = make_api(session, clock)
     with pytest.raises(errors_mod.HiggsfieldError) as caught:
@@ -287,6 +289,7 @@ def test_a_job_still_queued_at_the_deadline_is_canceled_and_refunded():
     assert error.request_id == "r1"
     assert session.calls[-1]["method"] == "POST"
     assert session.calls[-1]["url"] == JOB["cancel_url"]
+    assert session.calls[-1]["allow_redirects"] is False
     assert len([call for call in session.calls if call["method"] == "POST"]) == 1
 
 
