@@ -635,8 +635,10 @@ function HiggsfieldPane({ page } = {}) {
       ],
       setKind,
     ),
-    modelSelect('image', 'Image model'),
-    modelSelect('video', 'Video model'),
+    // Only the select for what is being made: an image request never reads the
+    // video pick (and the reverse), so showing both suggested that both apply.
+    // Each kind keeps its own pick while hidden.
+    kind === 'video' ? modelSelect('video', 'Video model') : modelSelect('image', 'Image model'),
     aspectOptions.length
       ? selectField(
           'aspect',

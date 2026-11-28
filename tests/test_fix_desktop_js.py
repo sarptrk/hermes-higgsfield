@@ -35,7 +35,8 @@ export const atom = value => ({
     value = next
   },
 })
-export const useQuery = () => globalThis.__query
+export const useQuery = options =>
+  typeof globalThis.__query === 'function' ? globalThis.__query(options) : globalThis.__query
 export const useValue = value =>
   value && typeof value.get === 'function' ? value.get() : value
 export const PANES_AREA = 'panes'
@@ -47,10 +48,15 @@ export const PALETTE_AREA = 'palette'
 REACT = """
 export const useEffect = () => {}
 export const useRef = value => ({ current: value })
-export const useState = initial => [
-  typeof initial === 'function' ? initial() : initial,
-  () => {},
-]
+// A test can start a state somewhere else by its initial value
+// (`kind` is the only state that starts as 'image').
+export const useState = initial => {
+  const overrides = globalThis.__stateByInitial || {}
+  if (typeof initial === 'string' && Object.hasOwn(overrides, initial)) {
+    return [overrides[initial], () => {}]
+  }
+  return [typeof initial === 'function' ? initial() : initial, () => {}]
+}
 """
 
 JSX_RUNTIME = """
@@ -98,6 +104,28 @@ if (which === 'register') {
   const mod = await import('./plugin.mjs')
   mod.default.register({ register: contribution => seen.push(contribution) })
   console.log(JSON.stringify(seen.map(c => ({ id: c.id, area: c.area, data: c.data }))))
+}
+
+if (which === 'render') {
+  globalThis.__host = {}
+  globalThis.__stateByInitial = { image: args.kind }
+  globalThis.__query = options => ({
+    data: options.queryKey[1] === 'status' ? args.status : args.models,
+    isLoading: false,
+    isError: false,
+  })
+  const mod = await import('./plugin.mjs')
+  mod.default.register({ register: () => {}, rest: () => Promise.resolve({}) })
+  const selects = []
+  const walk = node => {
+    if (Array.isArray(node)) return node.forEach(walk)
+    if (!node || typeof node !== 'object') return
+    if (typeof node.type === 'function') return walk(node.type(node.props))
+    if (node.type === 'select') selects.push(node.props.id)
+    walk(node.props && node.props.children)
+  }
+  walk(mod.HiggsfieldPane({ page: true }))
+  console.log(JSON.stringify(selects))
 }
 
 if (which === 'not-configured') {
@@ -295,3 +323,36 @@ def test_the_desktop_half_adds_no_status_bar_item(tmp_path):
     # duplicated it in the app's bottom bar.
     seen = _run(tmp_path, "register", {}, [])
     assert sorted(item["area"] for item in seen) == ["palette", "routes", "sidebarNav"]
+
+
+READY_STATUS = {"ok": True, "ready": True, "route": "api", "key_stored": True}
+TWO_KIND_CATALOGUE = {
+    "image": {
+        "models": [{"id": "soul-standard", "display": "Soul Standard", "aspect_ratios": ["1:1"]}],
+        "active": "soul-standard",
+    },
+    "video": {
+        "models": [{"id": "hailuo-2.3-t2v", "display": "Hailuo 2.3", "durations": [6]}],
+        "active": "hailuo-2.3-t2v",
+    },
+}
+
+
+@pytest.mark.parametrize(
+    ("kind", "shown", "hidden"),
+    [("image", "image-model", "video-model"), ("video", "video-model", "image-model")],
+)
+def test_the_page_shows_only_the_model_select_for_what_is_being_made(
+    tmp_path, kind, shown, hidden
+):
+    # An image request never reads the video pick (and the reverse), so a
+    # second model select only suggested that both apply.
+    selects = _run(
+        tmp_path,
+        "render",
+        {"kind": kind, "status": READY_STATUS, "models": TWO_KIND_CATALOGUE},
+        ["HiggsfieldPane"],
+    )
+    assert "kind" in selects
+    assert shown in selects
+    assert hidden not in selects, f"{hidden} is rendered while making: {kind}"

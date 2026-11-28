@@ -22,6 +22,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   not scan plugin JS and utility classes compile to nothing there.
 - The status-bar chip ("higgsfield · API key stored") is gone, and the page no longer repeats the
   route line above the Route card. Readiness shows once, on the page.
+- The page shows only the model select for what is being made (image or video); the other kind
+  keeps its pick while hidden.
 
 ## [0.2.1] - 2026-11-28
 
