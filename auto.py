@@ -14,9 +14,10 @@ The rules are deliberately plain:
   requirement left empty is not applied.
 * **Order by a curated ladder.** :data:`IMAGE_LADDER` / :data:`VIDEO_LADDER` are
   one ordered list per kind, from the cheap/fast end to the best end, with each
-  rung's benchmark position, price and speed in a comment. ``quality='standard'``
-  walks the ladder forward, ``quality='high'`` backward. The ``high`` order is the
-  public human-preference ranking (:data:`BENCHMARK_BASIS`); a rung no board
+  rung's benchmark position, price and speed in a comment. ``quality='high'``
+  walks that list backward from the best end; ``quality='standard'`` sorts by
+  documented price and uses the ladder only to break ties. The ``high`` order is
+  the public human-preference ranking (:data:`BENCHMARK_BASIS`); a rung no board
   scores ranks below the benchmarked ones and says so. Ties break on the model
   id, so dict order never leaks into the answer.
 * **Caps drop, then keep walking.** A candidate whose price the active route's
