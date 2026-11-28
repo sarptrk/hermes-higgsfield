@@ -11,6 +11,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   auto pick) lead, the generate form follows. The palette command now opens the page with
   `host.navigate`. Layout and type scale are inline styles, because the app's Tailwind build does
   not scan plugin JS and utility classes compile to nothing there.
+- The status-bar chip ("higgsfield · API key stored") is gone, and the page no longer repeats the
+  route line above the Route card. Readiness shows once, on the page.
 
 ## [0.2.1] - 2026-11-28
 

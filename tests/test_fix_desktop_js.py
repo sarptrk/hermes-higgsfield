@@ -42,7 +42,6 @@ export const PANES_AREA = 'panes'
 export const ROUTES_AREA = 'routes'
 export const SIDEBAR_NAV_AREA = 'sidebarNav'
 export const PALETTE_AREA = 'palette'
-export const STATUSBAR_AREAS = { right: 'statusbar.right' }
 """
 
 REACT = """
@@ -83,14 +82,6 @@ if (which === 'readiness') {
     return { label: info.label, detail: info.detail, ready: info.ready }
   })
   console.log(JSON.stringify(out))
-}
-
-if (which === 'chip') {
-  globalThis.__host = {}
-  globalThis.__query = { data: args.status, isError: false, isLoading: false }
-  const mod = await import('./plugin.mjs')
-  const chip = mod.HiggsfieldChip()
-  console.log(JSON.stringify({ text: chip.props.children, title: chip.props.title }))
 }
 
 if (which === 'open') {
@@ -201,27 +192,6 @@ def test_a_logged_out_cli_is_never_called_ready(tmp_path):
     assert infos[1]["ready"] is False
 
 
-def test_the_chip_shows_a_logged_out_cli_as_installed_not_ready(tmp_path):
-    chip = _run(
-        tmp_path,
-        "chip",
-        {
-            "status": {
-                "ok": True,
-                "ready": False,
-                "route": "cli",
-                "cli_found": True,
-                "cli_logged_in": False,
-                "cli_detail": "Run `higgsfield auth login`.",
-                "detail": "CLI route selected.",
-            }
-        },
-        ["HiggsfieldChip"],
-    )
-    assert chip["text"] == "higgsfield \u00b7 CLI installed, not logged in"
-    assert chip["title"] == "Run `higgsfield auth login`."
-
-
 def test_a_host_http_error_shows_its_message(tmp_path):
     body = json.dumps(
         {
@@ -318,3 +288,10 @@ def test_the_desktop_half_registers_a_page_and_a_sidebar_row_not_a_pane(tmp_path
         "codicon": "sparkle",
     }
     assert "panes" not in areas
+
+
+def test_the_desktop_half_adds_no_status_bar_item(tmp_path):
+    # Readiness lives on the page's Route card; a status-bar chip only
+    # duplicated it in the app's bottom bar.
+    seen = _run(tmp_path, "register", {}, [])
+    assert sorted(item["area"] for item in seen) == ["palette", "routes", "sidebarNav"]

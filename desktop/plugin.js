@@ -6,12 +6,11 @@
 // `react` and `react/jsx-runtime` are imported.
 //
 // What it contributes:
-//   * a right-side pane: readiness, the active image and video model (both with
-//     an `auto` choice), a prompt box, Estimate (price before anything runs),
-//     Generate (disabled until an estimate is on screen, and only ever on an
-//     explicit click), and the resulting image or video inline;
-//   * one palette command that focuses the pane and never generates;
-//   * a status-bar chip that shows readiness only.
+//   * a page at /higgsfield with a sidebar row: readiness, the active image and
+//     video model (both with an `auto` choice), a prompt box, Estimate (price
+//     before anything runs), Generate (disabled until an estimate is on screen,
+//     and only ever on an explicit click), and the resulting image or video;
+//   * one palette command that opens the page and never generates.
 //
 // Money safety lives in `dashboard/plugin_api.py`, not here: the backend refuses
 // a generation that has no live estimate for the exact same request, and it
@@ -30,7 +29,6 @@ import {
   ROUTES_AREA,
   SIDEBAR_NAV_AREA,
   PALETTE_AREA,
-  STATUSBAR_AREAS,
 } from '@hermes/plugin-sdk'
 import { useEffect, useRef, useState } from 'react'
 import { jsx, jsxs } from 'react/jsx-runtime'
@@ -128,7 +126,7 @@ function errorText(error) {
 }
 
 /**
- * One readiness wording for the chip and the pane (D4). "CLI ready" needs the
+ * One readiness wording for the page (D4). "CLI ready" needs the
  * login probe's `cli_logged_in === true`; installed-but-logged-out is its own
  * state so it never reads as ready.
  */
@@ -556,14 +554,17 @@ function HiggsfieldPane({ page } = {}) {
             className: page ? 'text-lg font-semibold' : 'font-medium',
             children: 'Higgsfield',
           }),
-          jsx('div', {
-            className: 'text-[0.75rem]',
-            style: { color: 'var(--ui-text-tertiary)' },
-            title: readiness.detail || undefined,
-            children: ready
-              ? `${status.route === 'cli' ? 'CLI route' : 'API route'} \u00b7 ${readiness.label}`
-              : 'Checking the backend\u2026',
-          }),
+          // On the page the Route card already says this once it is ready.
+          page && ready
+            ? null
+            : jsx('div', {
+                className: 'text-[0.75rem]',
+                style: { color: 'var(--ui-text-tertiary)' },
+                title: readiness.detail || undefined,
+                children: ready
+                  ? `${status.route === 'cli' ? 'CLI route' : 'API route'} \u00b7 ${readiness.label}`
+                  : 'Checking the backend\u2026',
+              }),
           status && status.active && !page
             ? jsx('div', {
                 className: 'break-all text-[0.7rem]',
@@ -781,26 +782,7 @@ function HiggsfieldPane({ page } = {}) {
   ], '', page)
 }
 
-function HiggsfieldChip() {
-  const statusQuery = useStatus()
-  const status = statusQuery.data
-  const readiness = readinessInfo(status)
-  const text = statusQuery.isError
-    ? 'not configured'
-    : !status || statusQuery.isLoading
-      ? 'checking'
-      : readiness.label
-  const detail = statusQuery.isError
-    ? `Enable the backend: ${ENABLE_COMMAND}`
-    : readiness.detail || 'Higgsfield readiness'
-  return jsx('span', {
-    className: 'px-1.5 text-[0.6875rem] text-(--ui-text-tertiary)',
-    title: detail,
-    children: `higgsfield \u00b7 ${text}`,
-  })
-}
-
-/** Open the plugin's page. The palette command and the chip both land here. */
+/** Open the plugin's page. The palette command lands here. */
 function openPlugin() {
   try {
     // A page, not a right-pane tab: `host.navigate` is the documented door
@@ -870,15 +852,6 @@ export default {
             }
           },
         },
-      }),
-    )
-
-    contribute('status chip', () =>
-      ctx.register({
-        id: 'chip',
-        area: STATUSBAR_AREAS.right,
-        order: 140,
-        render: () => jsx(HiggsfieldChip, {}),
       }),
     )
   },
