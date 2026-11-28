@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import base64
 import json
+import math
 import mimetypes
 import os
 import re
@@ -763,33 +764,46 @@ _CREDIT_KEYS = ("credits", "estimated_credits", "total_credits")
 
 
 def _credits(text: str) -> float | None:
-    """The credit figure in a ``generate cost --json`` answer, or ``None``."""
-    body = _loads(text)
+    """The credit figure in a ``generate cost --json`` answer, or ``None``.
 
-    def walk(node: Any, depth: int = 0) -> float | None:
+    ``None`` (unreadable, so refused under a cap) also covers a figure that is
+    not a finite, non-negative number (NaN, infinity, negative, boolean, list,
+    object) and an answer that carries more than one figure: fail closed.
+    """
+    body = _loads(text)
+    bad = object()
+
+    def figure(value: Any) -> Any:
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            number = float(value)
+            if math.isfinite(number) and number >= 0:
+                return number
+        return bad
+
+    def walk(node: Any, depth: int = 0) -> Any:
         if depth > 4:
             return None
         if isinstance(node, bool):
             return None
         if isinstance(node, (int, float)):
-            return float(node)
+            return figure(node)
         if isinstance(node, Mapping):
             for key in _CREDIT_KEYS:
-                value = node.get(key)
-                if isinstance(value, (int, float)) and not isinstance(value, bool):
-                    return float(value)
+                if key in node:
+                    return figure(node[key])
             for key in ("data", "cost", "job", "estimate"):
                 found = walk(node.get(key), depth + 1)
                 if found is not None:
                     return found
         if isinstance(node, list):
-            for item in node:
-                found = walk(item, depth + 1)
-                if found is not None:
-                    return found
+            found = [item for item in (walk(entry, depth + 1) for entry in node) if item is not None]
+            if len(found) == 1:
+                return found[0]
+            return bad if found else None
         return None
 
-    return walk(body)
+    result = walk(body)
+    return None if result is bad else result
 
 
 def _loads(text: str) -> Any:

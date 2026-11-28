@@ -9,6 +9,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Release review fixes (2026-11-28):
   - API route: calls to `api.higgsfield.ai` no longer follow redirects; a 3xx answer is an
     `api_error` naming the status (on submit: "may have been accepted, check the dashboard").
+  - Cost caps fail closed on a malformed price: a NaN, infinite, negative, boolean, list or object
+    figure from `generate cost` (CLI) or `/estimate` (API), or a CLI answer with more than one credit
+    figure, is now an unreadable price and refused under a cap, never "fits".
 - Security review fixes (static audit, 2026-11-28):
   - CLI route: the cost check now drops only the trailing `--wait` block, so a prompt or negative
     prompt that is literally `--wait-timeout` can no longer make `generate cost` price a request

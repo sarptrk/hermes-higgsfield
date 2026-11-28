@@ -27,6 +27,7 @@ public URLs.
 from __future__ import annotations
 
 import base64
+import math
 import mimetypes
 import random
 import re
@@ -880,15 +881,21 @@ def _usd(value: Any) -> float | None:
             return None
     else:
         return None
-    return number if number == number and number not in (float("inf"), float("-inf")) else None
+    # A price is a finite, non-negative number: anything else is unreadable (fail closed).
+    return number if math.isfinite(number) and number >= 0 else None
 
 
 def cost_of(body: dict[str, Any]) -> float | None:
     """The USD amount in an estimate (documented: ``{"usd": "0.094"}``) or job body."""
     for key in ("usd", "cost_usd", "total_cost_usd", "cost", "total_cost", "price_usd", "price"):
-        found = _usd(body.get(key))
+        value = body.get(key)
+        found = _usd(value)
         if found is not None:
             return found
+        if value is not None and not isinstance(value, dict):
+            # Present but unreadable (negative, NaN, a list, a boolean...): the
+            # whole answer is unreadable, never a cheaper figure further down.
+            return None
     for key in ("estimate", "data", "result", "pricing"):
         nested = body.get(key)
         if isinstance(nested, dict):

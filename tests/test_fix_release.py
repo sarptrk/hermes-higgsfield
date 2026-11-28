@@ -5,14 +5,20 @@ reasons (M1)."""
 from __future__ import annotations
 
 import http.server
+import json
 import threading
 
 import pytest
 import requests
 from _bootstrap import PLUGIN
+from fakes import FakeCompleted, FakeResponse
+from test_cli_credits import make_cli, run_generate
+from test_providers import api_settings, patch_api
 
 api_mod = PLUGIN.api_client
+cli_mod = PLUGIN.cli_runner
 errors_mod = PLUGIN.errors
+providers = PLUGIN.providers
 
 
 # -- F7: the API client never follows a redirect -------------------------------
@@ -89,3 +95,63 @@ def test_a_redirect_on_submit_is_not_followed_and_points_at_the_dashboard(status
     assert f"HTTP {status}" in str(caught.value)
     assert "dashboard" in str(caught.value)
     assert server.hits == ["POST /higgsfield-ai/soul/standard"]
+
+
+# -- F3: a malformed price is a refusal under a cap, never "fits" ---------------
+
+MALFORMED_CREDITS = {
+    "nan": '{"credits": NaN}',
+    "negative": '{"credits": -5}',
+    "minus_infinity": '{"credits": -Infinity}',
+    "two_figures_in_a_list": '[{"credits": 1}, {"credits": 99}]',
+    "list_value": '{"credits": [1, 99]}',
+    "boolean_value": '{"credits": true, "total_credits": 1}',
+    "dict_value": '{"credits": {"amount": 1}}',
+}
+
+
+@pytest.mark.parametrize("answer", list(MALFORMED_CREDITS.values()), ids=list(MALFORMED_CREDITS))
+def test_a_malformed_credit_figure_is_refused_under_a_cap(answer):
+    cli, scripted = make_cli(FakeCompleted(0, answer), FakeCompleted(0, json.dumps({"status": "completed"})))
+    with pytest.raises(errors_mod.HiggsfieldError) as caught:
+        run_generate(cli, max_credits=10)
+    assert caught.value.kind == "cost_limit"
+    assert scripted.creates() == []
+
+
+def test_a_single_credit_figure_in_a_list_still_prices():
+    assert cli_mod._credits('[{"credits": 4}]') == 4.0
+    assert cli_mod._credits('{"data": {"credits": 0}}') == 0.0
+
+
+MALFORMED_USD = {
+    "negative_string": {"usd": "-1"},
+    "negative_number": {"usd": -0.5},
+    "nan_string": {"usd": "nan"},
+    "infinity": {"usd": "inf"},
+    "list_value": {"usd": [0.01, 9]},
+    "boolean_value": {"usd": True, "price": 0.01},
+    "list_then_cheap": {"usd": [9], "price": "0.01"},
+}
+
+
+@pytest.mark.parametrize("body", list(MALFORMED_USD.values()), ids=list(MALFORMED_USD))
+def test_a_malformed_usd_estimate_is_refused_under_a_cap(monkeypatch, getter, body):
+    session = patch_api(
+        monkeypatch,
+        [
+            FakeResponse(200, body),
+            FakeResponse(200, {"request_id": "r1", "status_url": "https://api.higgsfield.ai/requests/r1/status"}),
+            FakeResponse(200, {"status": "completed", "images": ["https://cdn/o.png"]}),
+        ],
+    )
+    provider = providers.HiggsfieldImageProvider(api_settings(getter, max_cost_usd=0.25))
+    result = provider.generate("x")
+    assert result["success"] is False
+    assert result["error_type"] == "cost_limit"
+    assert len(session.calls) == 1  # the estimate only; nothing was submitted
+
+
+def test_a_plain_usd_estimate_still_prices():
+    assert api_mod.cost_of({"usd": "0.094"}) == pytest.approx(0.094)
+    assert api_mod.cost_of({"estimate": {"usd": 0}}) == 0.0
