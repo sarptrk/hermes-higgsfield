@@ -186,7 +186,11 @@ def _alive(pid: int) -> bool:
         return True
     try:
         state = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
-    except (OSError, IndexError):
+    except OSError:
+        # kill(0) passed a moment ago, /proc is gone now: it exited and was
+        # reaped in between. Under load this window is wide enough to hit.
+        return False
+    except IndexError:
         return True
     return state != "Z"  # a zombie has exited; only its parent has not reaped it
 
@@ -210,6 +214,22 @@ def test_cli_timeout_kills_the_grandchild_too(tmp_path):
     finally:
         if grandchild is not None and _alive(grandchild):
             os.kill(grandchild, signal.SIGKILL)
+
+
+def test_alive_helper_treats_a_vanished_proc_entry_as_gone(monkeypatch):
+    """The pid was ours a moment ago (kill(0) passed) but /proc is gone: that is a
+    process that exited and was reaped between the two calls, not a live one.
+    Reading it as alive made test_cli_timeout_kills_the_grandchild_too fail
+    spuriously under load."""
+    real_read_text = Path.read_text
+
+    def gone(self, *args, **kwargs):
+        if str(self).startswith("/proc/"):
+            raise FileNotFoundError(2, "No such file or directory", str(self))
+        return real_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", gone)
+    assert _alive(os.getpid()) is False
 
 
 def test_cli_runner_default_spawns_into_its_own_session(monkeypatch):
