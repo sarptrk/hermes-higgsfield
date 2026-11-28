@@ -33,7 +33,7 @@ Real API key, real money, 2026-11-27, five generations, **$0.542** in total; eve
 | 2 | `minimax/hailuo-2.3/standard/image-to-video` | 6 s, from image 1 (local file, uploaded) | $0.280 (4.48 credits) | 114 s | 1356x768 h264, 24 fps |
 | 3 | `higgsfield-ai/soul/v2/standard` | 16:9 image | $0.004 (0.05 credits) | 23 s | 1696x960 (works live although absent from the published openapi) |
 | 4 | `xai/grok-imagine-image-2.0` | reference edit of image 1 (`image_urls`) | $0.070 (1.12 credits) | 33 s | 1280x720 JPG, followed the source composition |
-| 5 | `higgsfield-ai/soul/standard` | 1:1 image | $0.094 (1.5 credits) | 15 s | 1536x1536 PNG |
+| 5 | `higgsfield-ai/soul/standard` | 1:1 image | $0.094 (1.5 credits) | not recorded | 1536x1536 PNG |
 
 - The local source file in run 2 went through `POST /files/generate-upload-url`, a presigned S3 `PUT`, and the returned `public_url`.
 - A `max_cost_usd` of `0.25` refused run 2 before anything was submitted, so the cap works against the real estimate endpoint.
