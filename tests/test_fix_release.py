@@ -368,3 +368,14 @@ def test_a_spelled_out_absent_price_is_never_treated_as_free():
     assert choice.refused_kind == "cost_limit"
     assert "not documented" in choice.refused
 
+
+# -- D5: the pixverse skip reason counts every live failure ------------------
+
+
+def test_the_pixverse_skip_reason_records_three_live_failures():
+    reason = auto_mod.AUTO_SKIP["pixverse/v6/image-to-video"]
+    assert "three times" in reason
+    assert "2026-11-27" in reason and "2026-11-28" in reason
+    assert "generate_audio off" in reason
+    assert "twice" not in reason
+

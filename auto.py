@@ -172,7 +172,8 @@ LADDERS: dict[str, tuple[str, ...]] = {IMAGE: IMAGE_LADDER, VIDEO: VIDEO_LADDER}
 #: and in the catalog, so pinning one by id still works.
 AUTO_SKIP: dict[str, str] = {
     "pixverse/v6/image-to-video": (
-        "failed live twice on Higgsfield's side (1 s and 5 s, 2026-11-27); pin it by id to try it"
+        "failed live three times on Higgsfield's side (1 s and 5 s on 2026-11-27; "
+        "5 s with generate_audio off on 2026-11-28); pin it by id to try it"
     ),
 }
 

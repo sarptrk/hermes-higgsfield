@@ -7,6 +7,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ## [Unreleased]
 
 - Release review fixes (2026-11-28):
+  - `auto explain` now records all three live pixverse/v6/image-to-video failures, including the 2026-11-28 5 s run with `generate_audio` off.
   - `auto` under a cap now says what it dropped: the pick's reason names every over-cap model with its price in the route's unit (e.g. `skipped over your $0.10 cap: recraft/v4.1/pro/text-to-image ($0.21)`), and only refuses when nothing fits. A catalog price spelled `not documented` is treated exactly like a missing price.
   - `scripts/live_smoke.py`: the CLI route now has a default 2-credit cap (like the API's $0.25) and prices with `cli_runner._cost_argv` instead of a private copy of the wait-tail stripper.
   - CLI route: a reference-download failure names the URL origin and the exception type, never `str(exc)`, so a signed CDN URL's query string cannot reach an error or a log.
