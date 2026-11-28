@@ -403,3 +403,17 @@ def test_a_cost_probe_timeout_is_not_an_unknown_outcome():
     # check_cost turns the timeout into a cost_limit refusal (it priced nothing).
     assert caught.value.kind == "cost_limit"
     assert caught.value.outcome_unknown is False
+
+
+# -- 0.3.1: every status answer says when it was produced --------------------
+
+
+def test_the_status_answer_is_stamped_so_the_pane_can_tell_which_is_newer(api):
+    from datetime import datetime
+
+    first = api.status_payload()[1]["served_at"]
+    second = api.status_payload()[1]["served_at"]
+    assert isinstance(first, str) and first.endswith("+00:00")
+    parsed = datetime.fromisoformat(first)
+    assert parsed.tzinfo is not None
+    assert second >= first

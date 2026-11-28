@@ -140,6 +140,18 @@ if (which === 'generate-state') {
   console.log(JSON.stringify(out))
 }
 
+if (which === 'display-status') {
+  globalThis.__host = {}
+  const mod = await import('./plugin.mjs')
+  const shown = mod.statusForDisplay(args.live || null, args.status || null)
+  console.log(
+    JSON.stringify({
+      in_flight: mod.generationInFlight(shown),
+      same_as_status: shown === (args.status || null),
+    }),
+  )
+}
+
 if (which === 'guard') {
   globalThis.__host = {}
   const mod = await import('./plugin.mjs')
@@ -640,3 +652,107 @@ def test_estimate_is_disabled_while_a_paid_generation_runs(tmp_path):
     assert "already running" in estimate["title"]
     generate = next(button for button in rendered["buttons"] if button["text"] == "Generate")
     assert generate["disabled"] is True
+
+
+# -- 0.3.1: a reconciled snapshot must not lock Generate forever -------------
+
+
+def _stamped(status, at):
+    return {**status, "served_at": at}
+
+
+def test_a_finished_job_unlocks_once_status_is_newer_than_the_snapshot(tmp_path):
+    """The reconciliation snapshot is a photograph; /status keeps moving.
+
+    Preferring the photograph forever left Generate disabled after the job had
+    finished, with no way back except a reload.
+    """
+    live = _stamped(
+        {"ok": True, "in_flight": {"model": "soul", "started_at": "2026-11-28T09:59:00Z"}, "unknown": None},
+        "2026-11-28T10:00:00Z",
+    )
+    done = _stamped({**READY_STATUS, "in_flight": None}, "2026-11-28T10:00:05Z")
+    out = _run(
+        tmp_path,
+        "display-status",
+        {"live": live, "status": done},
+        ["statusForDisplay", "generationInFlight"],
+    )
+    assert out["in_flight"] == ""
+    assert out["same_as_status"] is True
+
+
+def test_an_older_answer_never_overrides_the_snapshot(tmp_path):
+    """The polled answer can be a cache from before the submit: it must not
+    unlock a job the reconciliation just saw running."""
+    live = _stamped(
+        {"ok": True, "in_flight": {"model": "soul", "started_at": "2026-11-28T09:59:00Z"}, "unknown": None},
+        "2026-11-28T10:00:05Z",
+    )
+    stale = _stamped({**READY_STATUS, "in_flight": None}, "2026-11-28T10:00:00Z")
+    out = _run(
+        tmp_path,
+        "display-status",
+        {"live": live, "status": stale},
+        ["statusForDisplay", "generationInFlight"],
+    )
+    assert out["in_flight"] == "soul (started 2026-11-28T09:59:00Z)"
+    assert out["same_as_status"] is False
+
+
+def test_a_newer_in_flight_answer_locks_whatever_the_snapshot_says(tmp_path):
+    live = _stamped({"ok": True, "in_flight": None, "unknown": None}, "2026-11-28T10:00:00Z")
+    running = _stamped(
+        {
+            **READY_STATUS,
+            "in_flight": {"model": "wan-3.0", "started_at": "2026-11-28T10:05:00Z"},
+        },
+        "2026-11-28T10:00:09Z",
+    )
+    out = _run(
+        tmp_path,
+        "display-status",
+        {"live": live, "status": running},
+        ["statusForDisplay", "generationInFlight"],
+    )
+    assert out["in_flight"] == "wan-3.0 (started 2026-11-28T10:05:00Z)"
+
+
+def test_an_unstamped_answer_falls_to_the_polled_status(tmp_path):
+    """Same version on both sides, so an unstamped answer only appears in a
+    hand-written payload; the lock is the worse failure, so it does not win."""
+    live = {"ok": True, "in_flight": {"model": "soul", "started_at": "2026-11-28T09:59:00Z"}, "unknown": None}
+    plain = {**READY_STATUS, "in_flight": None}
+    out = _run(
+        tmp_path,
+        "display-status",
+        {"live": live, "status": plain},
+        ["statusForDisplay", "generationInFlight"],
+    )
+    assert out["in_flight"] == ""
+    assert out["same_as_status"] is True
+
+
+def test_the_snapshot_is_still_shown_when_status_has_no_answer_yet(tmp_path):
+    live = _stamped(
+        {"ok": True, "in_flight": {"model": "soul", "started_at": "2026-11-28T09:59:00Z"}, "unknown": None},
+        "2026-11-28T10:00:00Z",
+    )
+    out = _run(
+        tmp_path,
+        "display-status",
+        {"live": live, "status": None},
+        ["statusForDisplay", "generationInFlight"],
+    )
+    assert out["in_flight"] == "soul (started 2026-11-28T09:59:00Z)"
+
+
+def test_the_pane_actually_uses_the_newer_status_rule():
+    """The tests above prove the rule; this proves the pane applies it.
+
+    Without the call site the helper is dead code and the old preference comes
+    back silently.
+    """
+    source = PLUGIN.read_text()
+    assert "const currentStatus = statusForDisplay(liveStatus, status)" in source
+    assert "const currentStatus = liveStatus || status" not in source

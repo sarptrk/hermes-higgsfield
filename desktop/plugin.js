@@ -205,6 +205,21 @@ function generationInFlight(status) {
   return `${model}${started}`
 }
 
+/**
+ * The status the pane believes when a reconciled snapshot and the polled answer
+ * disagree: the newer one. Each /status carries `served_at`, so a snapshot taken
+ * after a client timeout is never preferred over a later answer forever — that
+ * kept Generate disabled after the job had already finished (0.3.1). Equal or
+ * missing stamps fall to the polled answer, the only one that keeps refreshing.
+ */
+function statusForDisplay(liveStatus, status) {
+  if (!liveStatus) return status || null
+  if (!status) return liveStatus
+  const snapshot = String(liveStatus.served_at || '')
+  const polled = String(status.served_at || '')
+  return polled >= snapshot ? status : liveStatus
+}
+
 /** The client timeout: the backend's own deadline plus its margin, or a safe fallback. */
 function generateTimeoutMs(status) {
   const value = status && Number(status.generate_timeout_ms)
@@ -519,7 +534,7 @@ function HiggsfieldPane({ page } = {}) {
   const [liveStatus, setLiveStatus] = useState(null)
   const [liveNote, setLiveNote] = useState('')
 
-  const currentStatus = liveStatus || status
+  const currentStatus = statusForDisplay(liveStatus, status)
   const inFlightReason = generationInFlight(currentStatus)
   // A sticky unknown outcome disables Generate until the user says they have
   // checked the dashboard; the button arms the next click, it never generates.

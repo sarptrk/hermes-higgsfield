@@ -902,6 +902,10 @@ def status_payload() -> tuple[int, dict[str, Any]]:
         "model_params_error": settings.model_params_error,
         # One paid generation at a time, plus the last outcome that cannot be
         # known. No secrets, no signed URLs: the request id and the price only.
+        # When this answer was produced. The pane compares it with a snapshot
+        # taken after a client timeout, so an older snapshot can never keep
+        # Generate locked once a newer answer says the job is over (0.3.1).
+        "served_at": _now_iso(),
         "in_flight": _in_flight_info(),
         "unknown": _unknown_info(),
         # The client must wait longer than this backend ever runs; it is
