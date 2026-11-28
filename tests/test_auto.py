@@ -280,7 +280,7 @@ def test_an_unknown_price_under_a_cap_is_a_refusal():
         ),
         ("pixverse/v6/text-to-video", None, 0.3, "usd", "$0.30 per 5 s"),
         ("pixverse/v6/text-to-video", 10, None, "usd", "$0.30 per 5 s only; 10 s is not priced"),
-        ("alibaba/qwen-image-3/edit", None, None, "", "no documented price"),
+        ("alibaba/qwen-image-3/edit", None, None, "", "no documented price (not documented)"),
     ],
 )
 def test_documented_prices_are_parsed_without_guessing(
