@@ -213,20 +213,32 @@ function generateTimeoutMs(status) {
 /**
  * After a client timeout / network error / 5xx, ask the backend what it knows
  * instead of showing a plain error. The handler may still be running, and its
- * sticky `unknown` state is the only thing that must disable Generate.
+ * sticky `unknown` state is the only thing that must disable Generate. The
+ * fetched status is returned with the answer so the caller can show the live
+ * lock, not a stale one (G5).
  */
 async function reconcileGenerateFailure(failure, restCall) {
   if (!isTransportFailure(failure)) {
-    return { unknown: null, message: errorText(failure) }
+    return { status: null, unknown: null, message: errorText(failure) }
   }
   let status = null
   try {
     status = await restCall('/status')
   } catch {
-    return { unknown: null, message: errorText(failure) }
+    return { status: null, unknown: null, message: errorText(failure) }
   }
-  const unknown = unknownFromStatus(status)
-  return { unknown, message: unknown ? '' : errorText(failure) }
+  const live = status && typeof status === 'object' ? status : null
+  const unknown = unknownFromStatus(live)
+  if (unknown) return { status: live, unknown, message: '' }
+  const running = generationInFlight(live)
+  if (running) {
+    return {
+      status: live,
+      unknown: null,
+      message: `The client stopped waiting, but the job is still running on the backend: ${running}. Generate stays disabled until it finishes.`,
+    }
+  }
+  return { status: live, unknown: null, message: errorText(failure) }
 }
 
 /**
@@ -504,6 +516,7 @@ function HiggsfieldPane({ page } = {}) {
   const [confirmArmed, setConfirmArmed] = useState(false)
   const [unknownCleared, setUnknownCleared] = useState(false)
   const [liveStatus, setLiveStatus] = useState(null)
+  const [liveNote, setLiveNote] = useState('')
 
   const currentStatus = liveStatus || status
   const inFlightReason = generationInFlight(currentStatus)
@@ -624,8 +637,9 @@ function HiggsfieldPane({ page } = {}) {
 
   const onEstimate = async () => {
     // A disabled button does not fire in the app; this guard is for the rest.
-    if (busy || !prompt.trim()) return
+    if (busy || !prompt.trim() || inFlightReason || waitingForConfirm) return
     setError('')
+    setLiveNote('')
     setResult(null)
     setEstimate(null)
     setBusy('estimate')
@@ -648,6 +662,7 @@ function HiggsfieldPane({ page } = {}) {
   const onGenerate = async () => {
     if (!canGenerate) return
     setError('')
+    setLiveNote('')
     setResult(null)
     setBusy('generate')
     try {
@@ -677,13 +692,18 @@ function HiggsfieldPane({ page } = {}) {
       setResult(answer.media || null)
     } catch (failure) {
       // A client timeout or a lost connection is not proof that nothing ran:
-      // re-read /status and show its sticky unknown state instead of a retry.
+      // re-read /status and show what it knows (the sticky unknown state, or a
+      // job still running on the backend) instead of inviting a retry.
       const outcome = await reconcileGenerateFailure(failure, rest)
       if (outcome.status) setLiveStatus(outcome.status)
       if (outcome.unknown) {
         setUnknown(outcome.unknown)
         setConfirmArmed(false)
         setUnknownCleared(false)
+        setError('')
+      } else if (generationInFlight(outcome.status)) {
+        // The lock is live: say so, do not show the client error as the result.
+        setLiveNote(outcome.message)
         setError('')
       } else {
         setError(outcome.message)
@@ -875,7 +895,13 @@ function HiggsfieldPane({ page } = {}) {
         children: [
           jsx('button', {
             type: 'button',
-            disabled: Boolean(busy) || !prompt.trim(),
+            // Pricing a request that cannot run yet invites a second paid click.
+            disabled: Boolean(busy) || !prompt.trim() || Boolean(inFlightReason) || waitingForConfirm,
+            title: inFlightReason
+              ? `A paid generation is already running: ${inFlightReason}`
+              : waitingForConfirm
+                ? 'Check the Higgsfield dashboard first'
+                : '',
             className: 'rounded px-2 py-1 text-sm disabled:opacity-50',
             style: { border: '1px solid var(--ui-stroke-secondary)' },
             onClick: onEstimate,
@@ -980,6 +1006,7 @@ function HiggsfieldPane({ page } = {}) {
       : null,
 
     error ? jsx('div', { key: 'error', children: note(error, 'error') }) : null,
+    liveNote ? jsx('div', { key: 'live-note', children: note(liveNote) }) : null,
     busy === 'generate'
       ? jsx('div', { key: 'busy', children: note('Working\u2026 videos can take a few minutes.') })
       : null,

@@ -155,7 +155,17 @@ if (which === 'reconcile') {
     return Promise.resolve(args.status)
   }
   const out = await mod.reconcileGenerateFailure(new Error(args.error), rest)
-  console.log(JSON.stringify({ unknown: out.unknown, message: out.message, calls }))
+  const inFlight =
+    typeof mod.generationInFlight === 'function' ? mod.generationInFlight(out.status) : ''
+  console.log(
+    JSON.stringify({
+      unknown: out.unknown,
+      message: out.message,
+      calls,
+      status: out.status,
+      in_flight: inFlight,
+    }),
+  )
 }
 
 if (which === 'render-generate') {
@@ -581,5 +591,50 @@ def test_the_pane_shows_the_unknown_request_and_a_confirm_control(tmp_path):
     confirm = [button for button in rendered["buttons"] if "I checked" in button["text"]]
     assert len(confirm) == 1
     assert confirm[0]["disabled"] is False
+    generate = next(button for button in rendered["buttons"] if button["text"] == "Generate")
+    assert generate["disabled"] is True
+
+
+# -- G5: the reconciled status reaches the pane ------------------------------
+
+
+def test_a_timeout_with_a_live_lock_returns_the_status_and_disables_generate(tmp_path):
+    """The re-read `/status` must travel back: an in-flight job is not a retry."""
+    status = {
+        "ok": True,
+        "in_flight": {"model": "soul", "started_at": "2026-11-28T10:00:00Z"},
+        "unknown": None,
+    }
+    out = _run(
+        tmp_path,
+        "reconcile",
+        {"error": "timeout of 1500000ms exceeded", "status": status},
+        ["reconcileGenerateFailure", "generationInFlight"],
+    )
+    assert out["calls"] == ["/status"]
+    assert out["status"]["in_flight"]["model"] == "soul"
+    assert out["in_flight"] == "soul (started 2026-11-28T10:00:00Z)"
+    assert out["unknown"] is None
+    assert "still running on the backend" in out["message"]
+    # Never the client's own error text: that invites a second click.
+    assert out["message"] != "timeout of 1500000ms exceeded"
+
+
+def test_estimate_is_disabled_while_a_paid_generation_runs(tmp_path):
+    rendered = _run(
+        tmp_path,
+        "render-generate",
+        {
+            "status": {
+                **READY_STATUS,
+                "in_flight": {"model": "soul", "started_at": "2026-11-28T10:00:00Z"},
+            },
+            "models": TWO_KIND_CATALOGUE,
+        },
+        ["HiggsfieldPane", "generationInFlight", "unknownFromStatus", "generateTimeoutMs", "generateGuard"],
+    )
+    estimate = next(button for button in rendered["buttons"] if button["text"] == "Estimate")
+    assert estimate["disabled"] is True
+    assert "already running" in estimate["title"]
     generate = next(button for button in rendered["buttons"] if button["text"] == "Generate")
     assert generate["disabled"] is True
