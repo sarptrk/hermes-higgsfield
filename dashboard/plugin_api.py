@@ -5,7 +5,11 @@ needs the plugin's configuration, happens here, inside the gateway process,
 where the plugin's own ``Settings``, model catalog and providers already live:
 
 * ``GET  /status``   — route readiness (key stored / CLI found), active models,
-  the configured caps. No network, no subprocess, no secret.
+  the configured caps, and the generation state: whether a paid generation is
+  in flight, whether a previous outcome is unknown, and the client timeout the
+  backend's own longest deadline needs. No secret. On the CLI route the login
+  check runs one cached, free ``higgsfield model list --json``; nothing else in
+  this file spawns a subprocess except the free price probe below.
 * ``GET  /models``   — the active route's image and video catalogs, each with an
   explicit ``auto`` row and the id ``auto`` currently resolves to.
 * ``POST /estimate`` — price one exact request before anything runs. Free on

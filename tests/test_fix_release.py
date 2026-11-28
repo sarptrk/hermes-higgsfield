@@ -379,3 +379,16 @@ def test_the_pixverse_skip_reason_records_three_live_failures():
     assert "generate_audio off" in reason
     assert "twice" not in reason
 
+
+# -- D2: the backend header names every network/subprocess call it makes -----
+
+
+def test_the_plugin_api_header_does_not_claim_no_network_or_subprocess():
+    from test_plugin_api import _load_api
+
+    doc = _load_api().__doc__ or ""
+    assert "No network, no subprocess" not in doc
+    assert "model list --json" in doc
+    assert "generate cost" in doc
+    assert "generation state" in doc
+
