@@ -37,6 +37,9 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
+    # The five runs before this pin took 1m34s-1m47s; 15 minutes catches a hang
+    # without holding a runner for the 6-hour default.
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -44,9 +47,9 @@ jobs:
     env:
       HERMES_TAG: v0.23.4
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           # Hermes declares >=3.11,<3.15 but gates its dependencies on 3.14
           # (at v0.23.4 ruamel.yaml is declared only for >=3.14, so Hermes
@@ -92,10 +95,47 @@ jobs:
         run: node --check desktop/plugin.js
 
       - name: Test (pytest)
-        run: python -m pytest tests -o addopts="" -q
+        run: |
+          python -m pytest tests -o addopts="" -q \
+            --junitxml="$RUNNER_TEMP/junit.xml"
         env:
           # The suite imports Hermes from its source tree, not from site-packages.
           HERMES_SRC: ${{ runner.temp }}/hermes-agent
+
+      # The exit code cannot be trusted for coverage: conftest turns "no tests"
+      # into exit 0, and without Hermes the whole suite skips (also exit 0).
+      # Require real passes and no skip reason that says Hermes is unavailable.
+      - name: Check the suite actually ran (zero-test guard)
+        run: |
+          python - "$RUNNER_TEMP/junit.xml" <<'PY'
+          import sys
+          import xml.etree.ElementTree as ET
+
+          try:
+              root = ET.parse(sys.argv[1]).getroot()
+          except (OSError, ET.ParseError) as exc:
+              sys.exit(f"no usable pytest report: {exc}")
+          suites = list(root.iter("testsuite"))
+          totals = {
+              key: sum(int(suite.get(key, 0)) for suite in suites)
+              for key in ("tests", "errors", "failures", "skipped")
+          }
+          passed = totals["tests"] - totals["errors"] - totals["failures"] - totals["skipped"]
+          if passed <= 0:
+              sys.exit(f"no tests passed: {totals}")
+          hermes = [
+              skipped.get("message", "")
+              for skipped in root.iter("skipped")
+              if "need Hermes Agent" in (skipped.get("message") or "")
+              or "Hermes Agent not found" in (skipped.get("message") or "")
+          ]
+          if hermes:
+              sys.exit(f"suite skipped because Hermes is unavailable: {hermes[0]}")
+          print(
+              f"pytest ran: {passed} passed, {totals['skipped']} skipped, "
+              f"{totals['failures']} failed, {totals['errors']} errors"
+          )
+          PY
 
       - name: Validate the plugin (hermes plugins validate)
         run: hermes plugins validate . --install-deps
