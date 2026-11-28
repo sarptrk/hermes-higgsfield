@@ -551,10 +551,20 @@ def test_api_payload_matches_what_the_provider_submits(api, monkeypatch, getter)
         def __init__(self, key, **kwargs):
             captured["key"] = key
 
-        def resolve_reference(self, reference):
+        def resolve_reference(self, reference, deadline=None):
             return reference
 
-        def estimate(self, path, payload):  # pragma: no cover - cap is off here
+        def presubmit_deadline(self, budget_s):
+            import time
+
+            return time.monotonic() + budget_s
+
+        def deadline_passed(self, deadline):
+            import time
+
+            return time.monotonic() >= deadline
+
+        def estimate(self, path, payload, deadline=None):  # pragma: no cover - cap is off here
             raise AssertionError("no estimate call with max_cost_usd off")
 
         def submit(self, path, payload):

@@ -20,9 +20,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   at the poll deadline is canceled through the submit answer's own `cancel_url` and reported as
   `canceled` (refunded, nothing charged); a job that already started is `outcome_unknown` with
   its request id. The CLI route never cancels and says the job may still finish and be billed.
-  The desktop client's timeout now comes from `/status` (the backend's longest deadline plus a
-  margin) instead of a fixed 900 s, and a client timeout re-reads `/status` rather than inviting
-  a second Generate.
+  The desktop client's timeout now comes from `/status` (the sum of the backend's own bounded
+  phases — one pre-submit budget, the submit retry budget, the poll deadline, its status/cancel
+  reads and the result download — plus a margin) instead of a fixed 900 s, and a client timeout
+  re-reads `/status` rather than inviting a second Generate. The pre-submit phase is bounded by
+  one deadline: if a price check or an upload overruns it, the request is a plain `timeout`
+  ("nothing was submitted and nothing was charged"), never an unknown outcome.
 - **The desktop half is a page, not a pane.** `Higgsfield` sits in the sidebar at `/higgsfield`:
   four stat cards (route, cap per generation, and the image and video model counts with their
   `auto` picks), then the generate form, which shows only the model select for the kind being

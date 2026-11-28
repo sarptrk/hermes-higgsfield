@@ -67,10 +67,10 @@ def patch_api(monkeypatch, script):
         ),
     )
     monkeypatch.setattr(
-        providers, "save_url_image", lambda url, prefix="image": f"/cache/{prefix}.png"
+        providers, "save_url_image", lambda url, prefix="image", **_: f"/cache/{prefix}.png"
     )
     monkeypatch.setattr(
-        providers, "save_url_video", lambda url, prefix="video": f"/cache/{prefix}.mp4"
+        providers, "save_url_video", lambda url, prefix="video", **_: f"/cache/{prefix}.mp4"
     )
     return session
 

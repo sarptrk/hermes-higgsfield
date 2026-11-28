@@ -44,10 +44,10 @@ def patch_api(monkeypatch, script):
 
     monkeypatch.setattr(providers, "HiggsfieldAPI", factory)
     monkeypatch.setattr(
-        providers, "save_url_image", lambda url, prefix="image": f"/cache/{prefix}.png"
+        providers, "save_url_image", lambda url, prefix="image", **_: f"/cache/{prefix}.png"
     )
     monkeypatch.setattr(
-        providers, "save_url_video", lambda url, prefix="video": f"/cache/{prefix}.mp4"
+        providers, "save_url_video", lambda url, prefix="video", **_: f"/cache/{prefix}.mp4"
     )
     return session
 
@@ -236,7 +236,7 @@ def test_a_cli_route_auto_pick_reaches_the_binary(monkeypatch, getter):
 
     monkeypatch.setattr(providers, "HiggsfieldCLI", StubCLI)
     monkeypatch.setattr(
-        providers, "save_url_image", lambda url, prefix="image": "/cache/cli.png"
+        providers, "save_url_image", lambda url, prefix="image", **_: "/cache/cli.png"
     )
     monkeypatch.setattr(PLUGIN.settings.shutil, "which", lambda name: "/usr/bin/higgsfield")
     provider = providers.HiggsfieldImageProvider(

@@ -39,9 +39,10 @@ const ENABLE_COMMAND = 'hermes plugins enable higgsfield'
 const SETUP_COMMAND = 'hermes higgsfield setup'
 // The backend reports its own longest deadline in /status (`generate_timeout_ms`);
 // this is only the fallback when /status cannot be read. It covers the defaults:
-// CLI 1200 s + 30 s kill slack + 120 s price call + 60 s margin, and API 900 s
-// poll + 180 s submit/upload/download + 60 s margin.
-const GENERATE_TIMEOUT_FALLBACK_MS = 1800000
+// CLI 1200 s + 30 s kill slack + 120 s price call + 60 s margin, and API 180 s
+// pre-submit + 421 s submit retries + 900 s poll + 200 s status/cancel reads +
+// 180 s download + 60 s margin (1941 s).
+const GENERATE_TIMEOUT_FALLBACK_MS = 2100000
 
 /** Bumped by the palette command; the page focuses its prompt when it changes. */
 const focusRequest = atom(0)

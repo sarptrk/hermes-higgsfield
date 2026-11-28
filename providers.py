@@ -38,7 +38,9 @@ from .api_client import (
     estimate_stand_in,
     extract_media,
     job_summary,
+    poll_overhead_s,
     prepare_reference,
+    submit_worst_case_s,
 )
 from .catalog import IMAGE, VIDEO, ModelSpec, default_model
 from .cli_runner import HiggsfieldCLI
@@ -53,6 +55,34 @@ DISPLAY_NAME = "Higgsfield"
 # What the host's save helpers can raise when a result URL is not fetchable.
 # Falling back to the bare URL is better than failing a job that already ran.
 _SAVE_FAILURES = (ValueError, OSError, RuntimeError, httpx.HTTPError)
+
+#: One deadline for everything an API generation does *before* the submit: the
+#: price check, the upload ticket, the presigned upload. Overrunning it is a
+#: known failure — nothing was submitted, so nothing was charged.
+_API_PRESUBMIT_BUDGET_S = 180.0
+#: The bound on caching the finished result. Hermes' helpers default to 60 s for
+#: an image and 180 s for a video; the plugin passes this one value to both, so
+#: the backend's own deadline has a single number to add.
+_RESULT_DOWNLOAD_TIMEOUT_S = 180.0
+
+
+def api_generation_worst_case_s(poll_timeout_s: float) -> float:
+    """The longest an API generation can run, in seconds, from the real bounds.
+
+    The sum of the phases the plugin actually allows itself: the pre-submit
+    budget, the client's own submit retry budget (attempts x connect+read, plus
+    the capped backoffs), the poll deadline, one in-flight status read plus the
+    one-attempt cancel, and the result download. The dashboard derives its
+    client timeout from this, so the pane cannot give up before the backend
+    does (G6).
+    """
+    return (
+        _API_PRESUBMIT_BUDGET_S
+        + submit_worst_case_s()
+        + max(0.0, float(poll_timeout_s))
+        + poll_overhead_s()
+        + _RESULT_DOWNLOAD_TIMEOUT_S
+    )
 
 
 class _HiggsfieldBase:
@@ -312,6 +342,8 @@ def _guard_cost(
     model_path: str,
     payload: dict[str, Any],
     kind: str,
+    *,
+    deadline: float | None = None,
 ) -> None:
     """Refuse a job priced above ``max_cost_usd`` (0 disables the check).
 
@@ -328,7 +360,7 @@ def _guard_cost(
     cap = settings.max_cost_usd
     if not cap:
         return
-    estimate = client.estimate(model_path, payload)
+    estimate = client.estimate(model_path, payload, deadline=deadline)
     if estimate is None:
         answer = client.last_estimate
         if answer is None:
@@ -401,28 +433,75 @@ def _price_then_attach(
     payload: dict[str, Any],
     sources: list[str],
     kind: str,
+    *,
+    deadline: float | None = None,
 ) -> None:
     """Check the references offline, price the job, and only then upload.
 
     The estimate sees remote URLs as given and every local / ``data:`` reference
     as :data:`ESTIMATE_PLACEHOLDER_URL` (see there for the live evidence that the
     price does not depend on it). A refusal therefore leaves nothing uploaded,
-    submitted or billed.
+    submitted or billed. Every network call here is bounded by ``deadline``.
     """
     prepared = [prepare_reference(value) for value in sources]
     if settings.cap_error or settings.max_cost_usd:
         priced = dict(payload)
         _attach_references(priced, spec, [estimate_stand_in(ref) for ref in prepared])
-        _guard_cost(settings, client, spec.id, priced, kind)
-    _attach_references(payload, spec, [client.resolve_reference(ref) for ref in prepared])
+        _guard_cost(settings, client, spec.id, priced, kind, deadline=deadline)
+    _attach_references(
+        payload,
+        spec,
+        [client.resolve_reference(ref, deadline=deadline) for ref in prepared],
+    )
+
+
+def _presubmit_timeout(kind: str) -> HiggsfieldError:
+    """The pre-submit budget ran out: nothing was sent, so nothing was charged."""
+    return HiggsfieldError(
+        f"The {kind} request was not submitted: pricing and uploads took longer "
+        f"than the {int(_API_PRESUBMIT_BUDGET_S)} s the plugin allows before a "
+        "submit. Nothing was sent to Higgsfield and nothing was charged.",
+        "timeout",
+        hint="Retry; if it repeats, check your connection and the size of your references.",
+    )
+
+
+def _pre_submit(
+    settings: Settings,
+    client: HiggsfieldAPI,
+    spec: ModelSpec,
+    payload: dict[str, Any],
+    sources: list[str],
+    kind: str,
+) -> None:
+    """Price, upload and stop at one deadline; an overrun is a known failure.
+
+    Nothing has been submitted at this point, so a budget overrun (a slow price
+    check, a slow upload) is a plain ``timeout`` error — never an unknown
+    outcome, and never a reason to hold the dashboard's lock (G6).
+    """
+    deadline = client.presubmit_deadline(_API_PRESUBMIT_BUDGET_S)
+    try:
+        _price_then_attach(
+            settings, client, spec, payload, sources, kind, deadline=deadline
+        )
+    except HiggsfieldError as exc:
+        if exc.kind == "timeout" and not getattr(exc, "outcome_unknown", False):
+            raise _presubmit_timeout(kind) from exc
+        raise
+    if client.deadline_passed(deadline):
+        raise _presubmit_timeout(kind)
 
 
 def _save(kind: str, url: str) -> str:
     """Cache the result; an unfetchable URL is reported as-is (the job ran)."""
     try:
-        path = save_url_image(url, prefix="higgsfield") if kind == IMAGE else (
-            save_url_video(url, prefix="higgsfield")
-        )
+        if kind == IMAGE:
+            path = save_url_image(url, prefix="higgsfield",
+                                  timeout=_RESULT_DOWNLOAD_TIMEOUT_S)
+        else:
+            path = save_url_video(url, prefix="higgsfield",
+                                  timeout=_RESULT_DOWNLOAD_TIMEOUT_S)
         return str(path)
     except _SAVE_FAILURES as exc:
         logger.debug("Higgsfield result could not be cached (%s); returning URL", exc)
@@ -659,7 +738,7 @@ class HiggsfieldImageProvider(_HiggsfieldBase, ImageGenProvider):
             if resolution:
                 payload["resolution"] = resolution
             payload.update(settings.extra_params(spec))
-            _price_then_attach(settings, client, spec, payload, wanted, IMAGE)
+            _pre_submit(settings, client, spec, payload, wanted, IMAGE)
             try:
                 job = client.submit(spec.id, payload)
             except HiggsfieldError:
@@ -878,7 +957,7 @@ class HiggsfieldVideoProvider(_HiggsfieldBase, VideoGenProvider):
                     payload["sound"] = "on" if request["audio"] else "off"
                 elif field == "generate_audio":
                     payload["generate_audio"] = bool(request["audio"])
-            _price_then_attach(settings, client, spec, payload, wanted, VIDEO)
+            _pre_submit(settings, client, spec, payload, wanted, VIDEO)
             try:
                 job = client.submit(spec.id, payload)
             except HiggsfieldError:

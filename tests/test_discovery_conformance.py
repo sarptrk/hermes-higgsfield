@@ -142,8 +142,8 @@ def harness(monkeypatch, tmp_path):
     monkeypatch.setattr(
         cli_runner.HiggsfieldCLI, "_exec", lambda cli, args, timeout: recorder(args, timeout)
     )
-    monkeypatch.setattr(providers, "save_url_image", lambda url, prefix="": tmp_path / "o.png")
-    monkeypatch.setattr(providers, "save_url_video", lambda url, prefix="": tmp_path / "o.mp4")
+    monkeypatch.setattr(providers, "save_url_image", lambda url, prefix="", **_: tmp_path / "o.png")
+    monkeypatch.setattr(providers, "save_url_video", lambda url, prefix="", **_: tmp_path / "o.mp4")
 
     source = tmp_path / "source.png"
     source.write_bytes(b"\x89PNG\r\n\x1a\n" + b"0" * 64)

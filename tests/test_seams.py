@@ -149,7 +149,7 @@ class _APICapture:
             self.base_url = "https://api.higgsfield.ai"
             self.last_estimate = None
 
-        def estimate(self, model_path, payload):
+        def estimate(self, model_path, payload, deadline=None):
             capture.calls.append(("estimate", model_path, copy.deepcopy(payload)))
             self.last_estimate = {"type": "estimate", "usd": "0.01"}
             return 0.01
@@ -173,8 +173,16 @@ class _APICapture:
         def close(self):
             pass
 
-        def resolve_reference(self, reference):
+        def resolve_reference(self, reference, deadline=None):
             return reference
+
+        def presubmit_deadline(self, budget_s):
+            # The real method reads the client's clock; this double has none, so
+            # the provider's own budget simply never expires here.
+            return float("inf")
+
+        def deadline_passed(self, deadline):
+            return False
 
         cls = PLUGIN.api_client.HiggsfieldAPI
         monkeypatch.setattr(cls, "__init__", init)
@@ -183,6 +191,8 @@ class _APICapture:
         monkeypatch.setattr(cls, "poll", poll)
         monkeypatch.setattr(cls, "close", close)
         monkeypatch.setattr(cls, "resolve_reference", resolve_reference)
+        monkeypatch.setattr(cls, "presubmit_deadline", presubmit_deadline)
+        monkeypatch.setattr(cls, "deadline_passed", deadline_passed)
         return capture
 
 
@@ -221,12 +231,12 @@ def _patch_saves(monkeypatch):
     monkeypatch.setattr(
         PLUGIN.providers,
         "save_url_image",
-        lambda url, prefix="higgsfield": f"/cache/{prefix}.png",
+        lambda url, prefix="higgsfield", **_: f"/cache/{prefix}.png",
     )
     monkeypatch.setattr(
         PLUGIN.providers,
         "save_url_video",
-        lambda url, prefix="higgsfield": f"/cache/{prefix}.mp4",
+        lambda url, prefix="higgsfield", **_: f"/cache/{prefix}.mp4",
     )
 
 

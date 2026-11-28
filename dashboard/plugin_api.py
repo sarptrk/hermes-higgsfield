@@ -83,11 +83,13 @@ _UNKNOWN: dict[str, Any] | None = None
 
 #: The backend's own longest paid path, so the client timeout is derived, not
 #: guessed: the CLI kills its child at ``cli_timeout_s + 30`` (and may add one
-#: free 120 s ``generate cost``), the API polls for ``image/video_timeout_s``
-#: plus submit/upload/download I/O.
+#: free 120 s ``generate cost``). The API path is not a slack guess: the plugin
+#: sums the bounds it actually enforces — one pre-submit budget (price check,
+#: upload ticket, upload), the client's submit retry budget, the poll deadline,
+#: one in-flight status read plus the cancel, and the result download — in
+#: ``providers.api_generation_worst_case_s`` (G6).
 _CLI_EXEC_SLACK_S = 30.0
 _CLI_COST_SLACK_S = 120.0
-_API_IO_SLACK_S = 180.0
 #: How long past the backend deadline the client waits before giving up.
 _CLIENT_MARGIN_S = 60.0
 
@@ -718,9 +720,10 @@ def _backend_deadline_s(settings: Any) -> float:
         return seconds
 
     def api_deadline() -> float:
-        return max(
-            float(settings.image_timeout_s), float(settings.video_timeout_s)
-        ) + _API_IO_SLACK_S
+        # The provider's own arithmetic, not a second guess maintained here.
+        providers = _import_package().providers
+        longest = max(float(settings.image_timeout_s), float(settings.video_timeout_s))
+        return providers.api_generation_worst_case_s(longest)
 
     if route == "cli":
         return cli_deadline()

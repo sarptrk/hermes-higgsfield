@@ -454,11 +454,13 @@ def test_the_client_timeout_comes_from_the_server_with_a_safe_fallback(tmp_path)
         },
         ["generationInFlight", "unknownFromStatus", "generateTimeoutMs"],
     )
+    # 2_100_000 ms is the fallback: it covers the API path's summed phases
+    # (1941 s), which is longer than the old 1_800_000 ms guess (G6).
     assert [state["timeout_ms"] for state in states] == [
         1800000,
         1500000,
-        1800000,
-        1800000,
+        2100000,
+        2100000,
     ]
 
 

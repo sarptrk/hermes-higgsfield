@@ -39,10 +39,10 @@ def patch_api(monkeypatch, script):
 
     monkeypatch.setattr(providers, "HiggsfieldAPI", factory)
     monkeypatch.setattr(
-        providers, "save_url_image", lambda url, prefix="image": f"/cache/{prefix}.png"
+        providers, "save_url_image", lambda url, prefix="image", **_: f"/cache/{prefix}.png"
     )
     monkeypatch.setattr(
-        providers, "save_url_video", lambda url, prefix="video": f"/cache/{prefix}.mp4"
+        providers, "save_url_video", lambda url, prefix="video", **_: f"/cache/{prefix}.mp4"
     )
     return session
 
@@ -76,7 +76,7 @@ def test_a_download_http_error_returns_the_url_not_a_failure(kind, monkeypatch, 
         ],
     )
 
-    def refuse(url, prefix="higgsfield"):
+    def refuse(url, prefix="higgsfield", **_):
         raise _http_status_error(403)
 
     monkeypatch.setattr(providers, "save_url_image", refuse)
@@ -277,7 +277,8 @@ def test_the_result_download_never_carries_the_key(monkeypatch, getter):
         providers, "save_url_video", lambda url, **kwargs: seen.append((url, kwargs)) or "/c.mp4"
     )
     providers.HiggsfieldVideoProvider(api_settings(getter)).generate("waves")
-    assert seen == [("https://cdn/v.mp4", {"prefix": "higgsfield"})]  # no headers=
+    # no headers= (the key never goes to a CDN host), and the download is bounded
+    assert seen == [("https://cdn/v.mp4", {"prefix": "higgsfield", "timeout": 180.0})]
 
 
 def test_auto_without_a_key_never_spawns_the_cli(monkeypatch, getter):
@@ -341,7 +342,7 @@ def _cli_video_provider(monkeypatch, getter, job, model="veo3_1_lite"):
     monkeypatch.setattr(providers, "HiggsfieldCLI", StubCLI)
     monkeypatch.setattr(PLUGIN.settings.shutil, "which", lambda name: "/usr/bin/higgsfield")
     monkeypatch.setattr(
-        providers, "save_url_video", lambda url, prefix="video": "/cache/higgsfield.mp4"
+        providers, "save_url_video", lambda url, prefix="video", **_: "/cache/higgsfield.mp4"
     )
     return providers.HiggsfieldVideoProvider(
         getter({"auth_mode": "cli", "video_model": model})
@@ -424,7 +425,7 @@ def test_cli_route_delegates_to_the_binary(monkeypatch, getter):
 
     monkeypatch.setattr(providers, "HiggsfieldCLI", StubCLI)
     monkeypatch.setattr(
-        providers, "save_url_image", lambda url, prefix="image": "/cache/cli.png"
+        providers, "save_url_image", lambda url, prefix="image", **_: "/cache/cli.png"
     )
     # Never depend on a real `higgsfield` on PATH.
     monkeypatch.setattr(PLUGIN.settings.shutil, "which", lambda name: "/usr/bin/higgsfield")
@@ -448,7 +449,7 @@ def test_unfetchable_result_falls_back_to_the_url(monkeypatch, getter):
         ],
     )
 
-    def broken(url, prefix="image"):
+    def broken(url, prefix="image", **_):
         raise OSError("disk full")
 
     monkeypatch.setattr(providers, "save_url_image", broken)
@@ -979,7 +980,7 @@ def _cli_provider(monkeypatch, getter, model="nano_banana_2"):
         providers, "HiggsfieldCLI", lambda binary, timeout_s=1200: real(binary, runner=recorder)
     )
     monkeypatch.setattr(PLUGIN.settings.shutil, "which", lambda name: "/usr/bin/higgsfield")
-    monkeypatch.setattr(providers, "save_url_image", lambda url, prefix="image": "/cache/o.png")
+    monkeypatch.setattr(providers, "save_url_image", lambda url, prefix="image", **_: "/cache/o.png")
     provider = providers.HiggsfieldImageProvider(getter({"auth_mode": "cli", "image_model": model}))
     return provider, recorder
 
@@ -999,7 +1000,7 @@ def test_cli_timeout_s_bounds_the_cli_wait_and_the_subprocess(monkeypatch, gette
         providers, "HiggsfieldCLI", lambda binary, timeout_s: real(binary, timeout_s=timeout_s, runner=recorder)
     )
     monkeypatch.setattr(PLUGIN.settings.shutil, "which", lambda name: "/usr/bin/higgsfield")
-    monkeypatch.setattr(providers, "save_url_image", lambda url, prefix="image": "/cache/o.png")
+    monkeypatch.setattr(providers, "save_url_image", lambda url, prefix="image", **_: "/cache/o.png")
     provider = providers.HiggsfieldImageProvider(getter({"auth_mode": "cli", "cli_timeout_s": 90}))
     assert provider.generate("a cat", aspect_ratio="square")["success"] is True
     argv, kwargs = recorder.calls[0]

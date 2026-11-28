@@ -179,7 +179,7 @@ def install_api_hooks(plugin, rec: Recorder, *, dry: bool, max_usd: float, allow
         entry["response"] = body
         return body
 
-    def estimate(self, model_path, payload):
+    def estimate(self, model_path, payload, **kwargs):
         """Price the call; remember the raw body and USD figure."""
         if dry:
             rec.estimate = {"dry_run": True, "would_post": f"estimate/{model_path}"}
@@ -188,7 +188,7 @@ def install_api_hooks(plugin, rec: Recorder, *, dry: bool, max_usd: float, allow
                  "dry_run": True}
             )
             return 0.0
-        usd = original["estimate"](self, model_path, payload)
+        usd = original["estimate"](self, model_path, payload, **kwargs)
         raw = next(
             (c.get("response") for c in reversed(rec.api_calls) if "estimate/" in c["url"]), None
         )
@@ -222,12 +222,12 @@ def install_api_hooks(plugin, rec: Recorder, *, dry: bool, max_usd: float, allow
             rec.request_id = str(job.get("request_id") or job.get("id") or "")
         return job
 
-    def upload_file(self, raw, filename, content_type):
+    def upload_file(self, raw, filename, content_type, **kwargs):
         if dry:
             rec.api_calls.append({"method": "UPLOAD", "filename": filename, "bytes": len(raw),
                                   "content_type": content_type, "dry_run": True})
             return "https://dry-run.invalid/upload"
-        return original["upload_file"](self, raw, filename, content_type)
+        return original["upload_file"](self, raw, filename, content_type, **kwargs)
 
     api._send, api.estimate, api.submit, api.upload_file = _send, estimate, submit, upload_file
 

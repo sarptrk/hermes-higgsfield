@@ -74,6 +74,12 @@ _POLL_GROWTH = 1.4
 #: Within this much of a poll deadline there is no time left for one more read;
 #: a monotonic value built from summed timeouts can land a hair under the target.
 _DEADLINE_EPSILON_S = 0.001
+#: The longest one request attempt can take: a full connect plus a full read.
+_ATTEMPT_TIMEOUT_S = _CONNECT_TIMEOUT + _READ_TIMEOUT
+#: ``_backoff`` never waits longer than this between two attempts: a
+#: ``Retry-After`` is capped at 60 s, the exponential grows to 30 s, and the
+#: jitter added on top is at most 0.4 s.
+MAX_BACKOFF_S = 60.4
 _MAX_REFERENCE_BYTES = 64 * 1024 * 1024
 
 _COMPLETED = frozenset({"completed", "succeeded", "success", "done"})
@@ -183,6 +189,19 @@ class HiggsfieldAPI:
         if idempotency_key:
             headers["Idempotency-Key"] = idempotency_key
         return headers
+
+    def presubmit_deadline(self, budget_s: float) -> float:
+        """A ``monotonic()`` deadline ``budget_s`` from now, for the pre-submit calls.
+
+        The provider passes it to every request it makes before the submit
+        (price check, upload ticket, upload) and checks it once more before the
+        submit itself, so the whole phase is bounded by one number.
+        """
+        return self._mono() + max(0.0, float(budget_s))
+
+    def deadline_passed(self, deadline: float) -> bool:
+        """True when ``deadline`` (a ``monotonic()`` value) has passed."""
+        return self._mono() >= deadline
 
     def is_trusted(self, url: str) -> bool:
         """True for an ``https`` URL on ``base_url``'s host and port: the only place the key goes."""
@@ -621,7 +640,13 @@ class HiggsfieldAPI:
         error.request_id = request_id
         raise error
 
-    def estimate(self, model_path: str, payload: dict[str, Any]) -> float | None:
+    def estimate(
+        self,
+        model_path: str,
+        payload: dict[str, Any],
+        *,
+        deadline: float | None = None,
+    ) -> float | None:
         """Preflight cost in USD, or ``None`` when it is not known.
 
         Two answer shapes are live (2026-11): ``{"type": "estimate", "credits":
@@ -632,12 +657,17 @@ class HiggsfieldAPI:
         other shape, and every ambiguity, stays ``None`` so a cap refuses it.
         The full body is kept in ``last_estimate`` either way, plus a
         ``derivation`` when the per-second parse produced the figure; when the
-        call itself fails it stays ``None``.
+        call itself fails it stays ``None``. With a ``deadline`` the call is
+        bounded by it like every other pre-submit request.
         """
         self.last_estimate = None
         try:
             body = self._send(
-                "POST", f"estimate/{model_path.lstrip('/')}", body=payload, attempts=1
+                "POST",
+                f"estimate/{model_path.lstrip('/')}",
+                body=payload,
+                attempts=1,
+                deadline=deadline,
             )
         except HiggsfieldError as exc:
             # A failed preflight is not a price: only an auth/balance problem
@@ -660,18 +690,29 @@ class HiggsfieldAPI:
 
     # -- files --------------------------------------------------------------
 
-    def upload_file(self, raw: bytes, filename: str, content_type: str) -> str:
+    def upload_file(
+        self,
+        raw: bytes,
+        filename: str,
+        content_type: str,
+        *,
+        deadline: float | None = None,
+    ) -> str:
         """Presigned upload: ask for a URL, ``PUT`` the bytes, return ``public_url``.
 
         Contract (docs: File uploads; ``higgsfield-client``): ``POST
         /files/generate-upload-url`` with ``{"content_type": ...}`` returns
         ``{public_url, upload_url, content_type, upload_headers}``; the file goes to
         ``upload_url`` with every header in ``upload_headers`` and *without* the
-        Higgsfield credentials.
+        Higgsfield credentials. Both requests are bounded by ``deadline`` when
+        one is given (nothing is uploaded after it passes).
         """
         content_type = _checked_upload(raw, filename, content_type)
         ticket = self._send(
-            "POST", "files/generate-upload-url", body={"content_type": content_type}
+            "POST",
+            "files/generate-upload-url",
+            body={"content_type": content_type},
+            deadline=deadline,
         )
         upload_url = str(ticket.get("upload_url") or "")
         public_url = str(ticket.get("public_url") or "")
@@ -693,12 +734,18 @@ class HiggsfieldAPI:
             if isinstance(headers, dict) and headers
             else {"Content-Type": content_type}
         )
+        put_timeout = self.timeout
+        if deadline is not None:
+            remaining = deadline - self._mono()
+            if remaining <= 0:
+                raise _deadline_error()
+            put_timeout = (min(put_timeout[0], remaining), min(put_timeout[1], remaining))
         try:
             put = self.session.put(
                 upload_url,
                 data=raw,
                 headers=upload_headers,
-                timeout=self.timeout,
+                timeout=put_timeout,
                 allow_redirects=False,
             )
         except requests.RequestException as exc:
@@ -724,14 +771,21 @@ class HiggsfieldAPI:
             )
         return public_url
 
-    def reference_url(self, value: str) -> str:
+    def reference_url(self, value: str, *, deadline: float | None = None) -> str:
         """Pass a public URL through; upload ``data:`` URIs and local paths."""
-        return self.resolve_reference(prepare_reference(value))
+        return self.resolve_reference(prepare_reference(value), deadline=deadline)
 
-    def resolve_reference(self, reference: str | PendingUpload) -> str:
+    def resolve_reference(
+        self, reference: str | PendingUpload, *, deadline: float | None = None
+    ) -> str:
         """A URL as is; a :class:`PendingUpload` uploaded now (network, after pricing)."""
         if isinstance(reference, PendingUpload):
-            return self.upload_file(reference.blob, reference.filename, reference.content_type)
+            return self.upload_file(
+                reference.blob,
+                reference.filename,
+                reference.content_type,
+                deadline=deadline,
+            )
         return reference
 
 
@@ -1013,6 +1067,28 @@ def _deadline_error() -> HiggsfieldError:
         "timeout",
         hint="Raise the timeout in settings, or check the job in the dashboard.",
     )
+
+
+def submit_worst_case_s(attempts: int = _SUBMIT_ATTEMPTS) -> float:
+    """The longest one submit POST can take, from this module's retry budget.
+
+    Every attempt may burn a full connect and read timeout, and every gap
+    between two attempts is a capped backoff plus jitter. Nothing here knows
+    about pricing, uploads or the result download: the provider adds those (see
+    ``providers.api_generation_worst_case_s``).
+    """
+    attempts = max(1, int(attempts))
+    return attempts * _ATTEMPT_TIMEOUT_S + (attempts - 1) * MAX_BACKOFF_S
+
+
+def poll_overhead_s(reads: int = 1, cancel_calls: int = 1) -> float:
+    """Seconds a poll can spend outside its ``timeout_s``.
+
+    Each status read is bounded by the poll deadline, but the read already in
+    flight when the deadline passes is not, and the one-attempt cancel that
+    follows a still-queued job is another full attempt.
+    """
+    return (max(0, int(reads)) + max(0, int(cancel_calls))) * _ATTEMPT_TIMEOUT_S
 
 
 def _job_id(body: dict[str, Any]) -> str:

@@ -48,10 +48,10 @@ def patch_api(monkeypatch, script):
 
     monkeypatch.setattr(providers, "HiggsfieldAPI", factory)
     monkeypatch.setattr(
-        providers, "save_url_image", lambda url, prefix="image": f"/cache/{prefix}.png"
+        providers, "save_url_image", lambda url, prefix="image", **_: f"/cache/{prefix}.png"
     )
     monkeypatch.setattr(
-        providers, "save_url_video", lambda url, prefix="video": f"/cache/{prefix}.mp4"
+        providers, "save_url_video", lambda url, prefix="video", **_: f"/cache/{prefix}.mp4"
     )
     return session
 
@@ -234,7 +234,7 @@ def test_the_cli_route_honours_an_explicit_id_under_auto(monkeypatch, getter):
             return {"status": "completed", "video": {"url": "https://cdn/cli.mp4"}}
 
     monkeypatch.setattr(providers, "HiggsfieldCLI", StubCLI)
-    monkeypatch.setattr(providers, "save_url_video", lambda url, prefix="video": "/cache/cli.mp4")
+    monkeypatch.setattr(providers, "save_url_video", lambda url, prefix="video", **_: "/cache/cli.mp4")
     monkeypatch.setattr(settings_mod.shutil, "which", lambda name: "/usr/bin/higgsfield")
     provider = providers.HiggsfieldVideoProvider(cli_settings(getter, video_model="auto"))
     result = provider.generate("waves", model="kling3_0", aspect_ratio="16:9")
