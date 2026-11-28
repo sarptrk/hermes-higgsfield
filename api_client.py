@@ -1007,15 +1007,20 @@ def _usd(value: Any) -> float | None:
 
 
 def cost_of(body: dict[str, Any]) -> float | None:
-    """The USD amount in an estimate (documented: ``{"usd": "0.094"}``) or job body."""
+    """The USD amount in an estimate (documented: ``{"usd": "0.094"}``) or job body.
+
+    A named price field that is present but unreadable — a dict, a list, a bool,
+    NaN, a negative number — makes the whole answer unreadable (``None``): never
+    skip it and read a cheaper field further down, or a cap would pass a job
+    whose price was hidden. Only the structural containers are searched.
+    """
     for key in ("usd", "cost_usd", "total_cost_usd", "cost", "total_cost", "price_usd", "price"):
         value = body.get(key)
         found = _usd(value)
         if found is not None:
             return found
-        if value is not None and not isinstance(value, dict):
-            # Present but unreadable (negative, NaN, a list, a boolean...): the
-            # whole answer is unreadable, never a cheaper figure further down.
+        if value is not None:
+            # Present but unreadable: fail closed.
             return None
     for key in ("estimate", "data", "result", "pricing"):
         nested = body.get(key)
