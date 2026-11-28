@@ -155,3 +155,84 @@ def test_a_malformed_usd_estimate_is_refused_under_a_cap(monkeypatch, getter, bo
 def test_a_plain_usd_estimate_still_prices():
     assert api_mod.cost_of({"usd": "0.094"}) == pytest.approx(0.094)
     assert api_mod.cost_of({"estimate": {"usd": 0}}) == 0.0
+
+
+# -- F4: model_params never duplicates a flag the runner owns ----------------
+
+WAIT_PAIRS = (
+    "--wait",
+    "--wait-timeout",
+    "--wait-interval",
+    "--json",
+)
+
+
+@pytest.mark.parametrize("flag", WAIT_PAIRS)
+def test_a_reserved_model_params_key_is_refused_at_settings_parse(flag, getter):
+    settings = PLUGIN.settings.Settings.load(
+        getter(
+            {
+                "auth_mode": "cli",
+                "model_params": {"gpt_image_2_5": {flag.lstrip("-"): "x"}},
+            }
+        ),
+        use_secret_scope=False,
+    )
+    assert flag in settings.model_params_error
+    assert "the plugin builds" in settings.model_params_error
+    assert "gpt_image_2_5" in settings.model_params_error
+
+
+def test_an_ordinary_model_params_key_is_still_allowed(getter):
+    settings = PLUGIN.settings.Settings.load(
+        getter(
+            {
+                "auth_mode": "cli",
+                "model_params": {"gpt_image_2_5": {"quality": "high", "mode": "pro"}},
+            }
+        ),
+        use_secret_scope=False,
+    )
+    assert settings.model_params_error == ""
+    assert settings.model_params["gpt_image_2_5"]["quality"] == "high"
+
+
+def test_a_reserved_model_params_entry_refuses_before_any_spawn(getter, monkeypatch):
+    values = {
+        "auth_mode": "cli",
+        "model_params": {"gpt_image_2_5": {"wait": "1h"}},
+    }
+
+    def no_spawn(*args, **kwargs):  # pragma: no cover - must not be reached
+        raise AssertionError("a spawn was attempted")
+
+    monkeypatch.setattr(cli_mod.subprocess, "run", no_spawn)
+    provider = providers.HiggsfieldImageProvider(getter(values))
+    result = provider.generate("x")
+    assert result["success"] is False
+    assert result["error_type"] == "invalid_input"
+    assert "--wait" in result["error"]
+
+
+def test_a_wait_flag_as_a_model_param_value_keeps_cost_equal_to_generate(getter):
+    """F4: a VALUE named like a flag must not be mistaken for the waiting tail."""
+    settings = PLUGIN.settings.Settings.load(
+        getter({"auth_mode": "cli", "model_params": {"gpt_image_2_5": {"style": "--wait-timeout"}}}),
+        use_secret_scope=False,
+    )
+    spec = settings.models("image")["gpt_image_2_5"]
+    cli = cli_mod.HiggsfieldCLI(binary="/bin/true", timeout_s=600)
+    argv = cli.generate_argv(
+        spec,
+        staging=cli_mod._Staging(None),
+        prompt="p",
+        aspect_ratio="1:1",
+        params=settings.model_params["gpt_image_2_5"],
+    )
+    cost = cli_mod._cost_argv(argv)
+    # Element for element: the cost argv is the generate argv with only the
+    # trailing wait block replaced by the JSON switch.
+    assert cost == [argv[0], "cost", *argv[2:-4], "--json"]
+    assert "--style" in cost and "--wait-timeout" in cost
+    assert cost.index("--style") < cost.index("--wait-timeout")
+

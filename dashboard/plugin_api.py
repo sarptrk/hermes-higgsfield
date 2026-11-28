@@ -259,6 +259,13 @@ def _parse_request(settings: Any, body: Any) -> _Request:
     image, video = pkg.catalog.IMAGE, pkg.catalog.VIDEO
     if not isinstance(body, dict):
         raise _Refusal(400, "invalid_input", "Expected a JSON object.")
+    if getattr(settings, "model_params_error", ""):
+        # F4: a duplicate flag makes the free price and the paid call disagree.
+        raise _Refusal(
+            409,
+            "invalid_input",
+            f"This plugin's model_params cannot be used: {settings.model_params_error}",
+        )
     kind = _text(body.get("kind") or image, 16).lower()
     if kind not in (image, video):
         raise _Refusal(400, "invalid_input", "kind must be 'image' or 'video'.")
@@ -883,6 +890,16 @@ def status_payload() -> tuple[int, dict[str, Any]]:
             "max_credits": settings.max_credits,
             "error": settings.cap_error,
         },
+        # A model_params key the runner owns is a refusal, not a warning; the
+        # pane shows it instead of pricing a request that could never be paid.
+        "model_params_error": settings.model_params_error,
+        # One paid generation at a time, plus the last outcome that cannot be
+        # known. No secrets, no signed URLs: the request id and the price only.
+        "in_flight": _in_flight_info(),
+        "unknown": _unknown_info(),
+        # The client must wait longer than this backend ever runs; it is
+        # derived from the route's own deadlines plus its price/I/O slack.
+        "generate_timeout_ms": _generate_timeout_ms(settings),
     }
 
 

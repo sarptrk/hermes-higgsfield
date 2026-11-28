@@ -27,6 +27,7 @@ from agent.secret_scope import UnscopedSecretError, get_secret_str
 
 from .auto import AUTO
 from .catalog import IMAGE, VIDEO, ModelSpec, catalog, default_model
+from .cli_runner import RESERVED_MODEL_PARAMS
 
 API_KEY_ENV = "HIGGSFIELD_API_KEY"
 DEFAULT_BINARY = "higgsfield"
@@ -91,6 +92,37 @@ def _as_dict(value: Any) -> dict[str, Any]:
     return dict(value) if isinstance(value, Mapping) else {}
 
 
+def _as_model_params(value: Any) -> tuple[dict[str, Any], str]:
+    """``model_params`` with a clear error for keys the CLI runner itself builds.
+
+    ``wait``, ``wait-timeout``, ``prompt``, ``image`` and friends already have a
+    first-class source; a ``model_params`` entry with the same name appends a
+    second flag, and a value that reads ``--wait-timeout`` can even unbalance the
+    free ``generate cost`` call against the paid one (F4). Refusing the config is
+    safer than sending a request nobody can predict, so the error names every
+    offending key and the paid paths refuse while it is set.
+    """
+    params = _as_dict(value)
+    problems: list[str] = []
+    for model_id, override in params.items():
+        if not isinstance(override, Mapping):
+            continue
+        for key in override:
+            name = str(key).strip().lstrip("-").replace("-", "_")
+            if name in RESERVED_MODEL_PARAMS:
+                problems.append(
+                    f"model_params.{model_id}.{key} sets `--{name.replace('_', '-')}`, "
+                    "which the plugin builds from the request itself"
+                )
+    if not problems:
+        return params, ""
+    return params, (
+        "; ".join(problems) + ". Remove those keys (use the prompt, model, aspect "
+        "ratio, resolution, duration, seed, negative_prompt and audio controls), "
+        "or the paid calls stay refused."
+    )
+
+
 #: Said wherever the CLI route is offered or chosen (catalog rule 11).
 CLI_LOGIN_SCOPE = (
     "The CLI login is host-wide: every Hermes profile on this machine shares it, "
@@ -126,6 +158,9 @@ class Settings:
     #: a negative number). The paid paths refuse while it is set: a cap that
     #: cannot be enforced is not the same as no cap.
     cap_error: str = ""
+    #: Set when ``model_params`` tries to set a flag the runner builds itself
+    #: (``wait``, ``prompt``, ...). The paid paths refuse while it is set.
+    model_params_error: str = ""
     #: Hermes' own ``image_gen.model`` / ``video_gen.model``. When the id belongs to
     #: the active route's catalog it beats the plugin setting (see resolve_model).
     host_image_model: str = ""
@@ -137,7 +172,7 @@ class Settings:
     def load(cls, get: Getter, *, use_secret_scope: bool = True) -> Settings:
         """Build from ``get``; the key also comes from the secret scope by default."""
         mode = str(get("auth_mode", "auto") or "auto").strip().lower()
-        raw_params = _as_dict(get("model_params", {}))
+        raw_params, params_error = _as_model_params(get("model_params", {}))
         # A forced CLI route never reads the key: the CLI bills the plan, and an
         # unexpected secret-scope failure must not break a route that needs none.
         if mode == "cli":
@@ -155,6 +190,7 @@ class Settings:
             max_cost_usd=max_cost_usd,
             max_credits=max_credits,
             cap_error="; ".join(error for error in (cost_error, credit_error) if error),
+            model_params_error=params_error,
             image_timeout_s=max(30.0, _as_float(get("image_timeout_s", 300.0), 300.0)),
             video_timeout_s=max(30.0, _as_float(get("video_timeout_s", 900.0), 900.0)),
             cli_timeout_s=max(60.0, _as_float(get("cli_timeout_s", 1200.0), 1200.0)),

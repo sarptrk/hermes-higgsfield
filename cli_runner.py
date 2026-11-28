@@ -92,6 +92,31 @@ _FIRST_CLASS_PARAMS = frozenset(
     {"prompt", "aspect_ratio", "resolution", "duration", "seed", "negative_prompt"}
 )
 
+#: Every flag name this runner (or the CLI's own blocking mode) owns. A
+#: ``model_params`` entry with one of these names would add a second, conflicting
+#: flag next to the one built here, or break the cost/generate argv equality, so
+#: ``Settings`` refuses such a config instead of sending it.
+RESERVED_MODEL_PARAMS = frozenset(
+    {
+        "model",
+        "prompt",
+        "aspect_ratio",
+        "resolution",
+        "duration",
+        "seed",
+        "negative_prompt",
+        "image",
+        "start_image",
+        "image_references",
+        "sound",
+        "generate_audio",
+        "wait",
+        "wait_timeout",
+        "wait_interval",
+        "json",
+    }
+)
+
 #: The CLI's flag parser turns a value that looks like a number into one, so a
 #: string param whose value is all digits ("768") arrives as a number and fails
 #: "should be string, got number". Such a value is never sent as a resolution.
@@ -765,25 +790,33 @@ def _cost_argv(argv: Sequence[str]) -> list[str]:
     """``generate create <id> ...`` -> the same call priced: ``generate cost ...``.
 
     ``generate cost`` takes the create arguments but must not wait for a job, so
-    the waiting block ``build_argv`` appends (``--wait``, ``--wait-timeout <s>``,
-    optionally ``--wait-interval <s>``) is dropped; ``--json`` stays.
-
-    Only that trailing block is touched. A prompt, negative prompt or param whose
-    *value* is ``--wait-timeout`` must not swallow the next flag: that would price
-    a different request (e.g. without ``--duration``) than the one submitted.
+    the exact waiting tail :meth:`HiggsfieldCLI.generate_argv` appends
+    (``--wait --wait-timeout <s> --json``) is dropped; ``--json`` stays. Only
+    that literal four-element tail is touched: matching on a *value* that happens
+    to read ``--wait-timeout`` would price a different request than the one
+    submitted (F4). If the tail is not the one this runner builds, the argv is
+    priced unchanged rather than guessed at.
     """
     words = [str(part) for part in argv]
     if len(words) > 1 and words[0] == "generate" and words[1] == "create":
         words[1] = "cost"
-    json_tail = bool(words) and words[-1] == "--json"
-    body = words[:-1] if json_tail else list(words)
-    end = len(body)
-    while end >= 2 and body[end - 2] in ("--wait-timeout", "--wait-interval"):
-        end -= 2
-    if end >= 1 and body[end - 1] == "--wait":
-        body = body[: end - 1]
-    # No ``--wait`` opening the block: nothing here is the waiting tail.
-    return body + ["--json"] if json_tail else body
+    if words[-1:] == ["--json"]:
+        # The waiting tail this runner builds: --wait --wait-timeout <s> --json.
+        if (
+            len(words) >= 5
+            and words[-4] == "--wait"
+            and words[-3] == "--wait-timeout"
+        ):
+            return words[:-4] + ["--json"]
+        # The CLI also accepts --wait-interval, so tolerate that exact tail.
+        if (
+            len(words) >= 7
+            and words[-6] == "--wait"
+            and words[-5] == "--wait-timeout"
+            and words[-3] == "--wait-interval"
+        ):
+            return words[:-6] + ["--json"]
+    return words
 
 
 #: Keys a ``generate cost`` answer may carry its credit figure under.

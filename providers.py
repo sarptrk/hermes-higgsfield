@@ -280,7 +280,17 @@ def _refuse_unreadable_cap(settings: Settings) -> None:
 
     A cap that cannot be enforced is not the same as no cap: the job would be
     submitted unpriced and uncapped. Checked before any client is built.
+
+    The same gate refuses a ``model_params`` entry that would duplicate a flag
+    the runner builds itself (F4): that request is not the one the free price
+    call described, so it must not be paid for.
     """
+    if settings.model_params_error:
+        raise HiggsfieldError(
+            f"Refusing to generate: {settings.model_params_error}.",
+            "invalid_input",
+            hint="Fix model_params in the plugin settings, then estimate again.",
+        )
     if settings.cap_error:
         raise HiggsfieldError(
             f"Refusing to generate: {settings.cap_error}.",
