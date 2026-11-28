@@ -52,3 +52,5 @@ On the API route, Wan 3.0 is the one video model with an audio switch: `audio=Tr
 is sent as `generate_audio`. The other API video models have no switch in the catalog — some
 produce sound by their own default, others are silent — so `video_model: auto` with audio picks
 Wan 3.0 when it fits and refuses otherwise instead of pretending.
+
+`auto` also skips models that failed live, and `auto explain` gives the reason. Right now that is `pixverse/v6/image-to-video` (see [Known limitations](design.md#known-limitations)). Pin it by id to use it anyway.
