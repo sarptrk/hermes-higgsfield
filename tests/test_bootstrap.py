@@ -14,6 +14,8 @@ import tomllib
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -108,12 +110,22 @@ _NO_HERMES = textwrap.dedent(
 )
 
 
+_CHILD_ENV = "HF_BOOTSTRAP_NO_HERMES_CHILD"
+
+
+@pytest.mark.skipif(
+    os.environ.get(_CHILD_ENV) == "1",
+    reason="this is the subprocess the parent test started",
+)
 def test_the_suite_skips_cleanly_without_hermes():
-    """Off-host: no HERMES_SRC, no installed Hermes -> every module skipped, no errors (review #2 SF7)."""
+    """Off-host: no HERMES_SRC, no installed Hermes -> every test skipped, no errors (review #2 SF7)."""
     env = {key: value for key, value in os.environ.items() if key not in ("HERMES_SRC", "HIGGSFIELD_API_KEY")}
+    # The full directory, including this file: before the conftest fix its seven
+    # tests errored on ``PLUGIN`` being ``None`` (exit 1) instead of skipping.
+    env[_CHILD_ENV] = "1"
     done = subprocess.run(
         [sys.executable, "-c", _NO_HERMES, str(ROOT / "tests"), "-q", "-rs", "-p", "no:cacheprovider",
-         "-o", "addopts=", f"--ignore={Path(__file__).resolve()}"],
+         "-o", "addopts="],
         capture_output=True, text=True, env=env, cwd=str(ROOT), timeout=120,
     )
     out = done.stdout + done.stderr
@@ -121,3 +133,4 @@ def test_the_suite_skips_cleanly_without_hermes():
     assert "skipped" in out, out[-3000:]
     assert "passed" not in out and "error" not in out.lower(), out[-3000:]
     assert "hermes-higgsfield tests need Hermes Agent" in out, out[-3000:]
+    assert "tests/test_bootstrap.py" in out, out[-3000:]
