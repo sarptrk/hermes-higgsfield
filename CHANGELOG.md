@@ -7,6 +7,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ## [Unreleased]
 
 - Release review fixes (2026-11-28):
+  - `scripts/live_smoke.py`: the CLI route now has a default 2-credit cap (like the API's $0.25) and prices with `cli_runner._cost_argv` instead of a private copy of the wait-tail stripper.
   - CLI route: a reference-download failure names the URL origin and the exception type, never `str(exc)`, so a signed CDN URL's query string cannot reach an error or a log.
   - CLI route: a `model_params` key that names a flag the runner builds itself (`wait`, `wait-timeout`, `json`, ...) is refused at settings parse and before any spawn, instead of silently adding a duplicate flag; a value literally named `--wait-timeout` no longer breaks the price/generate argv equality.
   - The desktop backend now runs one paid `/generate` at a time per process: a second click gets

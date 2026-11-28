@@ -256,3 +256,51 @@ def test_the_cli_download_error_redacts_a_signed_url(monkeypatch, tmp_path):
     assert "https://cdn.example.com" in message
     assert "ValueError" in message
 
+
+# -- F6: live_smoke's default CLI credit cap and shared argv helper ----------
+
+
+def test_live_smoke_defaults_a_cli_credit_cap():
+    from test_live_smoke import load_script
+
+    args = load_script().build_parser().parse_args(["--route", "cli"])
+    assert args.max_credits == 2.0
+    assert "default 2" in load_script().build_parser().format_help()
+
+
+def test_live_smoke_strips_the_wait_tail_with_the_runner_helper(monkeypatch):
+    from test_live_smoke import load_script
+
+    smoke = load_script()
+    calls = []
+
+    def fake_exec(self, args, timeout):
+        calls.append(list(args))
+        if list(args)[:2] == ["generate", "cost"]:
+            return 0, '{"credits": 1}', ""
+        return 0, '{"request_id": "r1"}', ""
+
+    monkeypatch.setattr(cli_mod.HiggsfieldCLI, "_exec", fake_exec)
+    smoke.install_cli_hooks(
+        PLUGIN,
+        smoke.Recorder(),
+        dry=False,
+        max_credits=2,
+        no_cost_probe=False,
+        estimate_only=False,
+    )
+    argv = [
+        "generate", "create", "gpt_image_2_5", "--prompt", "p",
+        "--style", "--wait-timeout", "extra",
+        "--wait", "--wait-timeout", "600s", "--json",
+    ]
+    class Dummy:
+        binary = "higgsfield"
+
+    cli_mod.HiggsfieldCLI._exec(Dummy(), argv, 600)
+    assert calls[0] == [
+        "generate", "cost", "gpt_image_2_5", "--prompt", "p",
+        "--style", "--wait-timeout", "extra", "--json",
+    ]
+    assert calls[1] == argv
+

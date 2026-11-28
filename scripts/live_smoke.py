@@ -39,8 +39,8 @@ pre-flight estimate (API) / ``generate cost`` (CLI) is the real guard:
 ``--max-usd`` (default 0.25) is checked before every paid API call: the script
 asks the estimate endpoint first and aborts when it is above the cap or unknown
 (``--allow-unknown-cost`` accepts unknown). The CLI prices in credits, not USD,
-so its cap is ``--max-credits`` (optional): ``generate cost`` runs first and its
-raw output is shown and logged either way.
+so its cap is ``--max-credits`` (default 2, ``0`` disables it): ``generate cost``
+runs first and its raw output is shown and logged either way.
 
 Log (``--log``, default ``<HERMES_HOME>/higgsfield-live-smoke.jsonl``): one JSON
 line per paid call with time, route, model, request id, estimate, result url and
@@ -248,7 +248,10 @@ def install_cli_hooks(plugin, rec: Recorder, *, dry: bool, max_credits: float | 
             raise DryRun(" ".join(entry["argv"]))
         is_create = args[:2] == ["generate", "create"]
         if is_create and not no_cost_probe:
-            cost_args = strip_wait_flags(["generate", "cost", *args[2:]])
+            # The runner's own stripper, so the priced argv and the paid argv can
+            # never disagree (F4/F6); importing the plugin module here is safe,
+            # it is already loaded.
+            cost_args = plugin.cli_runner._cost_argv(args)
             code, out, err = original(self, cost_args, 120.0)
             rec.estimate = {"argv": [self.binary, *cost_args], "exit": code, "stdout": out,
                             "stderr": err, "credits": parse_credits(out)}
@@ -258,7 +261,7 @@ def install_cli_hooks(plugin, rec: Recorder, *, dry: bool, max_credits: float | 
                     "(pass --no-cost-probe to skip the probe)"
                 )
             credits = rec.estimate["credits"]
-            if max_credits is not None and (credits is None or credits > max_credits):
+            if max_credits and (credits is None or credits > max_credits):
                 raise SpendAbort(
                     f"cost {credits!r} credits vs --max-credits {max_credits}: "
                     "above the cap or unparsable; not generating. Raw output is in the log."
@@ -273,22 +276,6 @@ def install_cli_hooks(plugin, rec: Recorder, *, dry: bool, max_credits: float | 
         return code, out, err
 
     cli._exec = _exec
-
-
-def strip_wait_flags(args: list[str]) -> list[str]:
-    """``generate cost`` prices a job; it must not wait for one."""
-    out: list[str] = []
-    skip = False
-    for arg in args:
-        if skip:
-            skip = False
-        elif arg == "--wait":
-            continue
-        elif arg in ("--wait-timeout", "--wait-interval"):
-            skip = True
-        else:
-            out.append(arg)
-    return out
 
 
 _CREDIT_KEYS = ("credits", "credit", "estimated_credits", "total_credits", "cost", "total", "price")
@@ -377,8 +364,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--model", help="model id for the chosen route (single --kind only)")
     parser.add_argument("--max-usd", type=float, default=0.25,
                         help="API route: abort when the estimate is above this (default 0.25)")
-    parser.add_argument("--max-credits", type=float, default=None,
-                        help="CLI route: abort when `generate cost` is above this many credits")
+    parser.add_argument("--max-credits", type=float, default=2.0,
+                        help="CLI route: abort when `generate cost` is above this many credits "
+                             "(default 2; 0 disables the cap, not the price probe)")
     parser.add_argument("--allow-unknown-cost", action="store_true",
                         help="API route: go ahead when the estimate endpoint returns no price")
     parser.add_argument("--no-cost-probe", action="store_true",
