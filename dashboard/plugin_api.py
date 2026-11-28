@@ -238,6 +238,11 @@ class _Refusal(Exception):
         self.hint = hint
 
 
+def _exc_kind(exc: BaseException) -> str:
+    """The exception's class only: a message can carry our own paths."""
+    return type(exc).__name__
+
+
 def _text(value: Any, limit: int = MAX_TEXT_CHARS) -> str:
     return str(value or "").strip()[:limit]
 
@@ -287,6 +292,16 @@ def _parse_request(settings: Any, body: Any) -> _Request:
             "invalid_input",
             f"The prompt is longer than {MAX_PROMPT_CHARS} characters.",
         )
+    try:
+        prompt.encode("utf-8")
+    except UnicodeEncodeError:
+        # A lone surrogate can never be uploaded, fingerprinted or sent: it is a
+        # client-side encoding bug, so it is bad input (400), never a 500.
+        raise _Refusal(
+            400,
+            "invalid_input",
+            "The prompt contains an unpaired surrogate character.",
+        ) from None
     models = _models(settings, kind)
     wanted = _text(body.get("model"), 200)
     if wanted and wanted.lower() != "auto" and wanted not in models:
@@ -922,8 +937,9 @@ def models_payload() -> tuple[int, dict[str, Any]]:
         try:
             catalog = _models(settings, kind)
         except Exception as exc:  # noqa: BLE001 - report, don't 500
+            log.warning("higgsfield: %s model list failed (%s)", kind, exc)
             return _error(
-                500, "provider_error", f"Could not read the {kind} model list: {exc}"
+                500, "provider_error", f"Could not read the {kind} model list ({_exc_kind(exc)}). See the plugin log."
             )
         # The id ``auto`` would run for this settings snapshot, from the same
         # provider resolution generation uses (S4). ``resolve_model`` answers
@@ -1009,7 +1025,8 @@ def estimate_payload(body: Any) -> tuple[int, dict[str, Any]]:
         return _error(502, exc.kind, exc.message, hint=exc.hint)
     except Exception as exc:  # noqa: BLE001 - the pane must show a message, not a 500 page
         log.warning("higgsfield: estimate crashed (%s)", type(exc).__name__)
-        return _error(502, "provider_error", f"The price check failed: {exc}")
+        log.warning("higgsfield: price check failed (%s)", exc)
+        return _error(502, "provider_error", f"The price check failed ({_exc_kind(exc)}). See the plugin log.")
     log.info(
         "higgsfield: estimate %s %s priced=%s",
         request.kind,
@@ -1044,8 +1061,8 @@ def generate_payload(body: Any) -> tuple[int, dict[str, Any]]:
     except _Refusal as refusal:
         return _error(refusal.status, refusal.kind, refusal.message, hint=refusal.hint)
     except Exception as exc:  # noqa: BLE001 - a bad body must not 500 the pane
-        log.warning("higgsfield: generate request rejected (%s)", type(exc).__name__)
-        return _error(400, "invalid_input", f"That request could not be read: {exc}")
+        log.warning("higgsfield: generate request rejected (%s)", exc)
+        return _error(400, "invalid_input", f"That request could not be read ({_exc_kind(exc)}).")
     token = _text(body.get("estimate_id"), 200) if isinstance(body, dict) else ""
     if not token:
         return _error(
@@ -1112,8 +1129,8 @@ def generate_payload(body: Any) -> tuple[int, dict[str, Any]]:
                 return _unknown_body(
                     request, record, str(getattr(exc, "request_id", "") or "")
                 )
-            log.warning("higgsfield: generate crashed (%s)", type(exc).__name__)
-            return _error(502, "provider_error", f"Generation failed: {exc}")
+            log.warning("higgsfield: generate crashed (%s)", exc)
+            return _error(502, "provider_error", f"Generation failed ({_exc_kind(exc)}). See the plugin log.")
     finally:
         _clear_in_flight()
         _GENERATION_LOCK.release()

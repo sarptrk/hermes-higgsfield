@@ -6,6 +6,22 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-11-28
+
+### Fixed
+
+- **Loopback hygiene from the security audit.** A prompt carrying an unpaired surrogate is now a
+  400 before it reaches `str.encode`, instead of an unhandled 500. The four "report, don't 500"
+  handlers no longer put the exception's own text in the HTTP body — the class name goes to the
+  page, the message goes to the log. A response larger than 8 MB is refused before it is parsed.
+
+### Added
+
+- `scripts/probe_idempotency.py`, a gated live probe for the money path. On 2026-11-28 it proved
+  what the offline suite cannot: a lost submit answer raises `outcome_unknown` while the server has
+  in fact created the job, and resubmitting with the same `Idempotency-Key` returns that same
+  `request_id` — one job, one charge. See [design](docs/design.md).
+
 ## [0.3.1] - 2026-11-28
 
 ### Fixed
@@ -303,7 +319,8 @@ Real key, four generations, $0.448 in total, all succeeded:
 - A discovered video model usually has no duration control (no duration enum in the schema, and the schema does not state the server's bounds), and a reference count with no rule in the schema is the plugin's assumption of 1.
 - Discovery is a 24-hour snapshot by default; `models --refresh` forces a new one and `model_cache_ttl_hours: 0` turns it off.
 
-[Unreleased]: https://github.com/sarptrk/hermes-higgsfield/compare/v0.3.1...HEAD
+[Unreleased]: https://github.com/sarptrk/hermes-higgsfield/compare/v0.3.2...HEAD
+[0.3.2]: https://github.com/sarptrk/hermes-higgsfield/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/sarptrk/hermes-higgsfield/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/sarptrk/hermes-higgsfield/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/sarptrk/hermes-higgsfield/releases/tag/v0.2.1

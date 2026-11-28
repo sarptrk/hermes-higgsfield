@@ -963,9 +963,34 @@ def _origin(url: str) -> str:
 
 # -- response parsing -------------------------------------------------------
 
+#: A generation answer is a few kilobytes; anything near this is not one. The peer
+#: is the vendor, so this guards against a broken or hostile proxy in front of it
+#: rather than against a user — but an unbounded body is parsed by nobody's leave.
+_MAX_RESPONSE_BYTES = 8 * 1024 * 1024
+
+
+def _check_response_size(response: requests.Response) -> None:
+    """Refuse a body that is too large to be an answer, before it is parsed."""
+    declared = str(getattr(response, "headers", {}).get("Content-Length") or "").strip()
+    if declared.isdigit() and int(declared) > _MAX_RESPONSE_BYTES:
+        size = int(declared) // (1024 * 1024)
+        raise HiggsfieldError(
+            f"Higgsfield returned a {size} MB response, which is not an answer. "
+            "Check the endpoint in the plugin settings.",
+            "invalid_response",
+        )
+    content = getattr(response, "content", b"") or b""
+    if len(content) > _MAX_RESPONSE_BYTES:
+        raise HiggsfieldError(
+            f"Higgsfield returned a {len(content) // (1024 * 1024)} MB response, which is not "
+            "an answer. Check the endpoint in the plugin settings.",
+            "invalid_response",
+        )
+
 
 def _payload(response: requests.Response, method: str = "") -> dict[str, Any]:
     """JSON body, ``{}`` for an empty 2xx, or an ``invalid_response`` error."""
+    _check_response_size(response)
     if not response.content:
         return {}
     try:
@@ -1025,6 +1050,7 @@ def _error_fields(body: Any) -> tuple[str, str, float | None]:
 
 def _error_from_response(response: requests.Response, method: str = "") -> HiggsfieldError:
     """Map a 4xx/5xx to our error vocabulary, keeping ``Retry-After``."""
+    _check_response_size(response)
     try:
         body = response.json()
     except ValueError:

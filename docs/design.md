@@ -95,6 +95,17 @@ bug (`modelRows`) that blanked the page.
 - **`model_params` is not validated.** Entries are sent as given. A flag the model does not accept is rejected by the service or the CLI.
 - **The API catalog is a checked subset.** 35 models, each checked against its page on Higgsfield's docs; the docs list more paths than this plugin exposes.
 
+### Verified live on 2026-11-28
+
+`scripts/probe_idempotency.py` settled the two money-path claims the offline suite
+cannot: a submit whose answer is lost (the real POST sent, the body never read)
+raised `outcome_unknown` as designed, the server really had created the job
+(`request_id 01a220f1-…`, `queued`), and resubmitting the same payload with the
+same `Idempotency-Key` returned that same `request_id` rather than a second job.
+The job was then canceled from the trusted `cancel_url` while still queued. One
+job, one charge: the retry that the pane asks the user to confirm cannot bill
+twice.
+
 ## Roadmap
 
 - **MCP mode as a third route.** Blocked upstream: direct Higgsfield MCP auth fails in Hermes ([#82416](https://github.com/NousResearch/hermes-agent/issues/82416)).

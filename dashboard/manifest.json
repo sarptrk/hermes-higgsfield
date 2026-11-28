@@ -2,7 +2,7 @@
   "name": "higgsfield",
   "label": "Higgsfield",
   "description": "Backend for the Higgsfield desktop pane: readiness, models, price estimates and generation under the plugin's own cost caps.",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "tab": {
     "hidden": true
   },
