@@ -51,6 +51,33 @@ MAX_REFERENCE_BYTES = 64 * 1024 * 1024
 _TRIAL_MARKERS = ("only_mcp_usage_on_trial",)
 _TIMEOUT_MARKERS = ("timed out", "timeout", "deadline exceeded")
 
+#: The only ``generate create`` failure kinds that prove no billable job exists.
+#: Everything else — an unrecognized nonzero exit, a lost connection, the CLI's
+#: own ``--wait`` giving up — may have submitted before it died, so it is an
+#: unknown outcome (the dashboard's hard stop). Two groups:
+#: * refused before admission, so nothing was created: no login/workspace
+#:   (``auth_required``, ``workspace_missing``), a locally refused argument
+#:   (``invalid_input``), a cap the plugin applied itself (``cost_limit``), a
+#:   full queue or a free trial/plan restriction that answered instead of
+#:   accepting (``account_queue_full``, ``plan_required``), no credits
+#:   (``insufficient_balance``);
+#: * a terminal state Higgsfield does not charge for: a refused prompt
+#:   (``content_policy`` / ``nsfw``) or a canceled job (``canceled``).
+_CLI_NO_JOB_KINDS = frozenset(
+    {
+        "auth_required",
+        "workspace_missing",
+        "invalid_input",
+        "cost_limit",
+        "account_queue_full",
+        "plan_required",
+        "insufficient_balance",
+        "content_policy",
+        "nsfw",
+        "canceled",
+    }
+)
+
 #: The only environment a child process needs; everything else (including every
 #: ``*_KEY``/``*_TOKEN``/``*_SECRET`` and ``HIGGSFIELD_API_KEY``) is withheld from
 #: a third-party binary.
@@ -341,9 +368,19 @@ class HiggsfieldCLI:
             staging.cleanup()
         if code != 0:
             error = _failure_from_output(code, out, err)
-            if error.kind == "timeout":
-                # The CLI's own wait gave up after a successful submit: no cancel.
+            if error.kind not in _CLI_NO_JOB_KINDS:
+                # The child may have submitted before it died: the CLI's own
+                # --wait timing out, a lost connection, a crash with output we
+                # do not recognize. Never "nothing happened" (G2).
                 error.outcome_unknown = True
+                error.message += (
+                    " The job may have been created before the CLI failed, so it "
+                    "may still finish and be billed."
+                )
+                error.hint = (
+                    "Do not resubmit until you have checked the job in the "
+                    "Higgsfield dashboard."
+                )
             raise error
         try:
             return _parse_job(out, err)
