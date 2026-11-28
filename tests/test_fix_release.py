@@ -304,3 +304,67 @@ def test_live_smoke_strips_the_wait_tail_with_the_runner_helper(monkeypatch):
     ]
     assert calls[1] == argv
 
+
+# -- M1: a cap drops and keeps walking, and says what it skipped -------------
+
+auto_mod = PLUGIN.auto
+catalog_mod = PLUGIN.catalog
+
+
+def test_a_cap_pick_names_every_skipped_model_and_its_price():
+    choice = auto_mod.choose(
+        catalog_mod.IMAGE, None, catalog_mod.API_IMAGE_MODELS, cap_usd=0.1
+    )
+    assert choice.model_id
+    assert choice.refused_kind == ""
+    assert "skipped over your $0.10 cap" in choice.reason
+    assert "recraft/v4.1/pro/text-to-image ($0.21)" in choice.reason
+    assert choice.model_id != "recraft/v4.1/pro/text-to-image"
+
+
+def test_a_credit_cap_pick_names_skipped_models_in_credits():
+    choice = auto_mod.choose(
+        catalog_mod.IMAGE, None, catalog_mod.CLI_IMAGE_MODELS, cap_credits=1.0
+    )
+    assert choice.model_id
+    assert "skipped over your 1-credit cap" in choice.reason
+    assert "credits" in choice.reason
+
+
+def test_auto_explain_prints_the_same_skipped_models():
+    from test_auto_commands import explain
+
+    text = explain("image", max_cost_usd=0.1)
+    assert "skipped over your $0.10 cap" in text
+    assert "recraft/v4.1/pro/text-to-image ($0.21)" in text
+
+
+@pytest.mark.parametrize("raw", ["", "   ", "not documented", " NOT DOCUMENTED "])
+def test_a_spelled_out_absent_price_is_parsed_as_missing(raw):
+    import dataclasses
+
+    spec = dataclasses.replace(
+        catalog_mod.API_IMAGE_MODELS["alibaba/qwen-image-3/edit"], price=raw
+    )
+    price = auto_mod.price_of(spec)
+    assert price.value is None
+    assert price.text == "no documented price"
+
+
+def test_a_spelled_out_absent_price_is_never_treated_as_free():
+    import dataclasses
+
+    spec = dataclasses.replace(
+        catalog_mod.API_IMAGE_MODELS["alibaba/qwen-image-3/edit"],
+        price="Not Documented",
+    )
+    choice = auto_mod.choose(
+        catalog_mod.IMAGE,
+        auto_mod.Requirements(needs_reference=True),
+        {spec.id: spec},
+        cap_usd=0.5,
+    )
+    assert choice.model_id == ""
+    assert choice.refused_kind == "cost_limit"
+    assert "not documented" in choice.refused
+

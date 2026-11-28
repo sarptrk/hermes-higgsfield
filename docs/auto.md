@@ -25,9 +25,12 @@ prints.
    `max_credits`, and neither reads the other's cap. On the CLI route a candidate whose credit
    price for this request is unknown or above `max_credits` is dropped. On the API route only a
    candidate whose lowest documented USD price is above `max_cost_usd` is dropped; unknown and
-   range-spanning prices stay, and the live `/estimate` before submitting decides. A pick over
-   the cap is **refused** and the refusal names the cheapest qualifying alternative — it never
-   silently downgrades to fit.
+   range-spanning prices stay, and the live `/estimate` before submitting decides. The walk then
+   continues to the best model that still fits under the cap: over-cap candidates are dropped,
+   never silently sent. The pick's reason names every model the cap ruled out and its price
+   (for example `skipped over your $0.10 cap: recraft/v4.1/pro/text-to-image ($0.21)`), in the
+   route's own unit. Only when nothing fits is the answer a refusal, naming the model the walk
+   would have picked and the cheapest qualifying alternative; the cap itself is never exceeded.
 
 The choice is made offline from the catalog already in hand: no extra network call, no model
 round-trip, and the same request always picks the same model. Under `auto` the host is told the

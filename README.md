@@ -4,7 +4,7 @@
 
 [![License: MIT](assets/badges/license.svg)](LICENSE) [![Python 3.14](assets/badges/python.svg)](docs/setup.md#before-you-start) [![Hermes >=0.23.4](assets/badges/hermes.svg)](https://github.com/NousResearch/hermes-agent) [![Version 0.2.1](assets/badges/version.svg)](CHANGELOG.md) [![Status: beta](assets/badges/status.svg)](docs/design.md#status)
 
-A Higgsfield backend for Hermes' native `image_generate` and `video_generate` tools. It adds no new tools: the agent calls the tools it already has, and Higgsfield runs the generation. Two routes: the Cloud API (prepaid USD, API key) or the official `higgsfield` CLI (plan credits). `auto` picks a model per request, and cost caps on both routes refuse a generation before it is billed.
+A Higgsfield backend for Hermes' native `image_generate` and `video_generate` tools. It adds no new tools: the agent calls the tools it already has, and Higgsfield runs the generation. Two routes: the Cloud API (prepaid USD, API key) or the official `higgsfield` CLI (plan credits). `auto` picks a model per request, and cost caps bound every generation: an over-cap model is skipped for a cheaper one that fits, and nothing is billed unless the priced request fits under the cap.
 
 What you get:
 
@@ -76,7 +76,7 @@ A model is a setting, not a per-request argument. `hermes higgsfield model image
 
 Every generation is billed: to the API wallet in USD in API mode, to your plan credits in CLI mode. Hermes asks for no approval, and a run that times out locally may still finish and be billed. The plugin never re-sends a submit whose answer it did not see.
 
-`max_cost_usd` (API) and `max_credits` (CLI) refuse a generation before anything is uploaded, submitted or created, and fail closed when a price cannot be read. Both are off by default.
+`max_cost_usd` (API) and `max_credits` (CLI) never let a generation be submitted above the cap: an over-cap model is skipped under `auto`, and otherwise the generation is refused before anything is uploaded, submitted or created. Both fail closed when a price cannot be read, and both are off by default.
 
 ```sh
 hermes config set plugins.entries.higgsfield.settings.max_cost_usd 0.50

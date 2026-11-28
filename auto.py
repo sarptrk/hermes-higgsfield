@@ -17,11 +17,14 @@ The rules are deliberately plain:
   rung's price and speed in a comment. ``quality='standard'`` walks the ladder
   forward, ``quality='high'`` backward. Ties break on the model id, so dict
   order never leaks into the answer.
-* **Caps refuse, they do not downgrade.** If the pick's documented price is over
-  a cap, the answer is a refusal naming the cheapest qualifying alternative and
-  its price. A price the catalog does not document is reported as unknown; it is
-  never treated as free, and under a cap an unknown price is a refusal because
-  the cap cannot be verified.
+* **Caps drop, then keep walking.** A candidate whose price the active route's
+  cap cannot stand behind is dropped with a reason, and the walk continues to the
+  best model that fits under the cap. The pick's reason names the dropped models
+  and their prices, so the choice is never a silent downgrade. Only when nothing
+  fits is the answer a refusal, naming the model the walk would have picked and
+  the cheapest alternative. On the CLI route an unknown price is dropped under a
+  cap (the cap cannot be verified); on the API route the provider's live estimate
+  has the final word (D-CAP-3/D-CAP-4).
 """
 
 from __future__ import annotations
@@ -243,7 +246,9 @@ def price_of(spec: ModelSpec, duration_s: int | None = None) -> Price:
     :func:`assumed_duration`); a clip price only answers for its own duration.
     """
     raw = (spec.price or "").strip()
-    if not raw:
+    # A catalog entry may spell the absence out (`alibaba/qwen-image-3/edit` does
+    # upstream). It is the same as no price at all, never a parsable one.
+    if not raw or raw.casefold() == "not documented":
         return Price(None, "", "no documented price")
 
     credits = _CREDITS_RE.search(raw)
@@ -552,6 +557,39 @@ def _cap_drop_reason(
     return ""
 
 
+def _cap_label(cap_name: str, cap: float) -> str:
+    """The cap in the route's own unit: ``$0.10`` or ``0.58-credit``."""
+    if cap_name == "max_cost_usd":
+        return _money(cap)
+    return f"{cap:g}-credit"
+
+
+def _skipped_sentence(
+    cap_reasons: Mapping[str, str],
+    kept: list[ModelSpec],
+    req: Requirements,
+    rank_of: Mapping[str, int],
+    ladder_len: int,
+    quality: str,
+    cap_name: str,
+    cap: float,
+) -> str:
+    """Name every model the cap ruled out, with its price (M1).
+
+    A downgrade the user cannot see is the failure mode a cap must not have: the
+    pick's reason says which models were skipped and what they cost.
+    """
+    if not cap_reasons:
+        return ""
+    order = _walking_order(
+        [spec for spec in kept if spec.id in cap_reasons], req, rank_of, ladder_len, quality
+    )
+    named = ", ".join(
+        f"{spec.id} ({price_of(spec, req.duration_s).text})" for spec in order
+    )
+    return f"; skipped over your {_cap_label(cap_name, cap)} cap: {named}"
+
+
 def choose(
     kind: str,
     requirements: Requirements | Mapping[str, Any] | None,
@@ -660,6 +698,9 @@ def choose(
         f"{pick.id} is the {word} of {len(affordable)} qualifying {kind} model"
         f"{'s' if len(affordable) != 1 else ''}{unranked} ({price.text})"
     )
+    skipped = _skipped_sentence(
+        cap_reasons, kept, req, rank_of, len(ladder), quality, cap_name, cap
+    )
 
     if price.value is None:
         if cap_name:
@@ -671,7 +712,7 @@ def choose(
         else:
             # No cap to check: keep the pick, but say plainly that its price is unknown.
             reason += "; its price is unknown, so the total is not"
-        return Choice(pick.id, reason, tuple(rows))
+        return Choice(pick.id, reason + skipped, tuple(rows))
 
     if cap_name and price.currency == ("usd" if cap_name == "max_cost_usd" else "credits"):
         if price.value is not None and price.value > cap and price.low is not None:
@@ -683,4 +724,4 @@ def choose(
             )
         else:
             reason += f", under {cap_name} {cap:g}"
-    return Choice(pick.id, reason, tuple(rows))
+    return Choice(pick.id, reason + skipped, tuple(rows))
