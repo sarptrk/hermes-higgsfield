@@ -147,7 +147,10 @@ def test_an_unfetchable_url_is_an_invalid_input_not_a_spawn(monkeypatch):
             image_url="http://169.254.169.254/latest",
         )
     assert caught.value.kind == "invalid_input"
-    assert "SSRF" in caught.value.message
+    # F5: the message names the origin and the exception type, never str(exc)
+    # (which can quote a signed URL's query string).
+    assert "http://169.254.169.254" in caught.value.message
+    assert "ValueError" in caught.value.message
     assert recorder.calls == []
 
 

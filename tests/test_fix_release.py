@@ -236,3 +236,23 @@ def test_a_wait_flag_as_a_model_param_value_keeps_cost_equal_to_generate(getter)
     assert "--style" in cost and "--wait-timeout" in cost
     assert cost.index("--style") < cost.index("--wait-timeout")
 
+
+# -- F5: the CLI download error never quotes a signed query ------------------
+
+
+def test_the_cli_download_error_redacts_a_signed_url(monkeypatch, tmp_path):
+    secret = "https://cdn.example.com/ref.png?X-Amz-Signature=TOP-SECRET&X-Amz-Credential=abc"
+
+    def refuse(*args, **kwargs):
+        raise ValueError(f"HTTP 403 for {secret}")
+
+    monkeypatch.setattr("agent.image_gen_provider.save_url_image", refuse)
+    staging = cli_mod._Staging(str(tmp_path))
+    with pytest.raises(errors_mod.HiggsfieldError) as caught:
+        staging.materialise(secret, 0)
+    message = caught.value.message
+    assert "TOP-SECRET" not in message
+    assert "X-Amz" not in message and "?" not in message
+    assert "https://cdn.example.com" in message
+    assert "ValueError" in message
+

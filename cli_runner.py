@@ -25,6 +25,7 @@ import tempfile
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, NamedTuple
+from urllib.parse import urlsplit
 
 from .catalog import IMAGE, ModelSpec
 from .errors import HiggsfieldError
@@ -553,6 +554,20 @@ class HiggsfieldCLI:
         return flags
 
 
+def _origin(url: str) -> str:
+    """``scheme://host[:port]`` of ``url`` for messages; never the path or query.
+
+    Duplicated from :mod:`api_client` on purpose: this route never imports the
+    HTTP client (and with it ``requests``), and an error message that quotes a
+    signed URL's query string would leak the signature.
+    """
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return "an unparseable URL"
+    return f"{parts.scheme}://{parts.netloc}" if parts.netloc else "an unknown host"
+
+
 class _Staging:
     """Turns every reference into something ``generate create`` accepts, then cleans up.
 
@@ -615,8 +630,11 @@ class _Staging:
             shutil.copyfile(cached, target)
             cached.unlink(missing_ok=True)
         except Exception as exc:  # noqa: BLE001 - SSRF block, HTTP, size and disk errors alike
+            # The URL may be a signed CDN link: its query string is a credential.
+            # Report only the origin and the exception type, never str(exc).
             raise HiggsfieldError(
-                f"Could not download the reference image: {exc}",
+                f"Could not download the reference image from {_origin(url)} "
+                f"({type(exc).__name__}).",
                 "invalid_input",
                 hint="The CLI cannot read URLs itself; use a reachable public image "
                 "URL, a local file or a data: URI.",

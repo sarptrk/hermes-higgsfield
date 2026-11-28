@@ -7,6 +7,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ## [Unreleased]
 
 - Release review fixes (2026-11-28):
+  - CLI route: a reference-download failure names the URL origin and the exception type, never `str(exc)`, so a signed CDN URL's query string cannot reach an error or a log.
   - CLI route: a `model_params` key that names a flag the runner builds itself (`wait`, `wait-timeout`, `json`, ...) is refused at settings parse and before any spawn, instead of silently adding a duplicate flag; a value literally named `--wait-timeout` no longer breaks the price/generate argv equality.
   - The desktop backend now runs one paid `/generate` at a time per process: a second click gets
     HTTP 409 `generation_in_progress`, naming the model and start time, until the first finishes.
