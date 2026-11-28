@@ -737,23 +737,25 @@ def _cost_argv(argv: Sequence[str]) -> list[str]:
     """``generate create <id> ...`` -> the same call priced: ``generate cost ...``.
 
     ``generate cost`` takes the create arguments but must not wait for a job, so
-    ``--wait`` and its duration are dropped; ``--json`` stays.
+    the waiting block ``build_argv`` appends (``--wait``, ``--wait-timeout <s>``,
+    optionally ``--wait-interval <s>``) is dropped; ``--json`` stays.
+
+    Only that trailing block is touched. A prompt, negative prompt or param whose
+    *value* is ``--wait-timeout`` must not swallow the next flag: that would price
+    a different request (e.g. without ``--duration``) than the one submitted.
     """
     words = [str(part) for part in argv]
     if len(words) > 1 and words[0] == "generate" and words[1] == "create":
         words[1] = "cost"
-    out: list[str] = []
-    skip = False
-    for word in words:
-        if skip:
-            skip = False
-        elif word == "--wait":
-            continue
-        elif word in ("--wait-timeout", "--wait-interval"):
-            skip = True
-        else:
-            out.append(word)
-    return out
+    json_tail = bool(words) and words[-1] == "--json"
+    body = words[:-1] if json_tail else list(words)
+    end = len(body)
+    while end >= 2 and body[end - 2] in ("--wait-timeout", "--wait-interval"):
+        end -= 2
+    if end >= 1 and body[end - 1] == "--wait":
+        body = body[: end - 1]
+    # No ``--wait`` opening the block: nothing here is the waiting tail.
+    return body + ["--json"] if json_tail else body
 
 
 #: Keys a ``generate cost`` answer may carry its credit figure under.

@@ -66,7 +66,8 @@ shim spawns the vendor binary as a child, so the group is what has to die).
   over HTTPS: submit, status poll, cost estimate, and
   `POST /files/generate-upload-url` for a local or `data:` reference image.
 - **Upload** goes to the presigned URL Higgsfield returns from that request,
-  with no Higgsfield credential attached.
+  with no Higgsfield credential attached, over `https` only and without
+  following redirects.
 - **Result download** follows the URL Higgsfield returns for the finished job,
   on whichever host that URL names, without the key.
 - **CLI route:** the `higgsfield` binary talks to Higgsfield's own endpoints

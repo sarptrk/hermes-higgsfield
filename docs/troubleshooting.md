@@ -22,7 +22,7 @@ Every error the plugin raises carries a stable `error_type`; the one-line fix fo
 | `request_not_found` (404 on a status poll) | The request id or status URL is unknown or no longer kept | Check the job in the Higgsfield dashboard before submitting again |
 | `api_error` (405) | The plugin called an endpoint that does not take that method. This is a wrong endpoint, not a missing model | Update the plugin; report the model id and route |
 | `api_error` (other) | 409, 5xx, network failure, failed upload, or an unrecognised CLI failure. Non-JSON error bodies are shown as a text slice (300 characters) | Retry; for the CLI, run the same command in a terminal. A submit that answered 408, 500, 502 or 504, timed out while reading the answer, or lost the connection after sending is never re-sent: check the dashboard first |
-| `invalid_response` | The job completed without a file URL, or the CLI printed no parseable JSON | Check the job in the dashboard |
+| `invalid_response` | The job completed without a file URL, the CLI printed no parseable JSON, or a submit was answered without a job to follow | Check the job in the dashboard before retrying: an unreadable submit answer may still have created a job |
 | `provider_error` / `canceled` | The job ended `failed` / `canceled` on Higgsfield's side | Retry, or try another model |
 | `missing_dependency` | The CLI binary could not be run | `npm install -g @higgsfield/cli`, or set `cli_path` to the absolute path |
 | Plugin installed but nothing changes | Not enabled, or Hermes not restarted | `hermes plugins enable higgsfield`, restart; `hermes plugins list` shows the state |

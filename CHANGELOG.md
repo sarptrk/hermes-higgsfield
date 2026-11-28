@@ -6,6 +6,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+- Security review fixes (static audit, 2026-11-28):
+  - CLI route: the cost check now drops only the trailing `--wait` block, so a prompt or negative
+    prompt that is literally `--wait-timeout` can no longer make `generate cost` price a request
+    without the next flag (e.g. `--duration`) while `generate create` submits it.
+  - API route: a 2xx submit whose answer cannot be read or carries no job to follow is reported as
+    "may have been accepted, check the dashboard" instead of a plain error, so it is not retried
+    into a second charge.
+  - A rejected presigned upload raised `TypeError` (an unsupported `status=` argument); it is a
+    normal `api_error` now. Uploads refuse a non-`https` URL and no longer follow redirects.
 - The desktop half is a full page (`Higgsfield` in the sidebar, `/higgsfield`) instead of a 340 px
   right-pane tab: four stat cards (route, cap per generation, image and video model counts with the
   auto pick) lead, the generate form follows. The palette command now opens the page with

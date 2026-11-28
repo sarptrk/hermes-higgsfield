@@ -306,7 +306,14 @@ class HiggsfieldAPI:
                 )
             else:
                 if response.status_code < 400:
-                    return _payload(response, method)
+                    try:
+                        return _payload(response, method)
+                    except HiggsfieldError as exc:
+                        if submit:
+                            raise self._uncertain_submit(
+                                "its answer could not be read", "invalid_response"
+                            ) from exc
+                        raise
                 failure = self._redact(_error_from_response(response, method))
                 if failure.kind in _NO_RETRY_KINDS:
                     raise failure
@@ -363,10 +370,18 @@ class HiggsfieldAPI:
         """``POST /<model_path>`` → the job envelope (``request_id``, ``status_url``)."""
         key = idempotency_key or str(uuid.uuid4())
         job = self._send("POST", model_path, body=payload, idempotency_key=key, submit=True)
-        if not isinstance(job, dict):
-            raise HiggsfieldError(
-                "Higgsfield returned an unexpected submit response.", "invalid_response"
+        # A 2xx we cannot turn into a pollable job may still have created (and
+        # billed) one: say so, like the other ambiguous outcomes, never "retry".
+        if not isinstance(job, dict) or not job:
+            raise self._uncertain_submit(
+                "its answer carried no job to follow", "invalid_response"
             )
+        try:
+            self.status_target(job)
+        except HiggsfieldError as exc:
+            raise self._uncertain_submit(
+                "its answer gave no way to follow the job", "invalid_response"
+            ) from exc
         return job
 
     def poll(self, status_url: str, *, timeout_s: float, kind: str) -> dict[str, Any]:
@@ -480,6 +495,14 @@ class HiggsfieldAPI:
             raise HiggsfieldError(
                 "Higgsfield did not return an upload URL.", "invalid_response"
             )
+        if urlsplit(upload_url).scheme.lower() != "https":
+            # Presigned hosts differ from the API host by design, so only the
+            # scheme is pinned: the file never travels in cleartext.
+            raise HiggsfieldError(
+                f"Higgsfield named a non-https upload URL ({_origin(upload_url)}); "
+                "the file was not sent.",
+                "invalid_response",
+            )
         headers = ticket.get("upload_headers")
         upload_headers = (
             {str(k): str(v) for k, v in headers.items()}
@@ -492,6 +515,7 @@ class HiggsfieldAPI:
                 data=raw,
                 headers=upload_headers,
                 timeout=self.timeout,
+                allow_redirects=False,
             )
         except requests.RequestException as exc:
             # The presigned URL carries a signature in its query string; use its
@@ -504,10 +528,10 @@ class HiggsfieldAPI:
                     hint="Retry the generation.",
                 )
             ) from exc
-        if put.status_code >= 400:
+        if put.status_code >= 300:  # redirects are not followed: a 3xx did not store it
             raise HiggsfieldError(
                 f"Uploading {filename} failed (HTTP {put.status_code}).", "api_error",
-                status=put.status_code, hint="Retry the generation.",
+                hint="Retry the generation.",
             )
         if not public_url:
             raise HiggsfieldError(
