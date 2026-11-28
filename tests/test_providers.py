@@ -574,23 +574,51 @@ def test_list_models_publishes_the_documented_price(getter):
     api = {"auth_mode": "api", "api_key": "k:s"}
     api_images = rows(providers.HiggsfieldImageProvider, api)
     assert api_images["higgsfield-ai/soul/standard"]["price"] == "$0.094"
-    # No live price was recorded for this path: an empty field, not an invented one.
-    assert "price" not in api_images["alibaba/qwen-image-3/edit"]
+    # No live price was recorded for this path: the cell says so, never a guess.
+    assert api_images["alibaba/qwen-image-3/edit"]["price"] == "not documented"
 
     api_videos = rows(providers.HiggsfieldVideoProvider, api)
     assert api_videos["minimax/hailuo-2.3/standard/text-to-video"]["price"] == "$0.28 (6 s)"
 
 
+@pytest.mark.parametrize(
+    "provider_cls, route",
+    [
+        (providers.HiggsfieldImageProvider, "cli"),
+        (providers.HiggsfieldImageProvider, "api"),
+        (providers.HiggsfieldVideoProvider, "cli"),
+        (providers.HiggsfieldVideoProvider, "api"),
+    ],
+)
+def test_every_listed_model_row_carries_a_price(getter, provider_cls, route):
+    """``hermes tools`` prints ``row["price"]`` in its Price column (D1).
+
+    A missing key renders as a blank cell in the host picker, so every row the
+    provider publishes, on both routes, has to carry a non-empty string; a model
+    whose price was never recorded says ``not documented`` instead.
+    """
+    values = {"auth_mode": route}
+    if route == "api":
+        values["api_key"] = "k:s"
+    rows = provider_cls(getter(values)).list_models()
+    assert rows
+    missing = [row["id"] for row in rows if not str(row.get("price", "")).strip()]
+    assert missing == []
+
+
 def test_every_price_is_documented_or_empty():
-    """No invented prices: every non-empty price is a credit count or a USD figure."""
+    """No invented prices: every non-empty price is a credit count, USD or a sentinel."""
     for route in ("cli", "api"):
         for kind in (catalog.IMAGE, catalog.VIDEO):
             for spec in catalog.catalog(route, kind).values():
                 price = spec.price
                 if not price:
                     continue
-                assert price.startswith("$") or price.endswith("credit") or price.endswith(
-                    "credits"
+                assert (
+                    price.startswith("$")
+                    or price.endswith("credit")
+                    or price.endswith("credits")
+                    or price == "not documented"
                 ), (route, kind, spec.id, price)
 
 

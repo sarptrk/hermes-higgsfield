@@ -25,7 +25,7 @@ v0.2.1, beta. The **API route** was run against the live service on 2026-11-27. 
 
 ## Tested against the live service
 
-Real API key, real money, 2026-11-27, four generations, **$0.448** in total; every call succeeded. One API credit was $0.0625 in these estimates. Response shapes (`images[].url`, `video.url`) and polling (`GET /requests/<id>/status`: `queued`, `in_progress`, `completed`) matched what the plugin parses.
+Real API key, real money, 2026-11-27, five generations, **$0.542** in total; every call succeeded. One API credit was $0.0625 in these estimates. Response shapes (`images[].url`, `video.url`) and polling (`GET /requests/<id>/status`: `queued`, `in_progress`, `completed`) matched what the plugin parses.
 
 | # | Model | Request | Estimate | Time | Result |
 |---|---|---|---|---|---|
@@ -33,6 +33,7 @@ Real API key, real money, 2026-11-27, four generations, **$0.448** in total; eve
 | 2 | `minimax/hailuo-2.3/standard/image-to-video` | 6 s, from image 1 (local file, uploaded) | $0.280 (4.48 credits) | 114 s | 1356x768 h264, 24 fps |
 | 3 | `higgsfield-ai/soul/v2/standard` | 16:9 image | $0.004 (0.05 credits) | 23 s | 1696x960 (works live although absent from the published openapi) |
 | 4 | `xai/grok-imagine-image-2.0` | reference edit of image 1 (`image_urls`) | $0.070 (1.12 credits) | 33 s | 1280x720 JPG, followed the source composition |
+| 5 | `higgsfield-ai/soul/standard` | 1:1 image | $0.094 (1.5 credits) | not recorded | 1536x1536 PNG |
 
 - The local source file in run 2 went through `POST /files/generate-upload-url`, a presigned S3 `PUT`, and the returned `public_url`.
 - A `max_cost_usd` of `0.25` refused run 2 before anything was submitted, so the cap works against the real estimate endpoint.
@@ -45,7 +46,7 @@ A second run drove every feature against the live service from a throwaway Herme
 - Passed live: pinned, `auto` and true `model: auto` images (`higgsfield-ai/soul/v2/standard`, $0.004 each); a reference edit (`alibaba/qwen-image-3/edit`, $0.040); pinned and `auto` text-to-video (`wan/v2.7`, `alibaba/wan-3.0`, $0.150 each); `audio=True` on Wan 3.0 (sent as `generate_audio: true`); refusal of audio on a silent model; both caps and the unreadable-cap refusal; every `status`, `doctor`, `models`, `model` and `mode` command; CLI readiness and `generate cost`; the desktop pane's four backend endpoints, including a paid `/generate`.
 - Failed: `pixverse/v6/image-to-video` at 1 s. Higgsfield accepted and priced the job ($0.060), then failed it on its side (`provider_error`). The plugin reported the failure and did not resubmit. See Known limitations.
 - A second pass the next night covered what the first left open: 8 pass, 1 fail, $0.46. Passed: an edit with two reference images, with an HTTPS reference, and with a `data:` URI; `negative_prompt` and `seed` through `model_params`; duration snapping (7 s became 6 s on Hailuo and LTX, 5 s on Kling 2.5); the pane's readiness on the CLI route; the setup wizard in a real terminal on both routes; and one chat turn through a live Hermes install. Failed: PixVerse V6 image-to-video again, now at 5 s. A third run with `generate_audio: false` also failed; see Known limitations.
-- Untestable here: the Electron page rendering, a chat turn through a live gateway, the interactive setup wizard (needs a TTY), and a paid CLI generation (free-trial account).
+- Untested: a generation started from the desktop page in the real app (the page itself was rendered in the Hermes Desktop app on macOS on 2026-11-28 — sidebar row, route, cap, image and video model counts with their auto picks, and the generate form all load — but Generate was not run from it), a chat turn through a live gateway, and a paid CLI generation (free-trial account).
 - Two cosmetic bugs it found are fixed in 0.2.1: `auto explain video` said "text-to-image", and sub-cent amounts in a cap refusal read "$0.00".
 
 ## Desktop half: styling rule

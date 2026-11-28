@@ -155,7 +155,7 @@ These are model **paths**, not interchangeable with the CLI ids. All 35 entries 
 | `higgsfield-ai/soul/v2/standard` | Soul V2 Standard | text | 720p, 1080p | $0.004 | Absent from the published openapi; works live. Live-tested |
 | `higgsfield-ai/soul/standard` | Soul Standard | text | — | $0.094 | **Default.** Seven aspect ratios; no resolution is sent. Live-tested |
 | `xai/grok-imagine-image-2.0` | Grok Imagine Image 2.0 | text, image (up to 10) | 1k, 2k | $0.080 text / $0.070 edit | Text-to-image, or edit via `image_urls`. Live-tested |
-| `alibaba/qwen-image-3/edit` | Qwen Image 3 (edit) | image only (1-3) | 1k, 2k | — | Instruction-based edit; source required; negative prompt and seed |
+| `alibaba/qwen-image-3/edit` | Qwen Image 3 (edit) | image only (1-3) | 1k, 2k | not documented | Instruction-based edit; source required; negative prompt and seed |
 | `alibaba/qwen-image-3/text-to-image` | Qwen Image 3 (t2i) | text | 1k, 2k | $0.040 | Prompt enhancement on by default |
 | `recraft/v4.1/text-to-image` | Recraft V4.1 (t2i) | text | 1k | $0.035 | Design and brand illustration; 1k only |
 | `recraft/v4.1/pro/text-to-image` | Recraft V4.1 Pro (t2i) | text | 2k | $0.21 | Higher-detail tier; 2k only |

@@ -41,11 +41,20 @@ import it.
 
 The suite imports Hermes **from its source tree**, not from site-packages.
 `HERMES_SRC` must name a directory that has both `agent/` and `hermes_cli/`;
-with neither that nor an installed Hermes, every test module skips (a clean
-skip, not a failure) and the session still exits 0.
+with neither that nor an installed Hermes, every test skips with the same
+reason (a clean skip, not a failure) and the session still exits 0.
 
-To try the plugin inside a Hermes home, `hermes plugins install .` from the
-checkout.
+To try the plugin inside a Hermes home, run this from the checkout:
+
+```sh
+hermes plugins install "file://$PWD" --no-deps --no-enable
+hermes plugins enable higgsfield
+```
+
+A bare `.` is not a plugin identifier ("Invalid plugin identifier"); the
+`file://` URL is what tells Hermes to clone a local repository. `--no-deps`
+skips the dependency prompt and leaves the plugin disabled, so `enable` is the
+separate opt-in.
 
 ## Running the checks
 
@@ -75,9 +84,15 @@ seconds.
 Write the failing test, run it, and see it fail for the right reason before
 changing the code. A bug-fix PR should quote the assertion that failed.
 
-Tests use the fakes in `tests/fakes.py`: no network, no subprocess, no real
-`higgsfield` binary. If a test needs a live call, it belongs in
-`scripts/live_smoke.py` instead.
+Tests use the fakes in `tests/fakes.py`: no network and no paid call. A few
+tests do spawn processes: `tests/test_fix_transport.py` runs the real `sh` and
+`sys.executable` (process-group timeouts), `tests/test_fix_desktop_js.py` runs
+`node` when it is installed, `tests/test_bootstrap.py` and
+`tests/test_discovery_no_spawn.py` run `sys.executable` for the no-Hermes and
+no-spawn probes, and `tests/test_cli_contract.py` runs the real `higgsfield`
+binary when it is on `PATH` (never logged in, so it cannot spend). The Node and
+CLI files skip when the binary is absent. If a test needs a live call, it
+belongs in `scripts/live_smoke.py` instead.
 
 ## No live or paid calls in tests
 

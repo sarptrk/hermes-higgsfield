@@ -374,6 +374,7 @@ API_IMAGE_MODELS: dict[str, ModelSpec] = {
         supports_negative_prompt=True, supports_seed=True,
         reference_key="image_urls", reference_list=True,
         strengths="Instruction-based editing of 1-3 source images (source required).",
+        price="not documented",  # docs/models.md has no price for this path
         verify_live=True,  # docs: model availability depends on the account
     ),
     "alibaba/qwen-image-3/text-to-image": ModelSpec(

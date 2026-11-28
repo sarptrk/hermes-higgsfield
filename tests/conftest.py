@@ -8,10 +8,27 @@ import pytest
 
 try:
     from _bootstrap import PLUGIN
-except pytest.skip.Exception:
+except pytest.skip.Exception as exc:
     # Hermes Agent is not available: every test module imports ``_bootstrap``
-    # itself and is skipped with the reason, so the fixtures below never run.
+    # itself and is skipped with the reason, and the hook below also skips the
+    # one module that deliberately runs without Hermes (``test_bootstrap``).
     PLUGIN = None
+    _NO_HERMES_REASON = str(exc)
+else:
+    _NO_HERMES_REASON = ""
+
+
+def pytest_collection_modifyitems(config, items):
+    """Without Hermes, skip every collected test with the same clear reason.
+
+    Test modules skip at import (``_bootstrap``) before any fixture runs; this
+    hook covers the modules that do not import it, so a bare ``pytest tests``
+    is all-skipped with one reason and exit 0 instead of fixture errors.
+    """
+    if PLUGIN is None:
+        skip = pytest.mark.skip(reason=_NO_HERMES_REASON)
+        for item in items:
+            item.add_marker(skip)
 
 
 def pytest_sessionfinish(session, exitstatus):
