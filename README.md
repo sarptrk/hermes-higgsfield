@@ -68,7 +68,7 @@ video_generate(prompt="Waves breaking on a pier at dusk", duration=6, aspect_rat
 
 - The first call makes a still. The second edits the file at `~/shots/mug.png`, which is uploaded first on the API route. Aspect ratios the model lacks snap to the nearest one it offers.
 - The video call downloads the finished file into the Hermes media cache and returns the path in the usual result dict, with `success`, `video`, `modality`, `model` and `extra`. Images are downloaded the same way.
-- A source image may be a public `https` URL, a `data:` URI or a local file path.
+- A source image may be a public `http(s)` URL, a `data:` URI or a local file path.
 
 A model is a setting, not a per-request argument. `hermes higgsfield model image <id>` (or `/higgsfield model image <id>`) sets it; `image_gen.model` / `video_gen.model` in `hermes tools` wins over it. Set `auto` (`/higgsfield model image auto`) and the plugin picks per request by need, then price, and says why in `auto_reason`. Details: [Models](docs/models.md), [`auto`](docs/auto.md).
 
@@ -122,7 +122,7 @@ The full table, with every error type: [Troubleshooting](docs/troubleshooting.md
 
 ## Disclosure
 
-- **Network, API mode.** HTTPS to `api.higgsfield.ai`: submit, status poll, cost estimate and the presigned upload request. Uploads go to the URL Higgsfield returns, without credentials, over `https` only and without following redirects. A public `https` reference is fetched by Higgsfield. The result is downloaded from the returned URL, on whichever host it names, without the key. The key itself is sent only over `https` to `api.higgsfield.ai`; a `status_url` on another host or over plain `http` is not followed, and polling stays on `api.higgsfield.ai`. No other hosts.
+- **Network, API mode.** HTTPS to `api.higgsfield.ai`: submit, status poll, cost estimate and the presigned upload request. Uploads go to the URL Higgsfield returns, without credentials, over `https` only and without following redirects. A public `http(s)` reference is fetched by Higgsfield. The result is downloaded from the returned URL, on whichever host it names, without the key. The key itself is sent only over `https` to `api.higgsfield.ai`; a `status_url` on another host or over plain `http` is not followed, and polling stays on `api.higgsfield.ai`. No other hosts.
 - **Network, CLI mode.** The plugin runs the `higgsfield` binary; the CLI talks to Higgsfield's own endpoints. `http(s)` references are fetched by Hermes' SSRF-safe downloader into a temporary file.
 - **Desktop.** The page talks only to the plugin's local dashboard route, reuses the same client, catalog and cap checks as the agent side, never returns the API key to the renderer, and caches its login probe in memory for 60 s.
 - **Subprocess.** One `higgsfield` process per CLI generation, plus the free `model list --json` readiness probe (also run by the desktop page's `/status` on the CLI route), the discovery calls (`model list`, `--version`, `model get <id>`), `generate cost` when `max_credits` is set, and one `generate cost` for every desktop Estimate on the CLI route, with or without `max_credits`. Each has a hard timeout and stdin closed. Nothing spawns from import, the capability report or the default model.
