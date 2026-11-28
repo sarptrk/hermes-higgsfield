@@ -45,9 +45,23 @@ A second run drove every feature against the live service from a throwaway Herme
 
 - Passed live: pinned, `auto` and true `model: auto` images (`higgsfield-ai/soul/v2/standard`, $0.004 each); a reference edit (`alibaba/qwen-image-3/edit`, $0.040); pinned and `auto` text-to-video (`wan/v2.7`, `alibaba/wan-3.0`, $0.150 each); `audio=True` on Wan 3.0 (sent as `generate_audio: true`); refusal of audio on a silent model; both caps and the unreadable-cap refusal; every `status`, `doctor`, `models`, `model` and `mode` command; CLI readiness and `generate cost`; the desktop pane's four backend endpoints, including a paid `/generate`.
 - Failed: `pixverse/v6/image-to-video` at 1 s. Higgsfield accepted and priced the job ($0.060), then failed it on its side (`provider_error`). The plugin reported the failure and did not resubmit. See Known limitations.
-- A second pass the next night covered what the first left open: 8 pass, 1 fail, $0.46. Passed: an edit with two reference images, with an HTTPS reference, and with a `data:` URI; `negative_prompt` and `seed` through `model_params`; duration snapping (7 s became 6 s on Hailuo and LTX, 5 s on Kling 2.5); the pane's readiness on the CLI route; the setup wizard in a real terminal on both routes; and one chat turn through a live Hermes install. Failed: PixVerse V6 image-to-video again, now at 5 s. A third run with `generate_audio: false` also failed; see Known limitations.
-- Untested: a generation started from the desktop page in the real app (the page itself was rendered in the Hermes Desktop app on macOS on 2026-11-28 — sidebar row, route, cap, image and video model counts with their auto picks, and the generate form all load — but Generate was not run from it), a chat turn through a live gateway, and a paid CLI generation (free-trial account).
+- A second pass the next night covered what the first left open: 8 pass, 1 fail, $0.46. Passed: an edit with two reference images, with an HTTPS reference, and with a `data:` URI; `negative_prompt` and `seed` through `model_params`; duration snapping (7 s became 6 s on Hailuo and LTX, 5 s on Kling 2.5); the pane's readiness on the CLI route; the setup wizard in a real terminal on both routes; and one chat turn in `hermes chat` on a live install (the CLI's own chat loop). Failed: PixVerse V6 image-to-video again, now at 5 s. A third run with `generate_audio: false` also failed; see Known limitations.
+- Untested: a generation started from the desktop page in the real app (the page itself was rendered in the Hermes Desktop app on macOS on 2026-11-28 — sidebar row, route, cap, image and video model counts with their auto picks, and the generate form all load — but Generate was not run from it), a chat turn through the messaging gateway (a different entry point from `hermes chat`, and not driven), and a paid CLI generation (free-trial account).
 - Two cosmetic bugs it found are fixed in 0.2.1: `auto explain video` said "text-to-image", and sub-cent amounts in a cap refusal read "$0.00".
+
+## Desktop half: the one-generation lock
+
+`dashboard/plugin_api.py` holds one paid `/generate` at a time and keeps an unclear outcome sticky
+until the user confirms it on the Higgsfield dashboard. Both records live in module-level state
+guarded by a `threading.Lock`, so the lock is **per process, not across processes**: two Hermes
+gateways pointed at the same config would each allow one paid generation. That is the correct
+scope for this plugin, because Hermes serves plugin routes from a single process: the CLI starts
+one in-process `uvicorn.Server` (`hermes_cli/web_server.py`) that imports plugin routes into its
+own process, so every `/higgsfield/*` request — status, estimate, and both the plain and
+`confirm_after_unknown` generate — lands on the same `_IN_FLIGHT` / `_UNKNOWN` pair. Nothing is
+shared through a file or a database, so a restart forgets both records: a generation still running
+when Hermes restarts leaves no unknown state behind, and the pane's post-timeout `/status` re-read
+cannot recover it. Check the Higgsfield dashboard if the app restarted mid-generation.
 
 ## Desktop half: styling rule
 
