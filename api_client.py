@@ -279,6 +279,8 @@ class HiggsfieldAPI:
                     json=body,
                     headers=self._headers(url, idempotency_key),
                     timeout=timeout,
+                    # Never leave the API host: a 3xx is an error, not a hop.
+                    allow_redirects=False,
                 )
             except requests.Timeout as exc:
                 if submit and not _never_sent(exc):
@@ -305,6 +307,20 @@ class HiggsfieldAPI:
                     )
                 )
             else:
+                if 300 <= response.status_code < 400:
+                    reason = (
+                        f"Higgsfield answered HTTP {response.status_code} "
+                        "(a redirect, which is never followed)"
+                    )
+                    if submit:
+                        raise self._uncertain_submit(reason, "api_error")
+                    raise self._redact(
+                        HiggsfieldError(
+                            f"{reason}.",
+                            "api_error",
+                            hint="Retry later; if it repeats, report it to Higgsfield.",
+                        )
+                    )
                 if response.status_code < 400:
                     try:
                         return _payload(response, method)

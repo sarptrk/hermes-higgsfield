@@ -65,6 +65,7 @@ shim spawns the vendor binary as a child, so the group is what has to die).
 - **`api.higgsfield.ai`** — the only host the plugin itself contacts, always
   over HTTPS: submit, status poll, cost estimate, and
   `POST /files/generate-upload-url` for a local or `data:` reference image.
+  Redirects are never followed: a 3xx answer is an error.
 - **Upload** goes to the presigned URL Higgsfield returns from that request,
   with no Higgsfield credential attached, over `https` only and without
   following redirects.
