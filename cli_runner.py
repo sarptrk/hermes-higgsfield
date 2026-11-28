@@ -121,14 +121,21 @@ class Readiness(NamedTuple):
 
 
 def _timed_out(args: Sequence[str], timeout: float) -> HiggsfieldError:
-    return HiggsfieldError(
+    creating = list(args[:2]) == ["generate", "create"]
+    error = HiggsfieldError(
         f"`higgsfield {' '.join(args[:3])}` did not finish within {int(timeout)}s.",
         "timeout",
         hint=(
-            "Raise cli_timeout_s. The job may still finish and bill, so check "
-            "the Higgsfield dashboard/history before retrying."
+            "The Higgsfield CLI has no cancel command: the job may still finish "
+            "and be billed. Check the Higgsfield dashboard/history before retrying."
         ),
     )
+    # Only `generate create` may have submitted before the deadline. A free
+    # `generate cost` / `model list` timeout proves nothing is running, so it
+    # must not make the next generation wait for a dashboard check.
+    if creating:
+        error.outcome_unknown = True
+    return error
 
 
 def _cannot_run(binary: str, exc: BaseException) -> HiggsfieldError:
@@ -293,12 +300,32 @@ class HiggsfieldCLI:
             )
             if max_credits:
                 self.check_cost(argv, max_credits)
-            code, out, err = self._exec(argv, timeout + 30.0)
+            try:
+                code, out, err = self._exec(argv, timeout + 30.0)
+            except HiggsfieldError:
+                # `_timed_out` marks itself unknown; a spawn failure does not.
+                raise
+            except Exception as exc:  # noqa: BLE001 - the child may have submitted
+                try:
+                    exc.outcome_unknown = True  # type: ignore[attr-defined]
+                except (AttributeError, TypeError):  # pragma: no cover - exotic exception
+                    pass
+                raise
         finally:
             staging.cleanup()
         if code != 0:
-            raise _failure_from_output(code, out, err)
-        return _parse_job(out, err)
+            error = _failure_from_output(code, out, err)
+            if error.kind == "timeout":
+                # The CLI's own wait gave up after a successful submit: no cancel.
+                error.outcome_unknown = True
+            raise error
+        try:
+            return _parse_job(out, err)
+        except HiggsfieldError as exc:
+            # exit 0 means the job was created; an answer we cannot read leaves
+            # it running (and billable), never "nothing happened".
+            exc.outcome_unknown = True
+            raise
 
     def generate_argv(
         self,

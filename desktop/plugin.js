@@ -37,7 +37,11 @@ const PLUGIN_ID = 'higgsfield'
 const ROUTE_PATH = '/higgsfield'
 const ENABLE_COMMAND = 'hermes plugins enable higgsfield'
 const SETUP_COMMAND = 'hermes higgsfield setup'
-const GENERATE_TIMEOUT_MS = 900000
+// The backend reports its own longest deadline in /status (`generate_timeout_ms`);
+// this is only the fallback when /status cannot be read. It covers the defaults:
+// CLI 1200 s + 30 s kill slack + 120 s price call + 60 s margin, and API 900 s
+// poll + 180 s submit/upload/download + 60 s margin.
+const GENERATE_TIMEOUT_FALLBACK_MS = 1800000
 
 /** Bumped by the palette command; the page focuses its prompt when it changes. */
 const focusRequest = atom(0)
@@ -123,6 +127,130 @@ function errorText(error) {
   } catch {
     return 'unknown error'
   }
+}
+
+/** The HTTP status carried by a host fetch error, or 0 for a timeout/network one. */
+function httpStatusOf(error) {
+  if (!error) return 0
+  const direct = Number(error.statusCode)
+  if (Number.isFinite(direct) && direct >= 400) return direct
+  const message =
+    typeof error === 'string' ? error : typeof error.message === 'string' ? error.message : ''
+  const match = /\b(\d{3}):/.exec(message) || /\bHTTP[ /](\d{3})\b/.exec(message)
+  return match ? Number(match[1]) : 0
+}
+
+/**
+ * True when the failure says nothing about whether the backend accepted the
+ * request: a client timeout, a lost connection, or a 5xx. A 4xx is an answer
+ * (refusal with a body) and must be shown as it is.
+ */
+function isTransportFailure(error) {
+  const status = httpStatusOf(error)
+  return !(status >= 400 && status < 500)
+}
+
+/** Normalize a backend `unknown` object; never invents fields. */
+function normalizeUnknown(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  const model = typeof value.model === 'string' ? value.model : ''
+  const price = typeof value.price === 'string' ? value.price : ''
+  const requestId = typeof value.request_id === 'string' ? value.request_id : ''
+  const at = typeof value.at === 'string' ? value.at : ''
+  const message = typeof value.message === 'string' ? value.message : ''
+  if (!model && !price && !requestId && !at && !message) return null
+  return { model, price, request_id: requestId, at, message }
+}
+
+/** The sticky unknown outcome in a `/status` answer, if any. */
+function unknownFromStatus(status) {
+  return status && typeof status === 'object' ? normalizeUnknown(status.unknown) : null
+}
+
+/** The sticky unknown outcome in a failed `/generate` answer, if any. */
+function unknownFromAnswer(answer) {
+  if (!answer || typeof answer !== 'object') return null
+  const direct = normalizeUnknown(answer.unknown)
+  if (direct) return direct
+  const error = answer.error && typeof answer.error === 'object' ? answer.error : null
+  if (!error) return null
+  const nested = normalizeUnknown(error.unknown)
+  if (nested) return nested
+  if (error.type === 'outcome_unknown' || error.type === 'previous_outcome_unknown') {
+    return { model: '', price: '', request_id: '', at: '', message: bodyMessage({ error }) }
+  }
+  return null
+}
+
+/** One readable line for the unknown panel. */
+function unknownSummary(unknown) {
+  if (!unknown) return ''
+  return [
+    unknown.model,
+    unknown.price,
+    unknown.request_id ? `request id ${unknown.request_id}` : '',
+    unknown.at ? `at ${unknown.at}` : '',
+  ]
+    .filter(Boolean)
+    .join(' \u00b7 ')
+}
+
+/** Why Generate is disabled because a paid generation is already running. */
+function generationInFlight(status) {
+  const info = status && status.in_flight
+  if (!info || typeof info !== 'object') return ''
+  const model = typeof info.model === 'string' && info.model ? info.model : 'a generation'
+  const started = typeof info.started_at === 'string' && info.started_at ? ` (started ${info.started_at})` : ''
+  return `${model}${started}`
+}
+
+/** The client timeout: the backend's own deadline plus its margin, or a safe fallback. */
+function generateTimeoutMs(status) {
+  const value = status && Number(status.generate_timeout_ms)
+  return Number.isFinite(value) && value > 0 ? value : GENERATE_TIMEOUT_FALLBACK_MS
+}
+
+/**
+ * After a client timeout / network error / 5xx, ask the backend what it knows
+ * instead of showing a plain error. The handler may still be running, and its
+ * sticky `unknown` state is the only thing that must disable Generate.
+ */
+async function reconcileGenerateFailure(failure, restCall) {
+  if (!isTransportFailure(failure)) {
+    return { unknown: null, message: errorText(failure) }
+  }
+  let status = null
+  try {
+    status = await restCall('/status')
+  } catch {
+    return { unknown: null, message: errorText(failure) }
+  }
+  const unknown = unknownFromStatus(status)
+  return { unknown, message: unknown ? '' : errorText(failure) }
+}
+
+/**
+ * Whether the Generate button may spend, with the one reason shown on it.
+ * Kept pure so the lock/unknown rules are testable without a DOM.
+ */
+function generateGuard({
+  fresh = false,
+  allowed = false,
+  busy = '',
+  prompt = '',
+  inFlight = '',
+  waitingForConfirm = false,
+} = {}) {
+  if (!fresh || !allowed) return { canGenerate: false, reason: 'Estimate the request first' }
+  if (busy) return { canGenerate: false, reason: 'A generation is already running' }
+  if (!String(prompt).trim()) return { canGenerate: false, reason: 'Describe what to make first' }
+  if (inFlight) {
+    return { canGenerate: false, reason: `A paid generation is already running: ${inFlight}` }
+  }
+  if (waitingForConfirm) {
+    return { canGenerate: false, reason: 'Check the Higgsfield dashboard first' }
+  }
+  return { canGenerate: true, reason: 'Generate this priced request' }
 }
 
 /**
@@ -372,6 +500,16 @@ function HiggsfieldPane({ page } = {}) {
   const [result, setResult] = useState(null)
   const [busy, setBusy] = useState('')
   const [error, setError] = useState('')
+  const [unknown, setUnknown] = useState(null)
+  const [confirmArmed, setConfirmArmed] = useState(false)
+  const [unknownCleared, setUnknownCleared] = useState(false)
+  const [liveStatus, setLiveStatus] = useState(null)
+
+  const currentStatus = liveStatus || status
+  const inFlightReason = generationInFlight(currentStatus)
+  // A sticky unknown outcome disables Generate until the user says they have
+  // checked the dashboard; the button arms the next click, it never generates.
+  const unknownState = unknown || (!unknownCleared && !confirmArmed ? unknownFromStatus(currentStatus) : null)
 
   const promptRef = useRef(null)
   const focusTick = useValue(focusRequest)
@@ -472,7 +610,16 @@ function HiggsfieldPane({ page } = {}) {
   }
   const requestKey = JSON.stringify(requestBody())
   const fresh = Boolean(estimate && estimate.request_key === requestKey)
-  const canGenerate = Boolean(fresh && estimate.allowed && !busy && prompt.trim())
+  const waitingForConfirm = Boolean(unknownState && !confirmArmed)
+  const guard = generateGuard({
+    fresh,
+    allowed: Boolean(estimate && estimate.allowed),
+    busy,
+    prompt,
+    inFlight: inFlightReason,
+    waitingForConfirm,
+  })
+  const canGenerate = guard.canGenerate
   const readiness = readinessInfo(status)
 
   const onEstimate = async () => {
@@ -504,19 +651,43 @@ function HiggsfieldPane({ page } = {}) {
     setResult(null)
     setBusy('generate')
     try {
+      const payload = { ...requestBody(), estimate_id: estimate.estimate_id }
+      if (confirmArmed) payload.confirm_after_unknown = true
       const answer = await rest('/generate', {
         method: 'POST',
-        body: { ...requestBody(), estimate_id: estimate.estimate_id },
-        timeoutMs: GENERATE_TIMEOUT_MS,
+        body: payload,
+        timeoutMs: generateTimeoutMs(currentStatus),
       })
       setEstimate(null) // one price, one generation: always estimate again
       if (!answer || answer.ok !== true) {
-        setError(errorText({ detail: answer && answer.error }))
+        const answerUnknown = unknownFromAnswer(answer)
+        if (answerUnknown) {
+          setUnknown(answerUnknown)
+          setConfirmArmed(false)
+          setError('')
+        } else {
+          setError(errorText({ detail: answer && answer.error }))
+        }
         return
       }
+      setUnknown(null)
+      setConfirmArmed(false)
+      setUnknownCleared(true)
+      setLiveStatus(previous => ({ ...(previous || currentStatus || {}), in_flight: null }))
       setResult(answer.media || null)
     } catch (failure) {
-      setError(errorText(failure))
+      // A client timeout or a lost connection is not proof that nothing ran:
+      // re-read /status and show its sticky unknown state instead of a retry.
+      const outcome = await reconcileGenerateFailure(failure, rest)
+      if (outcome.status) setLiveStatus(outcome.status)
+      if (outcome.unknown) {
+        setUnknown(outcome.unknown)
+        setConfirmArmed(false)
+        setUnknownCleared(false)
+        setError('')
+      } else {
+        setError(outcome.message)
+      }
     } finally {
       setBusy('')
     }
@@ -716,7 +887,7 @@ function HiggsfieldPane({ page } = {}) {
             className: 'rounded px-2 py-1 text-sm disabled:opacity-50',
             style: { border: '1px solid var(--ui-accent)', color: 'var(--ui-accent)' },
             onClick: onGenerate,
-            title: canGenerate ? 'Generate this priced request' : 'Estimate the request first',
+            title: guard.reason,
             children: busy === 'generate' ? 'Generating\u2026' : 'Generate',
           }),
         ],
@@ -752,6 +923,61 @@ function HiggsfieldPane({ page } = {}) {
           'estimate',
         )
       : note('Estimate first: nothing runs, and no money moves, until you click Generate.'),
+
+    inFlightReason
+      ? jsx('div', {
+          key: 'in-flight',
+          children: note(
+            `A paid generation is already running: ${inFlightReason}. Generate ` +
+              'stays disabled until it finishes; do not start a second one.',
+          ),
+        })
+      : null,
+
+    unknownState
+      ? jsxs(
+          'div',
+          {
+            key: 'unknown',
+            className: 'flex flex-col gap-1',
+            style: { border: '1px solid var(--ui-accent)', borderRadius: '4px', padding: '6px' },
+            children: [
+              jsx('div', {
+                className: 'text-[0.8rem] font-medium',
+                children: 'The last generation may still be running and billed',
+              }),
+              unknownSummary(unknownState)
+                ? jsx('div', {
+                    className: 'text-[0.75rem]',
+                    style: { color: 'var(--ui-text-tertiary)' },
+                    children: unknownSummary(unknownState),
+                  })
+                : null,
+              unknownState.message
+                ? jsx('div', {
+                    className: 'text-[0.75rem]',
+                    style: { color: 'var(--ui-text-tertiary)' },
+                    children: unknownState.message,
+                  })
+                : null,
+              note(
+                'Check the Higgsfield dashboard before generating again: a generation ' +
+                  'is billed only if it succeeds, and a second submit may charge twice.',
+              ),
+              confirmArmed
+                ? note('A new generation is allowed for the next Generate click.')
+                : jsx('button', {
+                    type: 'button',
+                    className: 'rounded px-2 py-1 text-sm',
+                    style: { border: '1px solid var(--ui-stroke-secondary)' },
+                    onClick: () => setConfirmArmed(true),
+                    children: 'I checked \u2014 allow a new generation',
+                  }),
+            ],
+          },
+          'unknown',
+        )
+      : null,
 
     error ? jsx('div', { key: 'error', children: note(error, 'error') }) : null,
     busy === 'generate'

@@ -128,6 +128,75 @@ if (which === 'render') {
   console.log(JSON.stringify(selects))
 }
 
+
+if (which === 'generate-state') {
+  globalThis.__host = {}
+  const mod = await import('./plugin.mjs')
+  const out = args.statuses.map(status => ({
+    in_flight: mod.generationInFlight(status),
+    unknown: mod.unknownFromStatus(status),
+    timeout_ms: mod.generateTimeoutMs(status),
+  }))
+  console.log(JSON.stringify(out))
+}
+
+if (which === 'guard') {
+  globalThis.__host = {}
+  const mod = await import('./plugin.mjs')
+  console.log(JSON.stringify(args.cases.map(values => mod.generateGuard(values))))
+}
+
+if (which === 'reconcile') {
+  globalThis.__host = {}
+  const mod = await import('./plugin.mjs')
+  const calls = []
+  const rest = path => {
+    calls.push(path)
+    return Promise.resolve(args.status)
+  }
+  const out = await mod.reconcileGenerateFailure(new Error(args.error), rest)
+  console.log(JSON.stringify({ unknown: out.unknown, message: out.message, calls }))
+}
+
+if (which === 'render-generate') {
+  globalThis.__host = {}
+  globalThis.__stateByInitial = { image: 'image' }
+  globalThis.__query = options => ({
+    data: options.queryKey[1] === 'status' ? args.status : args.models,
+    isLoading: false,
+    isError: false,
+  })
+  const mod = await import('./plugin.mjs')
+  mod.default.register({ register: () => {}, rest: () => Promise.resolve({}) })
+  const buttons = []
+  const strings = []
+  const textOf = node => {
+    if (typeof node === 'string' || typeof node === 'number') return String(node)
+    if (Array.isArray(node)) return node.map(textOf).join('')
+    if (!node || typeof node !== 'object') return ''
+    return textOf(node.props && node.props.children)
+  }
+  const walk = node => {
+    if (Array.isArray(node)) return node.forEach(walk)
+    if (typeof node === 'string' || typeof node === 'number') {
+      strings.push(String(node))
+      return
+    }
+    if (!node || typeof node !== 'object') return
+    if (typeof node.type === 'function') return walk(node.type(node.props))
+    if (node.type === 'button') {
+      buttons.push({
+        text: textOf(node.props && node.props.children),
+        disabled: Boolean(node.props && node.props.disabled),
+        title: (node.props && node.props.title) || '',
+      })
+    }
+    if (node.props) walk(node.props.children)
+  }
+  walk(mod.HiggsfieldPane({ page: true }))
+  console.log(JSON.stringify({ buttons, strings, text: strings.join(' ') }))
+}
+
 if (which === 'not-configured') {
   globalThis.__host = {}
   const mod = await import('./plugin.mjs')
@@ -356,3 +425,161 @@ def test_the_page_shows_only_the_model_select_for_what_is_being_made(
     assert "kind" in selects
     assert shown in selects
     assert hidden not in selects, f"{hidden} is rendered while making: {kind}"
+
+
+# -- F2: the pane knows about the server's lock, deadline and unknown state ---
+
+
+def test_the_client_timeout_comes_from_the_server_with_a_safe_fallback(tmp_path):
+    states = _run(
+        tmp_path,
+        "generate-state",
+        {
+            "statuses": [
+                {"ok": True, "generate_timeout_ms": 1800000},
+                {"ok": True, "generate_timeout_ms": 1500000},
+                {"ok": True},
+                None,
+            ]
+        },
+        ["generationInFlight", "unknownFromStatus", "generateTimeoutMs"],
+    )
+    assert [state["timeout_ms"] for state in states] == [
+        1800000,
+        1500000,
+        1800000,
+        1800000,
+    ]
+
+
+def test_the_pane_reads_the_in_flight_lock_and_the_unknown_record(tmp_path):
+    states = _run(
+        tmp_path,
+        "generate-state",
+        {
+            "statuses": [
+                {},
+                {"in_flight": {"model": "soul", "started_at": "2026-11-28T10:00:00Z"}},
+                {
+                    "unknown": {
+                        "model": "recraft/x",
+                        "price": "$0.21",
+                        "request_id": "rq_9",
+                        "at": "2026-11-28T10:00:00Z",
+                    }
+                },
+                {"unknown": None, "in_flight": None},
+            ]
+        },
+        ["generationInFlight", "unknownFromStatus", "generateTimeoutMs"],
+    )
+    assert states[1]["in_flight"] == "soul (started 2026-11-28T10:00:00Z)"
+    assert states[2]["unknown"]["request_id"] == "rq_9"
+    assert states[3]["unknown"] is None
+
+
+def test_generate_is_blocked_while_a_paid_generation_runs_or_is_unconfirmed(tmp_path):
+    ready = {"fresh": True, "allowed": True, "prompt": "a cat"}
+    cases = [
+        {**ready, "inFlight": "soul (started 10:00)"},
+        {**ready, "waitingForConfirm": True},
+        ready,
+        {**ready, "fresh": False},
+    ]
+    guards = _run(tmp_path, "guard", {"cases": cases}, ["generateGuard"])
+    assert guards[0]["canGenerate"] is False
+    assert "already running: soul" in guards[0]["reason"]
+    assert guards[1]["canGenerate"] is False
+    assert "dashboard" in guards[1]["reason"]
+    assert guards[2] == {"canGenerate": True, "reason": "Generate this priced request"}
+    assert guards[3]["canGenerate"] is False
+
+
+def test_a_timeout_re_reads_status_instead_of_showing_a_plain_error(tmp_path):
+    status = {
+        "ok": True,
+        "in_flight": {"model": "soul", "started_at": "2026-11-28T10:00:00Z"},
+        "unknown": {
+            "model": "soul",
+            "price": "$0.094 USD",
+            "request_id": "rq_9",
+            "at": "2026-11-28T10:00:00Z",
+        },
+    }
+    out = _run(
+        tmp_path,
+        "reconcile",
+        {"error": "connection reset by peer", "status": status},
+        ["reconcileGenerateFailure"],
+    )
+    assert out["calls"] == ["/status"]
+    assert out["unknown"]["request_id"] == "rq_9"
+    assert out["message"] == ""
+
+
+def test_a_4xx_refusal_is_shown_without_re_reading_status(tmp_path):
+    body = json.dumps(
+        {
+            "ok": False,
+            "error": {
+                "type": "invalid_input",
+                "message": "prompt is required",
+                "hint": "",
+            },
+        }
+    )
+    out = _run(
+        tmp_path,
+        "reconcile",
+        {"error": f"409: {body}", "status": {"ok": True}},
+        ["reconcileGenerateFailure"],
+    )
+    assert out["calls"] == []
+    assert out["message"] == "prompt is required"
+    assert out["unknown"] is None
+
+
+def test_the_pane_shows_the_lock_and_disables_generate(tmp_path):
+    rendered = _run(
+        tmp_path,
+        "render-generate",
+        {
+            "status": {
+                **READY_STATUS,
+                "in_flight": {"model": "soul", "started_at": "2026-11-28T10:00:00Z"},
+            },
+            "models": TWO_KIND_CATALOGUE,
+        },
+        ["HiggsfieldPane", "generationInFlight", "unknownFromStatus", "generateTimeoutMs", "generateGuard"],
+    )
+    generate = next(button for button in rendered["buttons"] if button["text"] == "Generate")
+    assert generate["disabled"] is True
+    assert "A paid generation is already running: soul" in rendered["text"]
+
+
+def test_the_pane_shows_the_unknown_request_and_a_confirm_control(tmp_path):
+    rendered = _run(
+        tmp_path,
+        "render-generate",
+        {
+            "status": {
+                **READY_STATUS,
+                "unknown": {
+                    "model": "recraft/x",
+                    "price": "$0.21",
+                    "request_id": "rq_9",
+                    "at": "2026-11-28T10:00:00Z",
+                },
+            },
+            "models": TWO_KIND_CATALOGUE,
+        },
+        ["HiggsfieldPane", "generationInFlight", "unknownFromStatus", "generateTimeoutMs", "generateGuard"],
+    )
+    assert "rq_9" in rendered["text"]
+    assert "recraft/x" in rendered["text"] and "$0.21" in rendered["text"]
+    assert "Higgsfield dashboard" in rendered["text"]
+    confirm = [button for button in rendered["buttons"] if "I checked" in button["text"]]
+    assert len(confirm) == 1
+    assert confirm[0]["disabled"] is False
+    generate = next(button for button in rendered["buttons"] if button["text"] == "Generate")
+    assert generate["disabled"] is True

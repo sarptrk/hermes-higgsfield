@@ -24,6 +24,16 @@ class HiggsfieldError(Exception):
         self.kind = kind
         self.retry_after = retry_after
         self.hint = hint
+        #: True when the failure happened after a paid submit and the job may
+        #: still run (a timeout, a lost connection, an unreadable answer). The
+        #: dashboard turns this into a sticky "check the Higgsfield dashboard"
+        #: state so a retry cannot become a second paid generation.
+        self.outcome_unknown = False
+        #: The request/job id, when the failure happened after it was known.
+        self.request_id = ""
+        #: True when the network failed (timeout / connection) rather than the
+        #: API answering with an HTTP status; a poll treats only these as unknown.
+        self.transport = False
 
     def __str__(self) -> str:
         return f"{self.message} ({self.hint})" if self.hint else self.message

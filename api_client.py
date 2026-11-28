@@ -295,6 +295,7 @@ class HiggsfieldAPI:
                         hint="Retry: the job may still be running.",
                     )
                 )
+                last.transport = True
             except requests.RequestException as exc:
                 if submit and not _never_sent(exc):
                     raise self._uncertain_submit(
@@ -307,6 +308,7 @@ class HiggsfieldAPI:
                         hint="Check the network, then retry.",
                     )
                 )
+                last.transport = True
             else:
                 if 300 <= response.status_code < 400:
                     reason = (
@@ -365,7 +367,7 @@ class HiggsfieldAPI:
 
     def _uncertain_submit(self, reason: str, kind: str) -> HiggsfieldError:
         """A submit whose outcome is unknown: never retried, check the dashboard."""
-        return self._redact(
+        error = self._redact(
             HiggsfieldError(
                 "The submit may have been accepted by Higgsfield, but "
                 f"{reason}. Check the job in the Higgsfield dashboard before "
@@ -374,6 +376,25 @@ class HiggsfieldAPI:
                 hint="Do not resubmit until you have checked the Higgsfield dashboard.",
             )
         )
+        error.outcome_unknown = True
+        return error
+
+    def cancel_target(self, job: dict[str, Any]) -> str:
+        """The submit answer's ``cancel_url``, only when it is https on the API host.
+
+        A cancel is the one extra POST this client makes from a response-supplied
+        URL. Everything else about it stays as strict as every other call: the
+        exact URL the submit named, https on ``base_url``'s host, no redirects,
+        the same key handling. Anything else returns ``""`` and the job is
+        reported as an unknown outcome instead.
+        """
+        if not isinstance(job, dict):
+            return ""
+        for key in ("cancel_url", "cancelUrl"):
+            value = job.get(key)
+            if isinstance(value, str) and value and self.is_trusted(value):
+                return value
+        return ""
 
     # -- generation ---------------------------------------------------------
 
@@ -401,28 +422,60 @@ class HiggsfieldAPI:
             ) from exc
         return job
 
-    def poll(self, status_url: str, *, timeout_s: float, kind: str) -> dict[str, Any]:
-        """Poll to a terminal state within ``timeout_s``; return the final body."""
+    def poll(
+        self,
+        status_url: str,
+        *,
+        timeout_s: float,
+        kind: str,
+        job: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Poll to a terminal state within ``timeout_s``; return the final body.
+
+        With the submit answer as ``job``, a job still ``queued`` at the deadline
+        is canceled through the answer's own ``cancel_url`` (a queued cancel is
+        refunded, so nothing is charged). A job that already started has no
+        cancel: the error is ``outcome_unknown`` and says the job may still run.
+        Either way a deadline never reads as "nothing happened"; a blind retry
+        could pay twice.
+        """
         if not status_url:
             raise HiggsfieldError(
                 "Higgsfield did not return a status_url to poll.", "invalid_response"
             )
+        cancel_url = self.cancel_target(job) if isinstance(job, dict) else ""
+        known_id = _job_id(job) if isinstance(job, dict) else ""
         deadline = self._mono() + max(1.0, timeout_s)
         interval = _POLL_INITIAL_S
         last_status = ""
+        last_body: dict[str, Any] = {}
         while True:
             try:
                 body = self._send("GET", status_url, attempts=_POLL_ATTEMPTS, deadline=deadline)
             except HiggsfieldError as exc:
-                if self._mono() < deadline or exc.kind in _NO_RETRY_KINDS:
+                at_deadline = self._mono() >= deadline
+                # Before the deadline, only a transport failure (or a read that
+                # simply ran out of retries) leaves the job's state unknown. An
+                # HTTP answer — 404, 405, a redirect, an off-host refusal — is a
+                # diagnostic, not an unknown outcome, and keeps its own kind.
+                if not at_deadline and (
+                    exc.kind in _NO_RETRY_KINDS or not getattr(exc, "transport", False)
+                ):
                     raise
-                raise HiggsfieldError(
-                    f"Higgsfield {kind} job did not finish within {int(timeout_s)}s "
-                    f"(last status: {last_status or 'unknown'}). Last status check: "
-                    f"{exc.message}",
-                    "timeout",
-                    hint="Raise the timeout in settings, or check the job in the dashboard.",
-                ) from exc
+                # The job was already submitted; a status read that fails leaves
+                # its state unknown. Never report it as "nothing happened".
+                # Cancel only at the real deadline: a transient read failure is
+                # not a reason to stop a job that may still be queued.
+                return self._deadline_outcome(
+                    kind=kind,
+                    timeout_s=timeout_s,
+                    status=last_status,
+                    body=last_body,
+                    cancel_url=cancel_url if at_deadline else "",
+                    known_id=known_id,
+                    last_error="" if at_deadline else exc.message,
+                )
+            last_body = body
             status = str(body.get("status") or "").strip().lower()
             last_status = status or last_status
             if status in _COMPLETED:
@@ -445,14 +498,70 @@ class HiggsfieldAPI:
                 )
             remaining = deadline - self._mono()
             if remaining <= 0:
-                raise HiggsfieldError(
-                    f"Higgsfield {kind} job {_job_id(body) or '?'} did not finish within "
-                    f"{int(timeout_s)}s (last status: {last_status or 'unknown'}).",
-                    "timeout",
-                    hint="Raise the timeout in settings, or check the job in the dashboard.",
+                return self._deadline_outcome(
+                    kind=kind,
+                    timeout_s=timeout_s,
+                    status=last_status,
+                    body=body,
+                    cancel_url=cancel_url,
+                    known_id=known_id,
                 )
             self._sleep(min(interval, remaining))
             interval = min(interval * _POLL_GROWTH, _POLL_MAX_S)
+
+    def _deadline_outcome(
+        self,
+        *,
+        kind: str,
+        timeout_s: float,
+        status: str,
+        body: dict[str, Any],
+        cancel_url: str,
+        known_id: str,
+        last_error: str = "",
+    ) -> dict[str, Any]:
+        """What the deadline means: cancel a queued job, else report the unknown."""
+        request_id = _job_id(body) or known_id
+        if status == "queued" and cancel_url:
+            try:
+                self._send("POST", cancel_url, attempts=1)
+            except HiggsfieldError:
+                # The request may have started, so the cancel was refused; a
+                # failed cancel proves nothing about the job's state.
+                pass
+            else:
+                error = HiggsfieldError(
+                    f"Higgsfield {kind} job {request_id or '?'} was canceled while "
+                    "still queued: it was refunded, nothing was charged.",
+                    "canceled",
+                    hint="Nothing was billed. Submit again when you are ready.",
+                )
+                error.request_id = request_id
+                raise error
+        detail = f"last status: {status or 'unknown'}"
+        if last_error:
+            message = (
+                f"Higgsfield {kind} job {request_id or '?'} could not be confirmed "
+                f"finished ({detail}). Last status check failed: {last_error}."
+            )
+        else:
+            message = (
+                f"Higgsfield {kind} job {request_id or '?'} did not finish within "
+                f"{int(timeout_s)}s ({detail})."
+            )
+        error = HiggsfieldError(
+            message
+            + " It may still be running, and a generation is billed only if it "
+            "succeeds.",
+            "outcome_unknown",
+            hint=(
+                "Check the job in the Higgsfield dashboard before generating again; "
+                "a second submit may charge twice."
+            ),
+        )
+        error.outcome_unknown = True
+        error.request_id = request_id
+        raise error
 
     def estimate(self, model_path: str, payload: dict[str, Any]) -> float | None:
         """Preflight cost in USD, or ``None`` when it is not known.

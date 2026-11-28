@@ -7,6 +7,20 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ## [Unreleased]
 
 - Release review fixes (2026-11-28):
+  - The desktop backend now runs one paid `/generate` at a time per process: a second click gets
+    HTTP 409 `generation_in_progress`, naming the model and start time, until the first finishes.
+  - A generation whose outcome the server cannot know (a timeout after submit, a lost connection,
+    an unreadable submit answer) is recorded, and the next `/generate` is refused with
+    `previous_outcome_unknown` until the body carries `confirm_after_unknown: true`. The pane
+    shows the request id, says to check the Higgsfield dashboard, and offers an "I checked —
+    allow a new generation" button that only arms the next Generate.
+  - API route: a job still `queued` at the poll deadline is canceled through the submit answer's
+    own `cancel_url` (https on the API host only) and reported as `canceled`, refunded, nothing
+    charged. A job that already started is `outcome_unknown` with its request id. The CLI route
+    never cancels; its timeout says the job may still finish and be billed.
+  - The desktop client timeout now comes from `/status` (the backend's longest deadline plus a
+    margin) instead of the old fixed 900 s, and a client timeout re-reads `/status` rather than
+    showing a plain error that invited a second Generate.
   - API route: calls to `api.higgsfield.ai` no longer follow redirects; a 3xx answer is an
     `api_error` naming the status (on submit: "may have been accepted, check the dashboard").
   - Cost caps fail closed on a malformed price: a NaN, infinite, negative, boolean, list or object

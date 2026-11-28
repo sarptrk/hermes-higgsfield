@@ -161,7 +161,7 @@ class _APICapture:
                 "status_url": "https://api.higgsfield.ai/requests/r1/status",
             }
 
-        def poll(self, status_url, *, timeout_s, kind):
+        def poll(self, status_url, *, timeout_s, kind, job=None):
             return {
                 "status": "completed",
                 "images": [{"url": OUT_URL}],

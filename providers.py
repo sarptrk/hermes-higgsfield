@@ -185,10 +185,18 @@ def _blank_prompt(kind: str, prompt: str, aspect_ratio: str, model: str) -> dict
 
 
 def _error(
-    kind: str, message: str, error_type: str, prompt: str, aspect: str, model: str
+    kind: str,
+    message: str,
+    error_type: str,
+    prompt: str,
+    aspect: str,
+    model: str,
+    *,
+    outcome_unknown: bool = False,
+    request_id: str = "",
 ) -> dict[str, Any]:
     if kind == VIDEO:
-        return video_error_response(
+        response = video_error_response(
             error=message,
             error_type=error_type,
             provider=PROVIDER_NAME,
@@ -196,14 +204,44 @@ def _error(
             prompt=prompt,
             aspect_ratio=aspect,
         )
-    return error_response(
-        error=message,
-        error_type=error_type,
-        provider=PROVIDER_NAME,
-        model=model,
-        prompt=prompt,
-        aspect_ratio=aspect,
-    )
+    else:
+        response = error_response(
+            error=message,
+            error_type=error_type,
+            provider=PROVIDER_NAME,
+            model=model,
+            prompt=prompt,
+            aspect_ratio=aspect,
+        )
+    # Extra keys are ignored by the tool's own error shape; the desktop backend
+    # reads them to make a post-submit failure sticky instead of inviting a retry.
+    if outcome_unknown:
+        response["outcome_unknown"] = True
+        response["request_id"] = request_id
+    return response
+
+
+def _outcome_fields(exc: HiggsfieldError) -> dict[str, Any]:
+    """The post-submit classification an error carried, for ``_error``."""
+    return {
+        "outcome_unknown": bool(getattr(exc, "outcome_unknown", False)),
+        "request_id": str(getattr(exc, "request_id", "") or ""),
+    }
+
+
+def _mark_unknown(exc: BaseException, request_id: str = "") -> None:
+    """Tag an arbitrary exception raised after a submit as an unknown outcome.
+
+    The dashboard's broad ``except`` cannot know where a provider failed; this
+    attribute is the provider's answer. Best effort: a BaseException with no
+    ``__dict__`` still propagates unchanged.
+    """
+    try:
+        exc.outcome_unknown = True  # type: ignore[attr-defined]
+        if request_id:
+            exc.request_id = request_id  # type: ignore[attr-defined]
+    except (AttributeError, TypeError):
+        pass
 
 
 def _cap_refusal(kind: str, settings: Settings, prompt: str, aspect: str) -> dict[str, Any] | None:
@@ -577,7 +615,10 @@ class HiggsfieldImageProvider(_HiggsfieldBase, ImageGenProvider):
             )
             url = extract_media(job, IMAGE)
         except HiggsfieldError as exc:
-            return _error(IMAGE, str(exc), exc.kind, prompt, aspect_ratio, spec.id)
+            return _error(
+                IMAGE, str(exc), exc.kind, prompt, aspect_ratio, spec.id,
+                **_outcome_fields(exc),
+            )
         return success_response(
             image=_save(IMAGE, url),
             model=spec.id,
@@ -609,8 +650,29 @@ class HiggsfieldImageProvider(_HiggsfieldBase, ImageGenProvider):
                 payload["resolution"] = resolution
             payload.update(settings.extra_params(spec))
             _price_then_attach(settings, client, spec, payload, wanted, IMAGE)
-            job = client.submit(spec.id, payload)
-            final = client.poll(client.status_target(job), timeout_s=settings.image_timeout_s, kind=IMAGE)
+            try:
+                job = client.submit(spec.id, payload)
+            except HiggsfieldError:
+                # submit() already classifies itself: only the ambiguous shapes
+                # (timeout / 408 / 5xx / unreadable 2xx) carry the flag; an
+                # auth or validation refusal proves nothing was created.
+                raise
+            except Exception as exc:  # noqa: BLE001 - the POST may have landed
+                _mark_unknown(exc)
+                raise
+            try:
+                final = client.poll(
+                    client.status_target(job),
+                    timeout_s=settings.image_timeout_s,
+                    kind=IMAGE,
+                    job=job,
+                )
+            except HiggsfieldError:
+                # poll() classifies its own deadline and status reads.
+                raise
+            except Exception as exc:  # noqa: BLE001 - the job is in Higgsfield's hands
+                _mark_unknown(exc, job_summary(job).get("job_id", ""))
+                raise
             return {**final, "job_id": job_summary(job).get("job_id", "")}
         finally:
             client.close()
@@ -756,7 +818,10 @@ class HiggsfieldVideoProvider(_HiggsfieldBase, VideoGenProvider):
             )
             url = extract_media(job, VIDEO)
         except HiggsfieldError as exc:
-            return _error(VIDEO, str(exc), exc.kind, prompt, aspect_ratio, spec.id)
+            return _error(
+                VIDEO, str(exc), exc.kind, prompt, aspect_ratio, spec.id,
+                **_outcome_fields(exc),
+            )
         reported = _reported_duration(job, seconds, spec)
         response = video_success_response(
             video=_save(VIDEO, url),
@@ -804,8 +869,25 @@ class HiggsfieldVideoProvider(_HiggsfieldBase, VideoGenProvider):
                 elif field == "generate_audio":
                     payload["generate_audio"] = bool(request["audio"])
             _price_then_attach(settings, client, spec, payload, wanted, VIDEO)
-            job = client.submit(spec.id, payload)
-            return client.poll(client.status_target(job), timeout_s=settings.video_timeout_s, kind=VIDEO)
+            try:
+                job = client.submit(spec.id, payload)
+            except HiggsfieldError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - the POST may have landed
+                _mark_unknown(exc)
+                raise
+            try:
+                return client.poll(
+                    client.status_target(job),
+                    timeout_s=settings.video_timeout_s,
+                    kind=VIDEO,
+                    job=job,
+                )
+            except HiggsfieldError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - the job is in Higgsfield's hands
+                _mark_unknown(exc, job_summary(job).get("job_id", ""))
+                raise
         finally:
             client.close()
 

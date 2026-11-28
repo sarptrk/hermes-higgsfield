@@ -99,7 +99,8 @@ def test_poll_respects_the_deadline():
     session = FakeSession([FakeResponse(200, {"status": "in_progress"}) for _ in range(20)])
     with pytest.raises(errors_mod.HiggsfieldError) as caught:
         make_api(session, clock).poll("https://api.higgsfield.ai/requests/r1/status", timeout_s=6, kind="video")
-    assert caught.value.kind == "timeout"
+    assert caught.value.kind == "outcome_unknown"
+    assert caught.value.outcome_unknown is True
     assert "did not finish within 6s" in caught.value.message
     assert clock.now >= 6
 
@@ -139,7 +140,7 @@ def test_poll_deadline_is_hard_even_when_every_request_hangs(deadline):
         make_api(session, clock).poll(
             "https://api.higgsfield.ai/requests/r1/status", timeout_s=deadline, kind="video"
         )
-    assert caught.value.kind == "timeout"
+    assert caught.value.kind == "outcome_unknown"
     assert clock.now <= deadline + 1e-6
     assert all(read <= deadline for _, read in session.timeouts)
 
@@ -160,7 +161,7 @@ def test_a_late_hang_is_cut_at_the_deadline():
         make_api(session, clock).poll(
             "https://api.higgsfield.ai/requests/r1/status", timeout_s=300, kind="video"
         )
-    assert caught.value.kind == "timeout"
+    assert caught.value.kind == "outcome_unknown"
     assert "did not finish within 300s" in caught.value.message
     assert clock.now <= 300 + 1e-6
     assert session.timeouts and session.timeouts[0][1] <= 10

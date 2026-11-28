@@ -59,6 +59,7 @@ def api():
     # ``_import_package`` reuses it; here _bootstrap did, under its own name.
     module._PACKAGE = PLUGIN
     module._clear_estimates()
+    module._reset_generation_state()
     return module
 
 

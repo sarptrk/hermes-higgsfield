@@ -47,6 +47,7 @@ import sys
 import threading
 import time
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -67,6 +68,24 @@ MAX_PROMPT_CHARS = 4000
 #: A login probe spawns one free ``model list``, so ``/status`` caches it.
 READINESS_TTL_S = 60.0
 MAX_TEXT_CHARS = 400
+
+#: One paid generation at a time, and the outcome of the last one if it is not
+#: knowable. Both are process memory, like the estimate store: the handler keeps
+#: running when the desktop client disconnects, and the next click must see that.
+_GENERATION_LOCK = threading.Lock()
+_GENERATION_STATE_LOCK = threading.Lock()
+_IN_FLIGHT: dict[str, Any] | None = None
+_UNKNOWN: dict[str, Any] | None = None
+
+#: The backend's own longest paid path, so the client timeout is derived, not
+#: guessed: the CLI kills its child at ``cli_timeout_s + 30`` (and may add one
+#: free 120 s ``generate cost``), the API polls for ``image/video_timeout_s``
+#: plus submit/upload/download I/O.
+_CLI_EXEC_SLACK_S = 30.0
+_CLI_COST_SLACK_S = 120.0
+_API_IO_SLACK_S = 180.0
+#: How long past the backend deadline the client waits before giving up.
+_CLIENT_MARGIN_S = 60.0
 
 router = APIRouter()
 
@@ -610,12 +629,165 @@ def _json(status: int, body: dict[str, Any], settings: Any = None) -> JSONRespon
 
 
 def _error(
-    status: int, kind: str, message: str, *, hint: str = ""
+    status: int,
+    kind: str,
+    message: str,
+    *,
+    hint: str = "",
+    extra: dict[str, Any] | None = None,
 ) -> tuple[int, dict[str, Any]]:
-    return status, {
-        "ok": False,
-        "error": {"type": kind, "message": message, "hint": hint},
+    error: dict[str, Any] = {"type": kind, "message": message, "hint": hint}
+    if extra:
+        error.update(extra)
+    return status, {"ok": False, "error": error}
+
+
+# -- paid-generation state ----------------------------------------------------
+
+
+def _now_iso() -> str:
+    return datetime.now(UTC).isoformat(timespec="seconds")
+
+
+def _reset_generation_state() -> None:
+    """Forget the in-flight marker and the sticky unknown outcome (tests only)."""
+    global _IN_FLIGHT, _UNKNOWN
+    with _GENERATION_STATE_LOCK:
+        _IN_FLIGHT = None
+        _UNKNOWN = None
+    if _GENERATION_LOCK.locked():
+        try:  # a test that failed mid-generation must not wedge the next one
+            _GENERATION_LOCK.release()
+        except RuntimeError:  # pragma: no cover - not held after all
+            pass
+
+
+def _in_flight_info() -> dict[str, Any] | None:
+    with _GENERATION_STATE_LOCK:
+        return dict(_IN_FLIGHT) if _IN_FLIGHT else None
+
+
+def _unknown_info() -> dict[str, Any] | None:
+    with _GENERATION_STATE_LOCK:
+        return dict(_UNKNOWN) if _UNKNOWN else None
+
+
+def _set_in_flight(model: str) -> None:
+    global _IN_FLIGHT
+    with _GENERATION_STATE_LOCK:
+        _IN_FLIGHT = {"model": model, "started_at": _now_iso()}
+
+
+def _clear_in_flight() -> None:
+    global _IN_FLIGHT
+    with _GENERATION_STATE_LOCK:
+        _IN_FLIGHT = None
+
+
+def _remember_unknown(unknown: dict[str, Any]) -> None:
+    global _UNKNOWN
+    with _GENERATION_STATE_LOCK:
+        _UNKNOWN = dict(unknown)
+
+
+def _clear_unknown() -> None:
+    global _UNKNOWN
+    with _GENERATION_STATE_LOCK:
+        _UNKNOWN = None
+
+
+def _backend_deadline_s(settings: Any) -> float:
+    """The longest a paid call can run on the configured route, in seconds."""
+    route = str(getattr(settings, "mode", "") or getattr(settings, "route_hint", ""))
+
+    def cli_deadline() -> float:
+        seconds = float(settings.cli_timeout_s) + _CLI_EXEC_SLACK_S
+        if settings.max_credits:
+            seconds += _CLI_COST_SLACK_S
+        return seconds
+
+    def api_deadline() -> float:
+        return max(
+            float(settings.image_timeout_s), float(settings.video_timeout_s)
+        ) + _API_IO_SLACK_S
+
+    if route == "cli":
+        return cli_deadline()
+    if route == "api":
+        return api_deadline()
+    return max(cli_deadline(), api_deadline())
+
+
+def _generate_timeout_ms(settings: Any) -> int:
+    """The client's Generate timeout: the backend deadline plus a margin."""
+    return int(
+        round((_backend_deadline_s(settings) + _CLIENT_MARGIN_S) * 1000.0)
+    )
+
+
+def _unknown_body(
+    request: Any, record: Any, request_id: str
+) -> tuple[int, dict[str, Any]]:
+    """Record the unknown outcome and build the error that makes it sticky."""
+    unknown = {
+        "model": request.spec.id,
+        "price": _price_text(record.amount, record.currency, None),
+        "request_id": request_id,
+        "at": _now_iso(),
     }
+    _remember_unknown(unknown)
+    message = (
+        f"The {request.kind} generation for {request.spec.id} may still be running, "
+        "and it is billed only if it succeeds. Check the Higgsfield dashboard "
+        "before generating again. Request id: "
+        f"{request_id or 'not returned'}."
+    )
+    return _error(
+        200,
+        "outcome_unknown",
+        message,
+        hint=(
+            "Check the job in the Higgsfield dashboard. When you have, confirm "
+            "here to allow a new paid generation (confirm_after_unknown: true)."
+        ),
+        extra={"unknown": unknown},
+    )
+
+
+def _previous_unknown_body(unknown: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+    """Refuse the next Generate until the user says they checked the dashboard."""
+    message = (
+        f"A previous generation may still be running and billed: "
+        f"{unknown.get('model') or 'unknown model'} "
+        f"({unknown.get('price') or 'price unknown'}), started "
+        f"{unknown.get('at') or 'unknown time'}, request id "
+        f"{unknown.get('request_id') or 'not returned'}. Check the Higgsfield "
+        "dashboard before generating again."
+    )
+    return _error(
+        409,
+        "previous_outcome_unknown",
+        message,
+        hint=(
+            "Check the dashboard. Then click 'I checked \u2014 allow a new generation' "
+            "(or send confirm_after_unknown: true) to allow the next Generate."
+        ),
+        extra={"unknown": dict(unknown)},
+    )
+
+
+def _in_progress_body(in_flight: dict[str, Any] | None) -> tuple[int, dict[str, Any]]:
+    info = in_flight or {}
+    model = str(info.get("model") or "unknown model")
+    started = str(info.get("started_at") or "unknown time")
+    return _error(
+        409,
+        "generation_in_progress",
+        f"A paid generation is already running: {model}, started {started}. "
+        "Wait for it to finish; do not start a second paid job.",
+        hint="The pane disables Generate until the running job ends.",
+        extra={"in_flight": info} if info else None,
+    )
 
 
 # -- handlers ----------------------------------------------------------------
@@ -873,22 +1045,55 @@ def generate_payload(body: Any) -> tuple[int, dict[str, Any]]:
             "cost_limit",
             record.reason or reason or "This request is above the configured cap.",
         )
-    if _take(token) is None:
-        # Another click claimed it between the checks; never run twice on one price.
-        return _error(
-            409,
-            "estimate_stale",
-            "That estimate has expired or was already used. Price the request again.",
-        )
-    log.info("higgsfield: generate %s %s", request.kind, request.spec.id)
+    confirm = isinstance(body, dict) and body.get("confirm_after_unknown") is True
+    previous = _unknown_info()
+    if previous is not None and not confirm:
+        # The last generation's outcome is not knowable. A second paid submit
+        # needs an explicit "I checked the dashboard", never a plain retry.
+        log.info("higgsfield: generate refused until the unknown outcome is confirmed")
+        return _previous_unknown_body(previous)
+    if not _GENERATION_LOCK.acquire(blocking=False):
+        # One paid generation per process. The first handler keeps running even
+        # if its client disconnected, so its lock is the hard stop.
+        log.info("higgsfield: generate refused, another generation is in flight")
+        return _in_progress_body(_in_flight_info())
     try:
-        response = _run(settings, request)
-    except pkg.errors.HiggsfieldError as exc:
-        return _error(502, exc.kind, exc.message, hint=exc.hint)
-    except Exception as exc:  # noqa: BLE001 - a provider crash must not kill the pane
-        log.warning("higgsfield: generate crashed (%s)", type(exc).__name__)
-        return _error(502, "provider_error", f"Generation failed: {exc}")
+        if _take(token) is None:
+            # Another click claimed it between the checks; never run twice on one price.
+            return _error(
+                409,
+                "estimate_stale",
+                "That estimate has expired or was already used. Price the request again.",
+            )
+        if confirm:
+            _clear_unknown()
+        log.info("higgsfield: generate %s %s", request.kind, request.spec.id)
+        _set_in_flight(request.spec.id)
+        try:
+            response = _run(settings, request)
+        except pkg.errors.HiggsfieldError as exc:
+            if getattr(exc, "outcome_unknown", False):
+                return _unknown_body(
+                    request, record, str(getattr(exc, "request_id", "") or "")
+                )
+            return _error(502, exc.kind, exc.message, hint=exc.hint)
+        except Exception as exc:  # noqa: BLE001 - a provider crash must not kill the pane
+            if getattr(exc, "outcome_unknown", False):
+                # The provider failed after the submit point: the job may be
+                # running, so the error must not invite a blind retry.
+                return _unknown_body(
+                    request, record, str(getattr(exc, "request_id", "") or "")
+                )
+            log.warning("higgsfield: generate crashed (%s)", type(exc).__name__)
+            return _error(502, "provider_error", f"Generation failed: {exc}")
+    finally:
+        _clear_in_flight()
+        _GENERATION_LOCK.release()
     if not isinstance(response, dict) or not response.get("success"):
+        if isinstance(response, dict) and response.get("outcome_unknown"):
+            return _unknown_body(
+                request, record, str(response.get("request_id") or "")
+            )
         message = (response or {}).get("error") if isinstance(response, dict) else ""
         kind = (response or {}).get("error_type") if isinstance(response, dict) else ""
         return 200, {
