@@ -529,7 +529,8 @@ def test_dcap3_the_credit_cap_drops_an_over_cap_candidate():
     choice = auto.choose(
         catalog.IMAGE, None, catalog.CLI_IMAGE_MODELS, cap_credits=1.0, quality="high"
     )
-    assert choice.model_id == "flux_2"
+    # gpt_image_2_5 is the benchmark ladder's top rung and costs 0.25 credits.
+    assert choice.model_id == "gpt_image_2_5"
     assert "over max_credits 1" in dropped(choice)["nano_banana_2"]
     assert "under max_credits 1" in choice.reason
 

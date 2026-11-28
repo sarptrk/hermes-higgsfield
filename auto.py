@@ -14,9 +14,11 @@ The rules are deliberately plain:
   requirement left empty is not applied.
 * **Order by a curated ladder.** :data:`IMAGE_LADDER` / :data:`VIDEO_LADDER` are
   one ordered list per kind, from the cheap/fast end to the best end, with each
-  rung's price and speed in a comment. ``quality='standard'`` walks the ladder
-  forward, ``quality='high'`` backward. Ties break on the model id, so dict
-  order never leaks into the answer.
+  rung's benchmark position, price and speed in a comment. ``quality='standard'``
+  walks the ladder forward, ``quality='high'`` backward. The ``high`` order is the
+  public human-preference ranking (:data:`BENCHMARK_BASIS`); a rung no board
+  scores ranks below the benchmarked ones and says so. Ties break on the model
+  id, so dict order never leaks into the answer.
 * **Caps drop, then keep walking.** A candidate whose price the active route's
   cap cannot stand behind is dropped with a reason, and the walk continues to the
   best model that fits under the cap. The pick's reason names the dropped models
@@ -55,115 +57,154 @@ AUTO_SUMMARY = {
 
 # -- quality ladders --------------------------------------------------------
 #
-# Cheap/fast end first. Each rung notes what it buys: price (the catalog's own
-# unit: plan credits on the CLI route, USD on the API route) and speed/quality.
+# Cheap/weak end first, best end last. Each rung notes its place on the public
+# human-preference boards (Artificial Analysis Elo and rank, with Arena where AA
+# has no entry), then price (the catalog's own unit: plan credits on the CLI
+# route, USD on the API route) and speed. "No public benchmark" means no board
+# scores it: it ranks below the benchmarked rungs and says so in the reason.
 # Every id in CLI_*_MODELS and API_*_MODELS appears exactly once; a test pins
 # that, so a new catalog entry cannot be silently unranked. Ids the ladder does
 # not know (a model discovered from the CLI list) rank after the ladder, in id
 # order, and say so in the pick's reason.
 
 IMAGE_LADDER: tuple[str, ...] = (
-    # API $0.004, ~20-40s — the model the docs' quickstarts use
+    # no public benchmark · ~20-40s · API $0.004 — Higgsfield's own portrait model
     "higgsfield-ai/soul/v2/standard",
-    # CLI 0.12 credits, ~20-40s — cheapest CLI portrait, one source image
-    "text2image_soul_v2",
-    # API $0.015, ~5-20s — the fastest cheap tier
-    "z-image/turbo",
-    # API $0.035, ~10-30s — vector/brand illustration, 1k only
-    "recraft/v4.1/text-to-image",
-    # API $0.040, ~10-30s — Qwen text-to-image
-    "alibaba/qwen-image-3/text-to-image",
-    # API $0.060, ~10-30s — typography and posters
-    "ideogram/v4.0",
-    # API price not documented, ~? — instruction editing of 1-3 sources
-    "alibaba/qwen-image-3/edit",
-    # API $0.080 text / $0.070 edit — up to 10 reference images
-    "xai/grok-imagine-image-2.0",
-    # API $0.094, ~20-40s — Soul Standard
-    "higgsfield-ai/soul/standard",
-    # API $0.004, ~20-40s — cheapest still, but a fixed cinematic style
+    # no public benchmark · ~20-40s · API $0.004 — Soul V2 with a fixed cinematic style
     "higgsfield-ai/soul/cinema",
-    # CLI 0.25 credits, ~30-60s — best on-image text and infographics
-    "gpt_image_2_5",
-    # API $0.21, ~20-40s — Recraft's higher-detail 2k tier
-    "recraft/v4.1/pro/text-to-image",
-    # CLI 1 credit, ~15-30s — styled illustration
-    "seedream_v4_5",
-    # CLI 1 credit, ~15-40s — texture-heavy renders
+    # no public benchmark · ~20-40s · API $0.094 — Higgsfield's standard portrait tier
+    "higgsfield-ai/soul/standard",
+    # no public benchmark · ~20-40s · CLI 0.12 credits — cheapest CLI portrait, one source image
+    "text2image_soul_v2",
+    # AA T2I 937, #83/118 · ~5-20s · API $0.015 — the benchmarked floor
+    "z-image/turbo",
+    # AA T2I 1004, #54/118 (FLUX.2 [pro], tier inferred) · ~15-40s · CLI 1 credit — texture-heavy renders
     "flux_2",
-    # CLI 1.5 credits, ~8-15s — fastest CLI iteration
-    "nano_banana_flash",
-    # CLI 2 credits, ~20-40s — photoreal and reference-guided editing
+    # AA T2I 1003, #55/118 · ~10-30s · API $0.060 — typography and posters
+    "ideogram/v4.0",
+    # AA T2I 1021, #47/118 · ~20-40s · API $0.21 — five Elo below the $0.035 tier
+    "recraft/v4.1/pro/text-to-image",
+    # AA T2I 1030, #37/118 · ~15-30s · CLI 1 credit — best value on this ladder
+    "seedream_v4_5",
+    # AA T2I 1026, #39/118 · ~10-30s · API $0.035 — vector/brand illustration, 1k only
+    "recraft/v4.1/text-to-image",
+    # AA Editing 1092, #30/87 · ~10-30s · API price not documented — instruction editing
+    "alibaba/qwen-image-3/edit",
+    # AA T2I 1093, #25/118 · ~10-30s · API $0.040 — Qwen-Image-3.0-Pro
+    "alibaba/qwen-image-3/text-to-image",
+    # AA T2I 1117, #19/118 · ~20-40s · CLI 2 credits — this is Nano Banana Pro
     "nano_banana_2",
+    # AA T2I 1145, #13/118 · ~8-15s · CLI 1.5 credits — this is Nano Banana 2, the faster rung
+    "nano_banana_flash",
+    # AA T2I 1169, #9/118 · API $0.080 text / $0.070 edit — up to 10 reference images
+    "xai/grok-imagine-image-2.0",
+    # AA T2I 1212, #5/118 · ~30-60s · CLI 0.25 credits — best on the ladder
+    "gpt_image_2_5",
 )
 
 VIDEO_LADDER: tuple[str, ...] = (
-    # CLI 3 credits, ~1-3 min, 2-15s — cheapest CLI, start frame only, no audio
-    "wan2_7",
-    # API $0.0315/s (~$0.16 per 5 s), ~1-3 min — cheapest API, i2v only
-    "kling-video/v2.5-turbo/standard/image-to-video",
-    # CLI 4.5 credits, ~1-2 min, 3-15s — fast Kling, no audio
-    "kling3_0_turbo",
-    # API $0.0375-0.1500/s, ~2-5 min — Wan 3.0 with native audio, text-to-video
-    "alibaba/wan-3.0/text-to-video",
-    # API $0.0375-0.1500/s, ~2-5 min — Wan 3.0 on a still, source required
-    "alibaba/wan-3.0/image-to-video",
-    # API $0.0525/s (~$0.26 per 5 s), ~2-5 min — Kling quality tier, text-to-video
-    "kling-video/v2.5-turbo/pro/text-to-video",
-    # API $0.0525/s, ~2-5 min — Kling quality tier on a still, source required
-    "kling-video/v2.5-turbo/pro/image-to-video",
-    # CLI 6 credits, ~2-5 min — cinematic motion plus native sound
-    "kling3_0",
-    # CLI 6 credits, ~1-3 min — cheapest Veo tier, with audio
-    "veo3_1_lite",
-    # CLI 6 credits, ~1-3 min, 6 or 10 s — expressive character motion
-    "minimax_hailuo",
-    # API $0.28 per 6 s, ~1-3 min — Hailuo with the prompt optimizer
-    "minimax/hailuo-2.3/standard/text-to-video",
-    # API $0.28 per 6 s, ~1-3 min — Hailuo on a still, source required
-    "minimax/hailuo-2.3/standard/image-to-video",
-    # API $0.30 per 5 s, ~1-3 min — negative prompt and seed, text-to-video
-    "pixverse/v6/text-to-video",
-    # API $0.30 per 5 s, ~1-3 min — PixVerse on a still, source required
-    "pixverse/v6/image-to-video",
-    # API $0.0714/s (~$0.36 per 5 s), ~2-5 min — Kling 3.0 Standard, sound
-    "kling-video/v3.0/std/text-to-video",
-    # API $0.0714/s, ~2-5 min — Kling 3.0 Standard on a still, source required
-    "kling-video/v3.0/std/image-to-video",
-    # API $0.0750-0.1125/s, ~1-3 min — Wan 2.7, negative prompt and seed
-    "wan/v2.7/text-to-video",
-    # API $0.0750-0.1125/s, ~1-3 min — Wan 2.7 on a still, source required
-    "wan/v2.7/image-to-video",
-    # API $0.0804-0.8907/s, ~1-4 min — Seedance 2.0 with audio, text-to-video
-    "bytedance/seedance-2.0/text-to-video",
-    # API $0.0804-0.8907/s, ~1-4 min — Seedance 2.0 on a still, source required
-    "bytedance/seedance-2.0/image-to-video",
-    # API $0.0839-0.1049/s, ~1-3 min — fast Kling 3.0, no sound field
-    "kling-video/v3.0-turbo/text-to-video",
-    # API $0.0839-0.1049/s, ~1-3 min — fast Kling 3.0 on a still, source required
-    "kling-video/v3.0-turbo/image-to-video",
-    # API $0.0962/s (~$0.48 per 5 s), ~2-6 min — Kling's best 3.0 tier
-    "kling-video/v3.0/pro/text-to-video",
-    # API $0.0962/s, ~2-6 min — Kling's best 3.0 tier on a still, source required
-    "kling-video/v3.0/pro/image-to-video",
-    # API $0.54 per 6 s, ~1-3 min — LTX-2.5 Fast with audio, text-to-video
-    "lightricks/ltx-2.5/text-to-video/fast",
-    # API $0.54 per 6 s, ~1-3 min — LTX-2.5 Fast on a still, source required
+    # AA I2V 914, #36/40 · ~1-3 min · API $0.54 per 6 s — LTX-2.5 Fast on a still
     "lightricks/ltx-2.5/image-to-video/fast",
-    # API $0.65 per 5 s, ~2-5 min — MiniMax H3, fixed 2K, text-to-video
-    "minimax/h3/text-to-video",
-    # API $0.65 per 5 s, ~2-5 min — MiniMax H3 on a still, source required
-    "minimax/h3/image-to-video",
-    # API $0.1177-0.6518/s, ~2-6 min — SOTA general video with native audio
-    "bytedance/seedance-2.5/text-to-video",
-    # API $0.1177-0.6518/s, ~2-6 min — Seedance 2.5 on a still, source required
-    "bytedance/seedance-2.5/image-to-video",
-    # CLI 16 credits, ~2-5 min — Google's flagship, 4/6/8 s only
+    # AA I2V 933, #32/40 · ~1-3 min · API $0.30 per 5 s — AUTO_SKIP, never picked
+    "pixverse/v6/image-to-video",
+    # no AA score; Arena I2V #31/55 · ~1-3 min · API $0.28 per 6 s — Hailuo 2.3 on a still
+    "minimax/hailuo-2.3/standard/image-to-video",
+    # no AA score; Arena T2V #34/53 · ~1-3 min · API $0.28 per 6 s — Hailuo, prompt optimizer
+    "minimax/hailuo-2.3/standard/text-to-video",
+    # no AA score; Arena T2V #34/53 · ~1-3 min · CLI 6 credits — expressive character motion
+    "minimax_hailuo",
+    # AA T2V 938, #33/39 · ~1-3 min · API $0.54 per 6 s — LTX-2.5 Fast, text-to-video
+    "lightricks/ltx-2.5/text-to-video/fast",
+    # AA T2V 952, #32/39 / I2V 932, #34/40 · ~1-3 min · CLI 6 credits — cheapest Veo tier
+    "veo3_1_lite",
+    # no public benchmark (Arena scores only the 1080p Pro) · ~1-3 min · API $0.0315/s — cheapest API, i2v only
+    "kling-video/v2.5-turbo/standard/image-to-video",
+    # no AA score; Arena I2V #29/55 · ~2-5 min · API $0.0525/s — Kling quality tier on a still
+    "kling-video/v2.5-turbo/pro/image-to-video",
+    # no AA score; Arena T2V #30/53 · ~2-5 min · API $0.0525/s — Kling quality tier, t2v
+    "kling-video/v2.5-turbo/pro/text-to-video",
+    # AA T2V 964, #30/39 / I2V 951, #31/40 · ~2-5 min · CLI 16 credits — bottom third, not top
     "veo3_1",
-    # CLI 18 credits, ~1-3 min — multi-reference video with audio
+    # AA T2V 977, #29/39 · ~1-3 min · API $0.30 per 5 s — negative prompt and seed, t2v
+    "pixverse/v6/text-to-video",
+    # no public benchmark; sits below Kling 3.0 Pro (AA 1,000) · ~1-3 min · API $0.0839-0.1049/s — fast 3.0 on a still
+    "kling-video/v3.0-turbo/image-to-video",
+    # no public benchmark; sits below Kling 3.0 Pro (AA 1,000) · ~2-5 min · API $0.0714/s — 3.0 Standard on a still
+    "kling-video/v3.0/std/image-to-video",
+    # AA I2V 1000, #28/40 (the board's anchor) · ~2-6 min · API $0.0962/s — Kling 3.0 Pro still
+    "kling-video/v3.0/pro/image-to-video",
+    # no public benchmark; sits below Kling 3.0 Pro (AA 1,000) · ~1-3 min · API $0.0839-0.1049/s — fast 3.0, t2v
+    "kling-video/v3.0-turbo/text-to-video",
+    # no public benchmark; sits below Kling 3.0 Pro (AA 1,000) · ~2-5 min · API $0.0714/s — 3.0 Standard, t2v
+    "kling-video/v3.0/std/text-to-video",
+    # AA T2V 1000, #27/39 (the board's anchor) · ~2-6 min · API $0.0962/s — Kling 3.0 Pro t2v
+    "kling-video/v3.0/pro/text-to-video",
+    # no public benchmark; below kling3_0 · ~1-2 min · CLI 4.5 credits — fast Kling, no audio
+    "kling3_0_turbo",
+    # AA T2V/I2V 1000 (Pro 1080p) · ~2-5 min · CLI 6 credits — average, not top
+    "kling3_0",
+    # no AA score; Arena I2V #13/55 · ~1-3 min · API $0.0750-0.1125/s — Wan 2.7 on a still
+    "wan/v2.7/image-to-video",
+    # AA T2V 1033, #24/39 · ~1-3 min · API $0.0750-0.1125/s — Wan2.7 with negative prompt
+    "wan/v2.7/text-to-video",
+    # AA T2V 1033, #24/39 · ~1-3 min · CLI 3 credits — cheapest CLI, start frame only, no audio
+    "wan2_7",
+    # AA I2V 1110, #15/40 · ~2-5 min · API $0.0375-0.1500/s — 65 Elo below its own text side
+    "alibaba/wan-3.0/image-to-video",
+    # AA I2V 1135, #7/40 (768p; the API runs 2K) · ~2-5 min · API $0.65 per 5 s — H3 on a still
+    "minimax/h3/image-to-video",
+    # AA T2V 1135, #14/39 · ~1-4 min · API $0.0804-0.8907/s — Seedance 2.0 with audio, t2v
+    "bytedance/seedance-2.0/text-to-video",
+    # AA I2V 1140, #5/40 · ~1-4 min · API $0.0804-0.8907/s — Seedance 2.0 on a still
+    "bytedance/seedance-2.0/image-to-video",
+    # AA T2V 1135 / I2V 1140 · ~1-3 min · CLI 18 credits — multi-reference video with audio
     "seedance_2_0",
-    # CLI 28 credits, ~1-3 min — SOTA general video (CLI README default)
+    # AA T2V 1154, #5/39 · ~2-6 min · API $0.1177-0.6518/s — Seedance 2.5, text-to-video
+    "bytedance/seedance-2.5/text-to-video",
+    # AA I2V 1158, #2/40 · ~2-6 min · API $0.1177-0.6518/s — Seedance 2.5 on a still
+    "bytedance/seedance-2.5/image-to-video",
+    # AA T2V 1154, #5/39 / I2V 1158, #2/40 · ~1-3 min · CLI 28 credits — best CLI rung
     "seedance_2_5",
+    # AA T2V 1164, #3/39 (768p; the API runs 2K) · ~2-5 min · API $0.65 per 5 s — H3, text-to-video
+    "minimax/h3/text-to-video",
+    # AA T2V 1175, #1/39 · ~2-5 min · API $0.0375-0.1500/s — the board leader, cheapest API video rung
+    "alibaba/wan-3.0/text-to-video",
+)
+
+# -- what the ``high`` ladder is ranked by ----------------------------------
+#
+# Human-preference Elo from the public arenas, read 2026-11-28: Artificial
+# Analysis (AA-Image-T2I / AA-Image-Editing / AA-Video-T2V / AA-Video-I2V v2.1)
+# first, Arena as the second opinion where AA has no entry. Within 12 Elo the
+# faster rung wins; a rung no board scores sits below the benchmarked ones.
+# Speed figures are the ladder's own estimates, because AA publishes generation
+# time only inside client-side charts. ``standard`` is unaffected: it sorts by
+# price and uses the ladder only to break ties.
+
+#: Quoted in the reason of a ``quality='high'`` pick a public board scores.
+BENCHMARK_BASIS = "ranked by public benchmark (Artificial Analysis / Arena, 2026-11-28)"
+
+#: Quoted instead when no board scores the pick: it cannot be defended on
+#: measured quality, so it ranks below the benchmarked models.
+NO_BENCHMARK_NOTE = "no public benchmark, so it ranks below the benchmarked models"
+
+#: Rungs no public human-preference board scores (AA or Arena), from the
+#: 2026-11-28 read: the four Higgsfield Soul ids, Kling 2.5 Turbo Standard
+#: (720p), the unmeasured Kling 3.0 Standard/Turbo tiers, and Wan 2.7 i2v.
+NO_BENCHMARK: frozenset[str] = frozenset(
+    {
+        "higgsfield-ai/soul/v2/standard",
+        "higgsfield-ai/soul/cinema",
+        "higgsfield-ai/soul/standard",
+        "text2image_soul_v2",
+        "kling-video/v2.5-turbo/standard/image-to-video",
+        "kling-video/v3.0-turbo/image-to-video",
+        "kling-video/v3.0/std/image-to-video",
+        "kling-video/v3.0-turbo/text-to-video",
+        "kling-video/v3.0/std/text-to-video",
+        "kling3_0_turbo",
+        "wan/v2.7/image-to-video",
+    }
 )
 
 LADDERS: dict[str, tuple[str, ...]] = {IMAGE: IMAGE_LADDER, VIDEO: VIDEO_LADDER}
@@ -699,6 +740,9 @@ def choose(
         f"{pick.id} is the {word} of {len(affordable)} qualifying {kind} model"
         f"{'s' if len(affordable) != 1 else ''}{unranked} ({price.text})"
     )
+    if quality == "high" and pick.id in rank_of:
+        basis = NO_BENCHMARK_NOTE if pick.id in NO_BENCHMARK else BENCHMARK_BASIS
+        reason += f"; {basis}"
     skipped = _skipped_sentence(
         cap_reasons, kept, req, rank_of, len(ladder), quality, cap_name, cap
     )

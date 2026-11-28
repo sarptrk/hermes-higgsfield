@@ -142,8 +142,9 @@ def test_explain_aspect_and_duration_filter():
 def test_explain_quality_high_walks_from_the_best_end():
     text = explain("image", "--quality", "high")
     assert "best end first" in text
-    assert "Pick: nano_banana_2" not in text  # API route: the best rung is a 2k model
-    assert "Pick: recraft/v4.1/pro/text-to-image" in text
+    assert "Pick: nano_banana_2" not in text  # Nano Banana Pro is #19, not the best rung
+    assert "Pick: xai/grok-imagine-image-2.0" in text  # the API route's measured best
+    assert "ranked by public benchmark" in text
 
 
 def test_explain_says_audio_is_a_video_requirement_for_images():

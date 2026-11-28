@@ -72,6 +72,8 @@ def test_standard_image_on_the_api_route_picks_the_docs_quickstart_model():
     assert choice.model_id == "higgsfield-ai/soul/v2/standard"
     assert "cheapest" in choice.reason
     assert "$0.004" in choice.reason
+    # `standard` is sorted by price, not by the benchmark ladder.
+    assert "public benchmark" not in choice.reason
 
 
 def test_standard_image_on_the_cli_route_picks_the_cheapest_curated_model():
@@ -82,8 +84,54 @@ def test_standard_image_on_the_cli_route_picks_the_cheapest_curated_model():
 
 def test_quality_high_walks_the_same_ladder_from_the_best_end():
     assert auto.choose(catalog.IMAGE, None, CLI_IMAGE).model_id == "text2image_soul_v2"
-    assert auto.choose(catalog.IMAGE, None, CLI_IMAGE, quality="high").model_id == "nano_banana_2"
+    assert auto.choose(catalog.IMAGE, None, CLI_IMAGE, quality="high").model_id == "gpt_image_2_5"
     assert auto.choose(catalog.VIDEO, None, CLI_VIDEO, quality="high").model_id == "seedance_2_5"
+
+
+def test_quality_high_picks_the_benchmark_leader_on_each_route():
+    """The best end is the measured best, not the priciest rung (report 2026-11-28)."""
+    assert auto.choose(catalog.IMAGE, None, CLI_IMAGE, quality="high").model_id == "gpt_image_2_5"
+    assert (
+        auto.choose(catalog.IMAGE, None, API_IMAGE, quality="high").model_id
+        == "xai/grok-imagine-image-2.0"
+    )
+    assert auto.choose(catalog.VIDEO, None, CLI_VIDEO, quality="high").model_id == "seedance_2_5"
+    assert (
+        auto.choose(catalog.VIDEO, None, API_VIDEO, quality="high").model_id
+        == "alibaba/wan-3.0/text-to-video"
+    )
+
+
+def test_the_ladder_ranks_measured_quality_ahead_of_price():
+    """Wan 3.0 t2v is both cheapest and #1 T2V; Nano Banana 2 beats its Pro sibling."""
+    image = auto.IMAGE_LADDER
+    assert image.index("nano_banana_flash") > image.index("nano_banana_2")
+    video = auto.VIDEO_LADDER
+    assert video.index("alibaba/wan-3.0/text-to-video") > video.index("veo3_1")
+    assert video[-1] == "alibaba/wan-3.0/text-to-video"
+    assert image[-1] == "gpt_image_2_5"
+
+
+def test_a_high_pick_cites_the_benchmark_basis():
+    choice = auto.choose(catalog.IMAGE, None, CLI_IMAGE, quality="high")
+    assert "ranked by public benchmark" in choice.reason
+    assert "2026-11-28" in choice.reason
+
+
+def test_an_unbenchmarked_high_pick_says_no_public_benchmark():
+    """The Soul family has no public score: the reason must not imply a measured win."""
+    souls = {
+        key: API_IMAGE[key]
+        for key in (
+            "higgsfield-ai/soul/v2/standard",
+            "higgsfield-ai/soul/cinema",
+            "higgsfield-ai/soul/standard",
+        )
+    }
+    choice = auto.choose(catalog.IMAGE, None, souls, quality="high")
+    assert choice.model_id == "higgsfield-ai/soul/standard"
+    assert "no public benchmark" in choice.reason
+    assert "ranked by public benchmark" not in choice.reason
 
 
 def test_standard_video_never_picks_a_model_the_provider_would_refuse():
@@ -187,7 +235,7 @@ def test_an_unranked_model_never_beats_a_curated_rung():
     assert standard.model_id == "text2image_soul_v2"
     assert standard.candidates[-1].model_id == "discovered_model"
     high = auto.choose(catalog.IMAGE, None, candidates, quality="high")
-    assert high.model_id == "nano_banana_2"
+    assert high.model_id == "gpt_image_2_5"
 
 
 def test_an_unranked_model_is_picked_when_it_is_the_only_one_left():
