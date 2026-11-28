@@ -185,7 +185,7 @@ These are model **paths**, not interchangeable with the CLI ids. All 35 entries 
 | `minimax/h3/text-to-video` | MiniMax H3 (t2v) | text | 5-15 s | $0.65 (5 s) | Fixed 2K output |
 | `minimax/h3/image-to-video` | MiniMax H3 (i2v) | image only (1) | 5-15 s | $0.65 (5 s) | Source required; framing follows the image |
 | `pixverse/v6/text-to-video` | PixVerse V6 (t2v) | text | 1-15 s | $0.30 (5 s) | Negative prompt, seed; native audio |
-| `pixverse/v6/image-to-video` | PixVerse V6 (i2v) | image only (1) | 1-15 s | $0.30 (5 s) | Source required; negative prompt, seed |
+| `pixverse/v6/image-to-video` | PixVerse V6 (i2v) | image only (1) | 1-15 s | $0.30 (5 s) | Source required; negative prompt, seed. Failed live; `auto` skips it ([why](design.md#known-limitations)) |
 | `lightricks/ltx-2.5/text-to-video/fast` | LTX-2.5 Fast (t2v) | text | 6 s, 8 s, 10 s | $0.54 (6 s) | `duration` is required; 6 s sent by default |
 | `lightricks/ltx-2.5/image-to-video/fast` | LTX-2.5 Fast (i2v) | image only (1) | 6 s, 8 s, 10 s | $0.54 (6 s) | Source required; 6 s sent by default |
 | `alibaba/wan-3.0/text-to-video` | Wan 3.0 (t2v) | text | 2-30 s | $0.0375/s at 480p; $0.0750/s at 720p; $0.1500/s at 1080p | Seed; native audio; default 1080p |
