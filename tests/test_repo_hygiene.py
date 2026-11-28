@@ -1,6 +1,7 @@
 """The version badge is a committed SVG, so nothing bumps it automatically: it
 rotted to 0.2.0 while plugin.yaml said 0.2.1. This keeps README, badge and
 manifest in step without a third-party badge host."""
+import json
 import re
 from pathlib import Path
 
@@ -25,3 +26,13 @@ def test_the_readme_badge_alt_text_matches_the_manifest():
     readme = (ROOT / "README.md").read_text()
     alt = re.search(r"!\[Version ([^\]]+)\]\(assets/badges/version\.svg\)", readme)
     assert alt and alt.group(1) == version, f"README alt text says {alt and alt.group(1)}"
+
+
+def test_every_version_copy_matches_the_manifest():
+    """pyproject and the dashboard manifest carry the version too, not only the badge."""
+    version = _version()
+    pyproject = (ROOT / "pyproject.toml").read_text()
+    declared = re.search(r'^version\s*=\s*"([^"]+)"', pyproject, re.M)
+    assert declared and declared.group(1) == version, f"pyproject says {declared and declared.group(1)}"
+    manifest = json.loads((ROOT / "dashboard" / "manifest.json").read_text())
+    assert manifest["version"] == version, f"dashboard manifest says {manifest['version']}"

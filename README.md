@@ -2,7 +2,7 @@
 
 # hermes-higgsfield
 
-[![License: MIT](assets/badges/license.svg)](LICENSE) [![Python 3.14](assets/badges/python.svg)](docs/setup.md#before-you-start) [![Hermes >=0.23.4](assets/badges/hermes.svg)](https://github.com/NousResearch/hermes-agent) [![Version 0.2.1](assets/badges/version.svg)](CHANGELOG.md) [![Status: beta](assets/badges/status.svg)](docs/design.md#status)
+[![License: MIT](assets/badges/license.svg)](LICENSE) [![Python 3.14](assets/badges/python.svg)](docs/setup.md#before-you-start) [![Hermes >=0.23.4](assets/badges/hermes.svg)](https://github.com/NousResearch/hermes-agent) [![Version 0.3.0](assets/badges/version.svg)](CHANGELOG.md) [![Status: beta](assets/badges/status.svg)](docs/design.md#status)
 
 A Higgsfield backend for Hermes' native `image_generate` and `video_generate` tools. It adds no new tools: the agent calls the tools it already has, and Higgsfield runs the generation. Two routes: the Cloud API (prepaid USD, API key) or the official `higgsfield` CLI (plan credits). `auto` picks a model per request, and cost caps bound every generation: an over-cap model is skipped for a cheaper one that fits, and nothing is billed unless the priced request fits under the cap.
 

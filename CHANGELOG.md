@@ -6,49 +6,87 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
-- Release review fixes (2026-11-28):
-  - `auto explain` now records all three live pixverse/v6/image-to-video failures, including the 2026-11-28 5 s run with `generate_audio` off.
-  - `auto` under a cap now says what it dropped: the pick's reason names every over-cap model with its price in the route's unit (e.g. `skipped over your $0.10 cap: recraft/v4.1/pro/text-to-image ($0.21)`), and only refuses when nothing fits. A catalog price spelled `not documented` is treated exactly like a missing price.
-  - `scripts/live_smoke.py`: the CLI route now has a default 2-credit cap (like the API's $0.25) and prices with `cli_runner._cost_argv` instead of a private copy of the wait-tail stripper.
-  - CLI route: a reference-download failure names the URL origin and the exception type, never `str(exc)`, so a signed CDN URL's query string cannot reach an error or a log.
-  - CLI route: a `model_params` key that names a flag the runner builds itself (`wait`, `wait-timeout`, `json`, ...) is refused at settings parse and before any spawn, instead of silently adding a duplicate flag; a value literally named `--wait-timeout` no longer breaks the price/generate argv equality.
-  - The desktop backend now runs one paid `/generate` at a time per process: a second click gets
-    HTTP 409 `generation_in_progress`, naming the model and start time, until the first finishes.
-  - A generation whose outcome the server cannot know (a timeout after submit, a lost connection,
-    an unreadable submit answer) is recorded, and the next `/generate` is refused with
-    `previous_outcome_unknown` until the body carries `confirm_after_unknown: true`. The pane
-    shows the request id, says to check the Higgsfield dashboard, and offers an "I checked —
-    allow a new generation" button that only arms the next Generate.
-  - API route: a job still `queued` at the poll deadline is canceled through the submit answer's
-    own `cancel_url` (https on the API host only) and reported as `canceled`, refunded, nothing
-    charged. A job that already started is `outcome_unknown` with its request id. The CLI route
-    never cancels; its timeout says the job may still finish and be billed.
-  - The desktop client timeout now comes from `/status` (the backend's longest deadline plus a
-    margin) instead of the old fixed 900 s, and a client timeout re-reads `/status` rather than
-    showing a plain error that invited a second Generate.
-  - API route: calls to `api.higgsfield.ai` no longer follow redirects; a 3xx answer is an
-    `api_error` naming the status (on submit: "may have been accepted, check the dashboard").
-  - Cost caps fail closed on a malformed price: a NaN, infinite, negative, boolean, list or object
-    figure from `generate cost` (CLI) or `/estimate` (API), or a CLI answer with more than one credit
-    figure, is now an unreadable price and refused under a cap, never "fits".
-- Security review fixes (static audit, 2026-11-28):
-  - CLI route: the cost check now drops only the trailing `--wait` block, so a prompt or negative
-    prompt that is literally `--wait-timeout` can no longer make `generate cost` price a request
-    without the next flag (e.g. `--duration`) while `generate create` submits it.
-  - API route: a 2xx submit whose answer cannot be read or carries no job to follow is reported as
-    "may have been accepted, check the dashboard" instead of a plain error, so it is not retried
-    into a second charge.
-  - A rejected presigned upload raised `TypeError` (an unsupported `status=` argument); it is a
-    normal `api_error` now. Uploads refuse a non-`https` URL and no longer follow redirects.
-- The desktop half is a full page (`Higgsfield` in the sidebar, `/higgsfield`) instead of a 340 px
-  right-pane tab: four stat cards (route, cap per generation, image and video model counts with the
-  auto pick) lead, the generate form follows. The palette command now opens the page with
-  `host.navigate`. Layout and type scale are inline styles, because the app's Tailwind build does
-  not scan plugin JS and utility classes compile to nothing there.
-- The status-bar chip ("higgsfield · API key stored") is gone, and the page no longer repeats the
-  route line above the Route card. Readiness shows once, on the page.
-- The page shows only the model select for what is being made (image or video); the other kind
-  keeps its pick while hidden.
+## [0.3.0] - 2026-11-28
+
+### Changed
+
+- **One paid generation at a time, and a hard stop when the outcome is unknown.** The desktop
+  backend runs one `/generate` per process: a second click gets HTTP 409 `generation_in_progress`,
+  naming the model and its start time, until the first finishes. When the server cannot know
+  whether a generation ran (a timeout after submit, a lost connection, an unreadable submit
+  answer), the next `/generate` is refused with `previous_outcome_unknown` until the request
+  carries `confirm_after_unknown: true`: the page shows the request id, says to check the
+  Higgsfield dashboard, and only arms Generate after an "I checked" click. A job still `queued`
+  at the poll deadline is canceled through the submit answer's own `cancel_url` and reported as
+  `canceled` (refunded, nothing charged); a job that already started is `outcome_unknown` with
+  its request id. The CLI route never cancels and says the job may still finish and be billed.
+  The desktop client's timeout now comes from `/status` (the backend's longest deadline plus a
+  margin) instead of a fixed 900 s, and a client timeout re-reads `/status` rather than inviting
+  a second Generate.
+- **The desktop half is a page, not a pane.** `Higgsfield` sits in the sidebar at `/higgsfield`:
+  four stat cards (route, cap per generation, and the image and video model counts with their
+  `auto` picks), then the generate form, which shows only the model select for the kind being
+  made. The palette command navigates to the page; the status-bar chip and the duplicate route
+  line are gone, so readiness shows once. Layout and type scale are inline styles, because the
+  app's Tailwind build does not scan plugin JS. See [`docs/catalog/page.png`](docs/catalog/page.png).
+- **`auto`'s `quality: high` ladder is ranked by public benchmarks.** Artificial Analysis Elo
+  (image text-to-image and editing, video text-to-video and image-to-video, v2.1, read
+  2026-11-28), with Arena as the second opinion where AA has no entry, and ties within 12 Elo
+  going to the faster model. Models no board scores — the Higgsfield Soul family, Kling 2.5 Turbo
+  Standard, the unmeasured Kling 3.0 Standard/Turbo tiers and Wan 2.7 image-to-video — sit below
+  the benchmarked ones, and a pick of one says `no public benchmark`; a benchmarked pick names
+  its basis. `standard` is unchanged: it still sorts by price. See
+  [How the `high` ladder is ranked](docs/auto.md#how-the-high-ladder-is-ranked).
+
+### Security
+
+- **The CLI cost check cannot be talked past.** `generate cost` now drops only the trailing
+  `--wait` block, so a prompt or negative prompt that is literally `--wait-timeout` can no longer
+  make the price call omit the next flag (for example `--duration`) while `generate create`
+  submits it.
+- **A 2xx submit whose answer cannot be read or carries no job to follow** is reported as "may
+  have been accepted, check the dashboard" instead of a plain error, so it is not retried into a
+  second charge.
+- **Uploads:** a rejected presigned upload is a normal `api_error` (it raised `TypeError` on an
+  unsupported `status=` argument); uploads refuse a non-`https` URL and no longer follow
+  redirects.
+- **No redirects from the API host.** A 3xx from `api.higgsfield.ai` is an `api_error` naming the
+  status, and on submit it says the job may have been accepted.
+- **Cost caps fail closed on a malformed price.** A NaN, infinite, negative, boolean, list or
+  object figure from `generate cost` or `/estimate`, or an answer with more than one credit
+  figure, is an unreadable price and is refused under a cap — never read as "fits".
+
+### Fixed
+
+- **`auto` names the models a cap skipped.** Under a cap the pick's reason lists every over-cap
+  model with its price in the route's own unit (for example
+  `skipped over your $0.10 cap: recraft/v4.1/pro/text-to-image ($0.21)`), and `auto` refuses only
+  when nothing fits. A catalog price spelled `not documented` is treated exactly like a missing
+  price.
+- **`auto explain` counts all three live PixVerse V6 failures**, including the 2026-11-28 5 s run
+  with `generate_audio` off.
+- **A failed reference download names the URL's origin and the exception type**, never
+  `str(exc)`, so a signed CDN URL's query string cannot reach an error or a log.
+- **A `model_params` key that names a flag the runner builds itself** (`wait`, `wait-timeout`,
+  `json`, ...) is refused at settings parse and before any spawn instead of adding a duplicate
+  flag, and a value literally named `--wait-timeout` no longer breaks the price/generate argv
+  equality.
+- **`hermes tools` shows `not documented`** instead of a blank price for
+  `alibaba/qwen-image-3/edit`; every row the plugin lists now carries a price string.
+- **`scripts/live_smoke.py`** gives the CLI route a default 2-credit cap (like the API's $0.25)
+  and prices with the runner's own argv helper instead of a private copy.
+
+### Added
+
+- **CI fails when the suite did not really run.** A zero-test guard reads the JUnit report and
+  fails when no test passed, or when the whole suite skipped because Hermes was unavailable; the
+  job is bounded at 15 minutes and every action is pinned to a commit SHA.
+- **`pytest tests` without Hermes skips every test with one reason and exits 0**, instead of
+  failing module by module.
+- **Docs.** The README's subprocess disclosure lists the desktop Estimate's `generate cost` and
+  the `/status` readiness probe, and the network section says a reference may be a public
+  `http(s)` URL; `docs/design.md` records the corrected live-run totals and what is still
+  untested; CONTRIBUTING's install command matches what CI runs.
 
 ## [0.2.1] - 2026-11-28
 
@@ -223,6 +261,8 @@ Real key, four generations, $0.448 in total, all succeeded:
 - A discovered video model usually has no duration control (no duration enum in the schema, and the schema does not state the server's bounds), and a reference count with no rule in the schema is the plugin's assumption of 1.
 - Discovery is a 24-hour snapshot by default; `models --refresh` forces a new one and `model_cache_ttl_hours: 0` turns it off.
 
+[Unreleased]: https://github.com/sarptrk/hermes-higgsfield/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/sarptrk/hermes-higgsfield/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/sarptrk/hermes-higgsfield/commits/main
 [0.2.0]: https://github.com/sarptrk/hermes-higgsfield/commits/main
 [0.1.0]: https://github.com/sarptrk/hermes-higgsfield/commits/main
