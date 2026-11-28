@@ -36,7 +36,7 @@ import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 from urllib.parse import urlsplit
 
 import requests
@@ -71,6 +71,9 @@ _NO_RETRY_KINDS = frozenset({"insufficient_balance", "content_policy"})
 _POLL_INITIAL_S = 2.0
 _POLL_MAX_S = 10.0
 _POLL_GROWTH = 1.4
+#: Within this much of a poll deadline there is no time left for one more read;
+#: a monotonic value built from summed timeouts can land a hair under the target.
+_DEADLINE_EPSILON_S = 0.001
 _MAX_REFERENCE_BYTES = 64 * 1024 * 1024
 
 _COMPLETED = frozenset({"completed", "succeeded", "success", "done"})
@@ -453,20 +456,29 @@ class HiggsfieldAPI:
             try:
                 body = self._send("GET", status_url, attempts=_POLL_ATTEMPTS, deadline=deadline)
             except HiggsfieldError as exc:
-                at_deadline = self._mono() >= deadline
-                # Before the deadline, only a transport failure (or a read that
-                # simply ran out of retries) leaves the job's state unknown. An
-                # HTTP answer — 404, 405, a redirect, an off-host refusal — is a
-                # diagnostic, not an unknown outcome, and keeps its own kind.
-                if not at_deadline and (
-                    exc.kind in _NO_RETRY_KINDS or not getattr(exc, "transport", False)
-                ):
+                # "No time left for one more read". A clock built from summed
+                # timeouts lands a hair under the target, so allow a millisecond.
+                at_deadline = self._mono() >= deadline - _DEADLINE_EPSILON_S
+                # The submit already succeeded, so no status read proves that
+                # nothing ran: an HTTP answer (401, 404, 405, a redirect, a 5xx
+                # after retries) is a diagnostic, never a known outcome. Every
+                # failure carries the unknown flag and the request id, so the
+                # dashboard's lock stays until the user confirms (G1).
+                exc.outcome_unknown = True
+                exc.request_id = _job_id(last_body) or known_id or exc.request_id
+                if not at_deadline and not getattr(exc, "transport", False):
+                    # An HTTP answer keeps its informative kind and message.
+                    if "may still be running" not in exc.message:
+                        exc.message += (
+                            " The job was already submitted, so it may still be "
+                            "running and billed."
+                        )
                     raise
-                # The job was already submitted; a status read that fails leaves
-                # its state unknown. Never report it as "nothing happened".
-                # Cancel only at the real deadline: a transient read failure is
-                # not a reason to stop a job that may still be queued.
-                return self._deadline_outcome(
+                # No answer at all (or no time left): end the poll the way the
+                # deadline does. Cancel only at the real deadline, since a
+                # transient read failure is not a reason to stop a job that may
+                # still be queued.
+                raise self._deadline_outcome(
                     kind=kind,
                     timeout_s=timeout_s,
                     status=last_status,
@@ -474,7 +486,7 @@ class HiggsfieldAPI:
                     cancel_url=cancel_url if at_deadline else "",
                     known_id=known_id,
                     last_error="" if at_deadline else exc.message,
-                )
+                ) from exc
             last_body = body
             status = str(body.get("status") or "").strip().lower()
             last_status = status or last_status
@@ -498,7 +510,7 @@ class HiggsfieldAPI:
                 )
             remaining = deadline - self._mono()
             if remaining <= 0:
-                return self._deadline_outcome(
+                raise self._deadline_outcome(
                     kind=kind,
                     timeout_s=timeout_s,
                     status=last_status,
@@ -519,7 +531,7 @@ class HiggsfieldAPI:
         cancel_url: str,
         known_id: str,
         last_error: str = "",
-    ) -> dict[str, Any]:
+    ) -> NoReturn:
         """What the deadline means: cancel a queued job, else report the unknown."""
         request_id = _job_id(body) or known_id
         if status == "queued" and cancel_url:
