@@ -13,7 +13,7 @@ What you get:
 - `auto`: a model chosen per request by what it needs, then by price, with `auto_reason` on every result.
 - Cost caps on both routes: `max_cost_usd` in USD, `max_credits` in plan credits.
 - Models set once in `hermes tools` or with `/higgsfield model`.
-- An optional desktop pane, disabled by default.
+- An optional desktop page (**Higgsfield** in the sidebar), disabled by default.
 
 Everything else is in [docs/](docs/README.md): setup, both model catalogs, `auto`, discovery, configuration, troubleshooting, design and scripts.
 
@@ -102,7 +102,7 @@ Every `/higgsfield ...` command works in a chat too. Full descriptions: [Command
 
 ## Desktop app
 
-The same package carries a desktop pane that ships disabled by default; enable it in the app's Plugins settings. It shows readiness, prices a call with the same free estimate path before it generates, ties that estimate to the exact request, and never sees the API key. Details: [Desktop app](docs/setup.md#desktop-app).
+The same package carries a desktop page that ships disabled by default; enable it in the app's Plugins settings and it appears in the sidebar. It leads with readiness and the active models, prices a call with the same free estimate path before it generates, ties that estimate to the exact request, and never sees the API key. Details: [Desktop app](docs/setup.md#desktop-app).
 
 ## Troubleshooting
 
@@ -124,7 +124,7 @@ The full table, with every error type: [Troubleshooting](docs/troubleshooting.md
 
 - **Network, API mode.** HTTPS to `api.higgsfield.ai`: submit, status poll, cost estimate and the presigned upload request. Uploads go to the URL Higgsfield returns, without credentials. A public `https` reference is fetched by Higgsfield. The result is downloaded from the returned URL, on whichever host it names, without the key. The key itself is sent only over `https` to `api.higgsfield.ai`; a `status_url` on another host or over plain `http` is not followed, and polling stays on `api.higgsfield.ai`. No other hosts.
 - **Network, CLI mode.** The plugin runs the `higgsfield` binary; the CLI talks to Higgsfield's own endpoints. `http(s)` references are fetched by Hermes' SSRF-safe downloader into a temporary file.
-- **Desktop.** The pane talks only to the plugin's local dashboard route, reuses the same client, catalog and cap checks as the agent side, never returns the API key to the renderer, and caches its login probe in memory for 60 s.
+- **Desktop.** The page talks only to the plugin's local dashboard route, reuses the same client, catalog and cap checks as the agent side, never returns the API key to the renderer, and caches its login probe in memory for 60 s.
 - **Subprocess.** One `higgsfield` process per CLI generation, plus the free `model list --json` readiness probe, the discovery calls (`model list`, `--version`, `model get <id>`), and `generate cost` when `max_credits` is set. Each has a hard timeout and stdin closed. Nothing spawns from import, the capability report or the default model.
 - **Child environment.** An allowlist, not a copy of yours: `PATH`, `HOME`, `TMPDIR`, locale, `TZ`, `TERM`, `USER`, `XDG_CONFIG_HOME`, the CLI's own config pointers when you set them, proxies, and `SSL_CERT_FILE` / `SSL_CERT_DIR`. `HIGGSFIELD_API_KEY` and every other key or token variable are withheld. The plugin sets `HIGGSFIELD_DISABLE_TELEMETRY=1`, `HIGGSFIELD_NO_UPDATE_CHECK=1` and `NO_COLOR=1`.
 - **What is sent.** The prompt, the parameters you set, the model's own catalog defaults where its spec fixes them, and any source images. Nothing goes to the plugin author, and the plugin has no telemetry.

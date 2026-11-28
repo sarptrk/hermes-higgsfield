@@ -6,6 +6,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+- The desktop half is a full page (`Higgsfield` in the sidebar, `/higgsfield`) instead of a 340 px
+  right-pane tab: readiness and the active models lead, the generate form follows. The palette
+  command now opens the page with `host.navigate`.
+
 ## [0.2.1] - 2026-11-28
 
 ### Fixed

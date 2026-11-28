@@ -39,6 +39,8 @@ export const useQuery = () => globalThis.__query
 export const useValue = value =>
   value && typeof value.get === 'function' ? value.get() : value
 export const PANES_AREA = 'panes'
+export const ROUTES_AREA = 'routes'
+export const SIDEBAR_NAV_AREA = 'sidebarNav'
 export const PALETTE_AREA = 'palette'
 export const STATUSBAR_AREAS = { right: 'statusbar.right' }
 """
@@ -91,16 +93,20 @@ if (which === 'chip') {
   console.log(JSON.stringify({ text: chip.props.children, title: chip.props.title }))
 }
 
-if (which === 'reveal') {
+if (which === 'open') {
   const calls = []
-  const actions = []
-  globalThis.__host = {
-    paneVisibility: () => ({ get: () => args.visible === true }),
-    revealPane: id => calls.push(id),
-  }
+  globalThis.__host = { navigate: path => calls.push(path) }
   const mod = await import('./plugin.mjs')
-  mod.revealPane({ runAction: action => actions.push(action) })
-  console.log(JSON.stringify({ calls, actions }))
+  mod.openPlugin()
+  console.log(JSON.stringify({ calls }))
+}
+
+if (which === 'register') {
+  const seen = []
+  globalThis.__host = {}
+  const mod = await import('./plugin.mjs')
+  mod.default.register({ register: contribution => seen.push(contribution) })
+  console.log(JSON.stringify(seen.map(c => ({ id: c.id, area: c.area, data: c.data }))))
 }
 
 if (which === 'not-configured') {
@@ -285,15 +291,10 @@ def test_a_detail_body_still_reads_as_text(tmp_path):
     assert messages == ["the estimate expired"]
 
 
-def test_the_palette_command_reveals_the_pane_without_touching_the_sidebar(tmp_path):
-    calls = _run(
-        tmp_path,
-        "reveal",
-        {"visible": False},
-        ["revealPane"],
-    )
-    assert calls == {"calls": ["higgsfield:pane"], "actions": []}
-    assert "runAction('view.toggleRightSidebar')" not in PLUGIN.read_text()
+def test_the_palette_command_opens_the_page_and_never_toggles_the_sidebar(tmp_path):
+    calls = _run(tmp_path, "open", {}, ["openPlugin"])
+    assert calls == {"calls": ["/higgsfield"]}
+    assert "view.toggleRightSidebar" not in PLUGIN.read_text()
 
 
 def test_not_configured_renders_no_literal_key(tmp_path):
@@ -305,3 +306,15 @@ def test_not_configured_renders_no_literal_key(tmp_path):
     )
     assert not [text for text in rendered["strings"] if text.startswith("label-")]
     assert rendered["spans"] == ["Configure a route:"]
+
+
+def test_the_desktop_half_registers_a_page_and_a_sidebar_row_not_a_pane(tmp_path):
+    seen = _run(tmp_path, "register", {}, [])
+    areas = {item["area"]: item for item in seen}
+    assert areas["routes"]["data"] == {"path": "/higgsfield"}
+    assert areas["sidebarNav"]["data"] == {
+        "path": "/higgsfield",
+        "label": "Higgsfield",
+        "codicon": "sparkle",
+    }
+    assert "panes" not in areas

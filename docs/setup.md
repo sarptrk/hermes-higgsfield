@@ -125,29 +125,32 @@ Open the URL from the printed `sign-in.html` in your **local** browser, approve 
 
 The same package carries a desktop half, so the Hermes desktop app can install it in one go and
 drive it without a terminal. It ships **disabled by default** — the agent-side plugin works on its
-own, and the pane only appears once you enable it in the app's Plugins settings.
+own, and the page only appears once you enable it in the app's Plugins settings. Enabled, it adds
+a **Higgsfield** row to the sidebar (route `/higgsfield`) with a full page, not a right-pane tab:
+the page opens on stats, and the generate form sits under them for the times you want to try
+something by hand while the agent keeps doing the generation.
 
-What the pane does:
+What the page does:
 
 - **Shows readiness first.** Route, whether a key is stored, whether the CLI's login probe says
   `ready` (installed but not logged in is not ready), and which model each kind resolves to,
-  `auto` included.
+  `auto` included — all above the form, on the page itself.
 - **Prices before it spends.** *Estimate* calls the same free pricing path the agent uses
   (`POST /estimate/<model>` on the API route, `higgsfield generate cost` on the CLI route) and
   shows the number. *Generate* stays disabled until an estimate is on screen.
 - **Refuses to run on a stale promise.** The estimate is tied to the exact request and is
   single-use: change the prompt, model, aspect or duration and it must be priced again. A cap
   lowered after the estimate still refuses at generate time, because the caps are enforced in
-  Python at the moment of the call, not in the pane.
+  Python at the moment of the call, not in the renderer.
 - **Never sees the key.** The backend reads it through the plugin's own secret scope; it is not
   returned to the renderer, not logged, and not present in the JavaScript.
-- **Takes a full prompt.** The pane accepts up to 4000 characters; longer is a 400 refusal. (The
+- **Takes a full prompt.** The page accepts up to 4000 characters; longer is a 400 refusal. (The
   CLI's short text fields keep the 400-character limit.)
-- **Reachable from the palette.** The `Higgsfield: generate image` palette command focuses the
-  pane and reveals it through the desktop's `host.revealPane`; on a desktop without that API it
+- **Reachable from the palette.** The `Higgsfield: generate image` palette command opens the page
+  through the desktop's `host.navigate` and focuses the prompt; on a desktop without that API it
   logs a warning and changes nothing.
 
-The pane's backend (`dashboard/plugin_api.py`) is served by the plugin host under the plugin's own
+The page's backend (`dashboard/plugin_api.py`) is served by the plugin host under the plugin's own
 namespace and reuses the same modules as the agent side — one implementation of the HTTP client,
 one of the caps, one of the model catalog. It contacts nothing new: the same
 `api.higgsfield.ai` requests, or the same local CLI, that a chat-triggered generation makes.

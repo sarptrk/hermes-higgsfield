@@ -27,7 +27,8 @@ import {
   atom,
   useQuery,
   useValue,
-  PANES_AREA,
+  ROUTES_AREA,
+  SIDEBAR_NAV_AREA,
   PALETTE_AREA,
   STATUSBAR_AREAS,
 } from '@hermes/plugin-sdk'
@@ -35,13 +36,12 @@ import { useEffect, useRef, useState } from 'react'
 import { jsx, jsxs } from 'react/jsx-runtime'
 
 const PLUGIN_ID = 'higgsfield'
-const PANE_CONTRIBUTION_ID = 'pane'
-const PANE_ID = `${PLUGIN_ID}:${PANE_CONTRIBUTION_ID}`
+const ROUTE_PATH = '/higgsfield'
 const ENABLE_COMMAND = 'hermes plugins enable higgsfield'
 const SETUP_COMMAND = 'hermes higgsfield setup'
 const GENERATE_TIMEOUT_MS = 900000
 
-/** Bumped by the palette command; the pane focuses its prompt when it changes. */
+/** Bumped by the palette command; the page focuses its prompt when it changes. */
 const focusRequest = atom(0)
 
 /** The plugin context `register()` was handed, for calls made from components. */
@@ -194,9 +194,13 @@ function commandLine(command, key) {
   )
 }
 
-function panel(children, extraClass) {
+function panel(children, extraClass, page) {
   return jsxs('div', {
-    className: ['flex h-full flex-col gap-3 overflow-auto p-3 text-sm', extraClass || ''].join(' '),
+    className: [
+      'flex h-full flex-col gap-3 overflow-auto text-sm',
+      page ? 'mx-auto w-full max-w-[720px] p-6' : 'p-3',
+      extraClass || '',
+    ].join(' '),
     children,
   })
 }
@@ -298,7 +302,7 @@ function selectField(id, title, value, options, onChange, hint) {
   return jsxs('label', { className: 'flex flex-col gap-1', htmlFor: id, children }, 'field-' + id)
 }
 
-function HiggsfieldPane() {
+function HiggsfieldPane({ page } = {}) {
   const statusQuery = useStatus()
   const status = statusQuery.data
   const ready = Boolean(status && status.ok && status.ready)
@@ -482,7 +486,10 @@ function HiggsfieldPane() {
       {
         className: 'flex flex-col gap-1',
         children: [
-          jsx('div', { className: 'font-medium', children: 'Higgsfield' }),
+          jsx('div', {
+            className: page ? 'text-lg font-semibold' : 'font-medium',
+            children: 'Higgsfield',
+          }),
           jsx('div', {
             className: 'text-[0.75rem]',
             style: { color: 'var(--ui-text-tertiary)' },
@@ -657,7 +664,7 @@ function HiggsfieldPane() {
           children: note(`Result saved on the server: ${result.path || 'unknown path'}`),
         })
       : null,
-  ])
+  ], '', page)
 }
 
 function HiggsfieldChip() {
@@ -679,19 +686,20 @@ function HiggsfieldChip() {
   })
 }
 
-/** Reveal the pane's zone without generating anything. */
-function revealPane() {
+/** Open the plugin's page. The palette command and the chip both land here. */
+function openPlugin() {
   try {
-    // The host API for an explicit user action (apps/desktop/src/sdk/index.ts:1326).
-    // Never fall back to view.toggleRightSidebar: that minimizes an open sidebar
-    // (closing it when another tab is in front) instead of revealing this pane.
-    if (typeof host.revealPane === 'function') {
-      host.revealPane(PANE_ID)
+    // A page, not a right-pane tab: `host.navigate` is the documented door
+    // (desktop-plugin-sdk.md, "Pages and sidebar nav"). No sidebar-toggling
+    // fallback: that view action minimizes an open sidebar instead of opening
+    // this page.
+    if (typeof host.navigate === 'function') {
+      host.navigate(ROUTE_PATH)
       return
     }
-    console.warn('[higgsfield] this desktop has no host.revealPane; cannot reveal the pane')
+    console.warn('[higgsfield] this desktop has no host.navigate; cannot open the page')
   } catch (error) {
-    console.warn('[higgsfield] could not reveal the pane', error)
+    console.warn('[higgsfield] could not open the page', error)
   }
 }
 
@@ -712,13 +720,21 @@ export default {
       }
     }
 
-    contribute('pane', () =>
+    contribute('page', () =>
       ctx.register({
-        id: PANE_CONTRIBUTION_ID,
-        area: PANES_AREA,
-        title: 'Higgsfield',
-        data: { placement: 'right', width: '340px' },
-        render: () => jsx(HiggsfieldPane, {}),
+        id: 'page',
+        area: ROUTES_AREA,
+        data: { path: ROUTE_PATH },
+        render: () => jsx(HiggsfieldPane, { page: true }),
+      }),
+    )
+
+    contribute('sidebar nav', () =>
+      ctx.register({
+        id: 'nav',
+        area: SIDEBAR_NAV_AREA,
+        order: 76,
+        data: { path: ROUTE_PATH, label: 'Higgsfield', codicon: 'sparkle' },
       }),
     )
 
@@ -734,7 +750,7 @@ export default {
           run: () => {
             try {
               focusRequest.set(focusRequest.get() + 1)
-              revealPane()
+              openPlugin()
             } catch (error) {
               console.warn('[higgsfield] palette command failed', error)
             }
